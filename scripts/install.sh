@@ -88,11 +88,24 @@ if [[ "$DO_DEPS" -eq 1 ]]; then
     log "检查 pacman 依赖"
     # `pacman -T` 只打印缺失的包名，已装的不重复安装。
     missing="$(pacman -T "${PKGS[@]}" 2>/dev/null || true)"
-    if [[ -n "$missing" ]]; then
-        # shellcheck disable=SC2086
-        sudo pacman -S --needed --noconfirm $missing
+    # 再按同步库过滤一次：个别字体包只在 AUR，`pacman -S` 遇到这种名字会整体失败，
+    # 于是先摘出来单独提示，剩下的官方包照常安装。
+    install_list=()
+    unknown=()
+    for pkg in $missing; do
+        if pacman -Si "$pkg" >/dev/null 2>&1; then
+            install_list+=("$pkg")
+        else
+            unknown+=("$pkg")
+        fi
+    done
+    if [[ ${#unknown[@]} -gt 0 ]]; then
+        warn "以下包不在官方仓库，需要从 AUR 手动安装：${unknown[*]}"
+    fi
+    if [[ ${#install_list[@]} -gt 0 ]]; then
+        sudo pacman -S --needed --noconfirm "${install_list[@]}"
     else
-        log "依赖已齐，跳过 pacman"
+        log "官方仓库依赖已齐"
     fi
 fi
 
