@@ -1,0 +1,25 @@
+[package]
+name = "yl-term"
+description = "yl-niri 的自研终端：PTY + VT 解析 + 软件渲染"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "yl_term"
+path = "src/lib.rs"
+
+[[bin]]
+name = "yl-term"
+path = "src/main.rs"
+
+[dependencies]
+yl-core.workspace = true
+yl-ipc.workspace = true
+yl-ui.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+yl-wayland.workspace = true
+libc = "0.2"

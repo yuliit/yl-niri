@@ -1,0 +1,328 @@
+//! Unix Socket 传输层。
+//!
+//! 只提供最朴素的「一行 JSON 请求 / 一行 JSON 应答」语义，不引入异步运行时，
+//! 让 `yld` 与各组件可以用最简单的线程模型接上。
+//!
+//! 仅 Linux（niri + Wayland）是一等目标；其他平台留一个只会报
+//! [`IpcError::NotRunning`] 的桩实现，保证 workspace 在开发机上能编译、能跑测试。
+
+#[cfg(unix)]
+pub use unix_impl::{send_component, send_request, Client, Listener, Server};
+
+#[cfg(not(unix))]
+pub use stub_impl::{send_component, send_request, Client, Listener, Server};
+
+#[cfg(unix)]
+mod unix_impl {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::{Path, PathBuf};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::super::{
+        decode_component_response, decode_response, encode_component_request, encode_request,
+        Component, ComponentRequest, ComponentResponse, IpcError, Request, Response,
+    };
+
+    /// 单行传输的客户端句柄。
+    ///
+    /// 读端用 `BufReader` 持有，避免每次调用都新建缓冲而丢失预读数据。
+    pub struct Client {
+        reader: BufReader<UnixStream>,
+        writer: UnixStream,
+    }
+
+    impl Client {
+        fn new(stream: UnixStream) -> Result<Self, IpcError> {
+            let writer = stream.try_clone()?;
+            Ok(Self {
+                reader: BufReader::new(stream),
+                writer,
+            })
+        }
+
+        /// 读取一行（阻塞）。
+        pub fn read_line(&mut self) -> Result<String, IpcError> {
+            let mut line = String::new();
+            self.reader.read_line(&mut line)?;
+            Ok(line)
+        }
+
+        /// 写入一行并补换行符。
+        pub fn write_line(&mut self, line: &str) -> Result<(), IpcError> {
+            self.writer.write_all(line.as_bytes())?;
+            if !line.ends_with('\n') {
+                self.writer.write_all(b"\n")?;
+            }
+            self.writer.flush()?;
+            Ok(())
+        }
+
+        /// 应答 `yld` 侧请求。
+        pub fn reply(&mut self, response: &Response) -> Result<(), IpcError> {
+            let line = super::super::encode_response(response)?;
+            self.write_line(&line)
+        }
+
+        /// 应答组件指令。
+        pub fn reply_component(&mut self, response: &ComponentResponse) -> Result<(), IpcError> {
+            let line = super::super::encode_component_response(response)?;
+            self.write_line(&line)
+        }
+    }
+
+    /// Socket 服务端。
+    pub struct Server {
+        listener: UnixListener,
+        path: PathBuf,
+    }
+
+    impl Server {
+        /// 绑定路径；父目录自动创建，残留文件自动清理。
+        pub fn bind(path: &Path) -> Result<Self, IpcError> {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let _ = std::fs::remove_file(path);
+            let listener = UnixListener::bind(path)?;
+            Ok(Self {
+                listener,
+                path: path.to_path_buf(),
+            })
+        }
+
+        /// 绑定 `yld` 的标准路径。
+        pub fn bind_yld() -> Result<Self, IpcError> {
+            Self::bind(&super::super::yld_socket_path())
+        }
+
+        /// 绑定某个组件的标准路径。
+        pub fn bind_component(component: Component) -> Result<Self, IpcError> {
+            Self::bind(&component.socket_path())
+        }
+
+        /// 阻塞等待一个连接。
+        pub fn accept(&self) -> Result<Client, IpcError> {
+            let (stream, _) = self.listener.accept()?;
+            Client::new(stream)
+        }
+
+        /// 该服务端监听的路径。
+        pub fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    /// 组件侧的后台监听器。
+    ///
+    /// 每个常驻组件在自己的标准路径上起一条线程收指令，主循环用
+    /// [`Listener::poll`] 非阻塞取走消息，因此不必把 Wayland 事件循环拆开。
+    /// 应答由监听线程直接发出：`Ping` 回 `Pong`，其余指令入队后回 `Ok`。
+    pub struct Listener {
+        rx: mpsc::Receiver<ComponentRequest>,
+    }
+
+    impl Listener {
+        /// 在 `component` 的标准路径上开始监听。
+        ///
+        /// 绑定失败时打印原因并返回空监听器，组件仍能正常显示，只是无法热重载。
+        pub fn spawn(component: Component) -> Self {
+            let (tx, rx) = mpsc::channel();
+            match Server::bind_component(component) {
+                Ok(server) => {
+                    std::thread::spawn(move || serve(server, tx));
+                }
+                Err(error) => {
+                    eprintln!(
+                        "[yl-ipc] {} 监听失败：{error}",
+                        component.socket_name()
+                    );
+                }
+            }
+            Self { rx }
+        }
+
+        /// 取出本轮收到的全部指令，队列空时立即返回。
+        pub fn poll(&self) -> Vec<ComponentRequest> {
+            let mut requests = Vec::new();
+            while let Ok(request) = self.rx.try_recv() {
+                requests.push(request);
+            }
+            requests
+        }
+    }
+
+    /// 监听线程主体：一次连接处理一条指令。
+    fn serve(server: Server, tx: mpsc::Sender<ComponentRequest>) {
+        loop {
+            let mut client = match server.accept() {
+                Ok(client) => client,
+                Err(error) => {
+                    eprintln!("[yl-ipc] accept 失败：{error}");
+                    std::thread::sleep(Duration::from_millis(200));
+                    continue;
+                }
+            };
+            let response = handle(&mut client, &tx);
+            let _ = client.reply_component(&response);
+        }
+    }
+
+    fn handle(
+        client: &mut Client,
+        tx: &mpsc::Sender<ComponentRequest>,
+    ) -> ComponentResponse {
+        let line = match client.read_line() {
+            Ok(line) => line,
+            Err(error) => {
+                return ComponentResponse::Error {
+                    message: error.to_string(),
+                }
+            }
+        };
+        match super::super::decode_component_request(line.trim()) {
+            Ok(ComponentRequest::Ping) => ComponentResponse::Pong,
+            Ok(request) => match tx.send(request) {
+                Ok(()) => ComponentResponse::Ok,
+                Err(error) => ComponentResponse::Error {
+                    message: error.to_string(),
+                },
+            },
+            Err(error) => ComponentResponse::Error {
+                message: error.to_string(),
+            },
+        }
+    }
+
+    fn roundtrip(path: &Path, line: &str) -> Result<String, IpcError> {
+        let mut stream = UnixStream::connect(path)
+            .map_err(|e| IpcError::NotRunning(format!("{}: {e}", path.display())))?;
+        stream.write_all(line.as_bytes())?;
+        stream.write_all(b"\n")?;
+        stream.flush()?;
+
+        let mut reader = BufReader::new(stream);
+        let mut reply = String::new();
+        reader.read_line(&mut reply)?;
+        Ok(reply)
+    }
+
+    /// 发送请求给 `yld` 并等待应答。
+    pub fn send_request(request: &Request) -> Result<Response, IpcError> {
+        let line = encode_request(request)?;
+        let reply = roundtrip(&super::super::yld_socket_path(), &line)?;
+        decode_response(&reply)
+    }
+
+    /// 发送指令给某个常驻组件。
+    pub fn send_component(
+        component: Component,
+        request: &ComponentRequest,
+    ) -> Result<ComponentResponse, IpcError> {
+        let line = encode_component_request(request)?;
+        let reply = roundtrip(&component.socket_path(), &line)?;
+        decode_component_response(&reply)
+    }
+}
+
+/// 非 Unix 平台（开发机）的桩实现：所有传输尝试都明确报「守护进程未运行」。
+#[cfg(not(unix))]
+mod stub_impl {
+    use std::path::{Path, PathBuf};
+
+    use super::super::{
+        Component, ComponentRequest, ComponentResponse, IpcError, Request, Response,
+    };
+
+    fn unavailable(what: &str) -> IpcError {
+        IpcError::NotRunning(format!("{what}：当前平台不支持 Unix Socket"))
+    }
+
+    pub struct Client {
+        _marker: (),
+    }
+
+    impl Client {
+        pub fn read_line(&mut self) -> Result<String, IpcError> {
+            Err(unavailable("read_line"))
+        }
+
+        pub fn write_line(&mut self, _line: &str) -> Result<(), IpcError> {
+            Err(unavailable("write_line"))
+        }
+
+        pub fn reply(&mut self, _response: &Response) -> Result<(), IpcError> {
+            Err(unavailable("reply"))
+        }
+
+        pub fn reply_component(
+            &mut self,
+            _response: &ComponentResponse,
+        ) -> Result<(), IpcError> {
+            Err(unavailable("reply_component"))
+        }
+    }
+
+    pub struct Server {
+        path: PathBuf,
+    }
+
+    impl Server {
+        pub fn bind(path: &Path) -> Result<Self, IpcError> {
+            Err(unavailable(&format!("bind {}", path.display())))
+        }
+
+        pub fn bind_yld() -> Result<Self, IpcError> {
+            Err(unavailable("bind_yld"))
+        }
+
+        pub fn bind_component(component: Component) -> Result<Self, IpcError> {
+            Err(unavailable(component.socket_name()))
+        }
+
+        pub fn accept(&self) -> Result<Client, IpcError> {
+            Err(unavailable("accept"))
+        }
+
+        pub fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    pub struct Listener {
+        _marker: (),
+    }
+
+    impl Listener {
+        /// 桩实现不监听，组件照常显示，只是没有热重载。
+        pub fn spawn(component: Component) -> Self {
+            eprintln!(
+                "[yl-ipc] {} 在非 Unix 平台不可用，已跳过监听",
+                component.socket_name()
+            );
+            Self { _marker: () }
+        }
+
+        pub fn poll(&self) -> Vec<ComponentRequest> {
+            Vec::new()
+        }
+    }
+
+    pub fn send_request(_request: &Request) -> Result<Response, IpcError> {
+        Err(unavailable("send_request"))
+    }
+
+    pub fn send_component(
+        component: Component,
+        _request: &ComponentRequest,
+    ) -> Result<ComponentResponse, IpcError> {
+        Err(unavailable(component.socket_name()))
+    }
+}

@@ -1,0 +1,193 @@
+//! 通知卡片排版：把「通知数据 + 配置」算成一组可直接绘制的矩形。
+//!
+//! 排版与绘制分开，是为了让「先把内容量出来、再按量出来的高度建表面」这件事
+//! 只发生一次；卡片高度随正文行数变化，通知区域的整体高度也就随之变化。
+
+use yl_core::generated::NotifyFile;
+use yl_ui::geom::Rect;
+use yl_ui::{TextEngine, TypeScale};
+
+use crate::stack::Notification;
+
+/// 卡片内边距。
+pub const CARD_PAD: f32 = 14.0;
+/// 左侧强调条宽度。
+pub const ACCENT_W: f32 = 3.0;
+/// 强调条与文本块的间距。
+pub const ACCENT_GAP: f32 = 12.0;
+/// 行间距。
+pub const LINE_GAP: f32 = 3.0;
+/// 正文最多显示几行，超出的折行截断。
+pub const BODY_LINES: usize = 3;
+
+/// 一张卡片的排版结果。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    pub rect: Rect,
+    /// 左侧强调条。
+    pub accent: Rect,
+    /// 应用名那一行。
+    pub app_row: Rect,
+    /// 标题那一行。
+    pub title_row: Rect,
+    /// 正文各行。
+    pub body_rows: Vec<Rect>,
+    pub app: String,
+    pub title: String,
+    pub body: Vec<String>,
+}
+
+/// 卡片宽度：通知区域宽度即卡片宽度。
+pub fn card_width(file: &NotifyFile) -> f32 {
+    file.width as f32
+}
+
+/// 文本块可用宽度。
+pub fn text_width(file: &NotifyFile) -> f32 {
+    card_width(file) - CARD_PAD * 2.0 - ACCENT_W - ACCENT_GAP
+}
+
+/// 自上而下排出全部卡片，卡片间距取配置里的 `gap`。
+pub fn layout(
+    text: &mut TextEngine,
+    file: &NotifyFile,
+    items: &[Notification],
+) -> Vec<Card> {
+    let scale = TypeScale::from_base(file.font_size);
+    let width = card_width(file);
+    let text_w = text_width(file);
+    let gap = file.gap as f32;
+    let app_h = text.line_height(scale.label_small);
+    let title_h = text.line_height(scale.label);
+    let body_h = text.line_height(scale.label_small);
+
+    let mut cards = Vec::with_capacity(items.len());
+    let mut y = 0.0f32;
+    for item in items {
+        let app = text.ellipsize(&item.app, text_w, scale.label_small);
+        let title = text.ellipsize(&item.title, text_w, scale.label);
+        let body = text.wrap(&item.body, text_w, scale.label_small, BODY_LINES);
+
+        let mut height = CARD_PAD * 2.0 + app_h;
+        if !title.is_empty() {
+            height += LINE_GAP + title_h;
+        }
+        height += body.len() as f32 * (LINE_GAP + body_h);
+
+        let rect = Rect::new(0.0, y, width, height);
+        let accent = Rect::new(
+            CARD_PAD,
+            y + CARD_PAD,
+            ACCENT_W,
+            (height - CARD_PAD * 2.0).max(0.0),
+        );
+        let text_x = CARD_PAD + ACCENT_W + ACCENT_GAP;
+
+        let app_row = Rect::new(text_x, y + CARD_PAD, text_w, app_h);
+        let mut row_y = app_row.y + app_h;
+        let title_row = if title.is_empty() {
+            Rect::new(text_x, row_y, text_w, 0.0)
+        } else {
+            row_y += LINE_GAP;
+            let row = Rect::new(text_x, row_y, text_w, title_h);
+            row_y += title_h;
+            row
+        };
+        let mut body_rows = Vec::with_capacity(body.len());
+        for _ in &body {
+            row_y += LINE_GAP;
+            body_rows.push(Rect::new(text_x, row_y, text_w, body_h));
+            row_y += body_h;
+        }
+
+        y += height + gap;
+        cards.push(Card {
+            rect,
+            accent,
+            app_row,
+            title_row,
+            body_rows,
+            app,
+            title,
+            body,
+        });
+    }
+    cards
+}
+
+/// 全部卡片加上间距后的总高度。
+pub fn stack_height(cards: &[Card], _file: &NotifyFile) -> f32 {
+    match cards.last() {
+        Some(last) => last.rect.y + last.rect.h,
+        None => 0.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn notify_file() -> NotifyFile {
+        yl_ui::load_notify()
+    }
+
+    fn sample(title: &str, body: &str) -> Notification {
+        Notification {
+            id: 1,
+            app: "yl-niri".into(),
+            title: title.into(),
+            body: body.into(),
+            created: Instant::now(),
+            ttl: None,
+        }
+    }
+
+    #[test]
+    fn cards_stack_downwards_with_gap() {
+        let file = notify_file();
+        let mut text = yl_ui::text_engine_for(&file.font);
+        let items = [sample("一", "正文"), sample("二", "正文")];
+        let cards = layout(&mut text, &file, &items);
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0].rect.y, 0.0);
+        let expected = cards[0].rect.h + file.gap as f32;
+        assert!((cards[1].rect.y - expected).abs() < 0.01);
+    }
+
+    #[test]
+    fn card_width_matches_config() {
+        let file = notify_file();
+        let mut text = yl_ui::text_engine_for(&file.font);
+        let cards = layout(&mut text, &file, &[sample("标题", "")]);
+        assert_eq!(cards[0].rect.w, file.width as f32);
+        assert!(cards[0].rect.h > 0.0);
+    }
+
+    #[test]
+    fn body_wraps_into_at_most_three_lines() {
+        let file = notify_file();
+        let mut text = yl_ui::text_engine_for(&file.font);
+        let long = "这是一段很长的通知正文，用来验证折行逻辑不会画到卡片外面去。";
+        let cards = layout(&mut text, &file, &[sample("标题", long)]);
+        assert!(!cards[0].body.is_empty());
+        assert!(cards[0].body.len() <= BODY_LINES);
+        assert_eq!(cards[0].body.len(), cards[0].body_rows.len());
+    }
+
+    #[test]
+    fn accent_stays_inside_card() {
+        let file = notify_file();
+        let mut text = yl_ui::text_engine_for(&file.font);
+        let cards = layout(&mut text, &file, &[sample("标题", "正文")]);
+        let card = &cards[0];
+        assert!(card.accent.y >= card.rect.y);
+        assert!(card.accent.y + card.accent.h <= card.rect.y + card.rect.h + 0.01);
+    }
+
+    #[test]
+    fn stack_height_is_zero_when_empty() {
+        let file = notify_file();
+        assert_eq!(stack_height(&[], &file), 0.0);
+    }
+}

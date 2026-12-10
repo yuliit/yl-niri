@@ -1,0 +1,317 @@
+//! `yl` —— yl-niri 桌面套件的统一命令入口。
+//!
+//! 所有组件共享同一份 `~/.config/yl-niri/config.toml`，本程序负责初始化、
+//! 派生配置渲染、状态查询，以及把快捷键动作转成对守护/组件的调用。
+
+mod cmd_config;
+mod cmd_state;
+mod cmd_sys;
+mod support;
+
+use clap::{Parser, Subcommand, ValueEnum};
+use yl_ipc::{transport, Request};
+
+#[derive(Parser)]
+#[command(name = "yl", version, about = "yl-niri 桌面套件统一入口")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// 生成默认配置与派生文件
+    Init {
+        /// 覆盖已存在的配置
+        #[arg(long)]
+        force: bool,
+    },
+    /// 重新渲染全部派生配置
+    Render {
+        /// 只打印不写盘
+        #[arg(long)]
+        dry_run: bool,
+        /// 渲染后通知 yld 热重载组件
+        #[arg(long)]
+        reload: bool,
+    },
+    /// 打印当前色板
+    Theme {
+        /// 以 JSON 输出，便于脚本消费
+        #[arg(long)]
+        json: bool,
+        /// 指定壁纸做临时取色
+        #[arg(long)]
+        wall: Option<String>,
+        /// 打印 Material 3 的 13 级色阶调色板
+        #[arg(long)]
+        palette: bool,
+    },
+    /// 环境与配置自检
+    Doctor,
+    /// 壁纸管理
+    Wall {
+        #[command(subcommand)]
+        action: WallAction,
+    },
+    /// 夜间色温
+    Night {
+        #[command(subcommand)]
+        action: NightAction,
+    },
+    /// 鼠标指针主题与大小
+    Cursor {
+        #[command(subcommand)]
+        action: CursorAction,
+    },
+    /// 显示器分辨率、刷新率与缩放
+    Display {
+        #[command(subcommand)]
+        action: DisplayAction,
+    },
+    /// 扬声器音量与麦克风
+    Audio {
+        #[command(subcommand)]
+        action: AudioAction,
+    },
+    /// 媒体播放控制
+    Media {
+        #[command(subcommand)]
+        action: MediaAction,
+    },
+    /// 屏幕亮度
+    Brightness {
+        #[command(subcommand)]
+        action: BrightAction,
+    },
+    /// 截图
+    Shot {
+        #[command(subcommand)]
+        action: ShotAction,
+    },
+    /// 打开终端
+    Term {
+        /// 透传给 yl-term 的参数
+        #[arg(trailing_var_arg = true)]
+        args: Vec<String>,
+    },
+    /// 唤起面板
+    Panel {
+        #[arg(value_enum, default_value = "launcher")]
+        view: PanelView,
+    },
+    /// 锁定屏幕
+    Lock,
+    /// 与 yld 守护通信
+    Ipc {
+        #[command(subcommand)]
+        action: IpcAction,
+    },
+    /// 通知 yld 重新渲染并热重载
+    Reload,
+}
+
+#[derive(Subcommand)]
+enum WallAction {
+    /// 设为指定图片
+    Set { path: String },
+    /// 切到目录中的下一张
+    Next,
+    /// 列出目录中的图片
+    List,
+    /// 开关自动轮播
+    Auto { enabled: bool },
+    /// 设置轮播间隔（分钟，1–1440）
+    Interval { minutes: u32 },
+    /// 设置轮播顺序：name / random
+    Order { order: String },
+}
+
+#[derive(Subcommand)]
+enum NightAction {
+    On,
+    Off,
+    /// 设置色温
+    Temp { kelvin: u32 },
+}
+
+#[derive(Subcommand)]
+enum CursorAction {
+    /// 列出已安装的光标主题
+    List,
+    /// 切换主题（写回 config.toml）
+    Set { theme: String },
+    /// 设置光标大小（16–64 像素）
+    Size { px: u8 },
+}
+
+#[derive(Subcommand)]
+enum DisplayAction {
+    /// 列出显示器与支持的显示模式
+    List,
+    /// 为显示器指定模式，如 2560x1440@165
+    Set { name: String, mode: String },
+    /// 设置显示器缩放，如 1.5
+    Scale { name: String, scale: f64 },
+    /// 设置 HDR：auto / on / off
+    Hdr { name: String, state: String },
+}
+
+#[derive(Subcommand)]
+enum AudioAction {
+    Up,
+    Down,
+    Mute,
+    MicMute,
+    MicStatus,
+}
+
+#[derive(Subcommand)]
+enum MediaAction {
+    PlayPause,
+    Next,
+    Prev,
+    Status,
+}
+
+#[derive(Subcommand)]
+enum BrightAction {
+    Up,
+    Down,
+    /// 设为百分比
+    Set { percent: u32 },
+}
+
+#[derive(Subcommand)]
+enum ShotAction {
+    Screen,
+    Window,
+    Region,
+}
+
+#[derive(Subcommand)]
+enum IpcAction {
+    Status,
+    Reload,
+    Quit,
+    /// 打印电源状态（机型、供电、电量、挂起策略）
+    Power,
+    /// 打印已连接的显示器与支持的模式
+    Outputs,
+}
+
+/// `yl-panel` 的四个视图，与 `yl-panel` 的 `View` 一一对应。
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum PanelView {
+    /// 应用启动器
+    Launcher,
+    /// 日历
+    Calendar,
+    /// 快捷设置
+    Quick,
+    /// 剪贴板历史
+    Clipboard,
+}
+
+impl PanelView {
+    fn as_str(self) -> &'static str {
+        match self {
+            PanelView::Launcher => "launcher",
+            PanelView::Calendar => "calendar",
+            PanelView::Quick => "quick",
+            PanelView::Clipboard => "clipboard",
+        }
+    }
+}
+
+fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    match cli.command {
+        Command::Init { force } => cmd_config::init(force),
+        Command::Render { dry_run, reload } => {
+            cmd_config::render(dry_run)?;
+            if reload && !dry_run {
+                let _ = transport::send_request(&Request::Reload);
+            }
+            Ok(())
+        }
+        Command::Theme { json, wall, palette } => cmd_config::theme(json, wall, palette),
+        Command::Doctor => cmd_config::doctor(),
+        Command::Wall { action } => match action {
+            WallAction::Set { path } => cmd_state::wall_set(&path),
+            WallAction::Next => cmd_state::wall_next(),
+            WallAction::List => cmd_state::wall_list(),
+            WallAction::Auto { enabled } => cmd_state::wall_rotate(enabled),
+            WallAction::Interval { minutes } => cmd_state::wall_interval(minutes),
+            WallAction::Order { order } => cmd_state::wall_order(&order),
+        },
+        Command::Night { action } => match action {
+            NightAction::On => cmd_state::night_enabled(true),
+            NightAction::Off => cmd_state::night_enabled(false),
+            NightAction::Temp { kelvin } => cmd_state::night_temp(kelvin),
+        },
+        Command::Cursor { action } => match action {
+            CursorAction::List => cmd_state::cursor_list(),
+            CursorAction::Set { theme } => cmd_state::cursor_set(&theme),
+            CursorAction::Size { px } => cmd_state::cursor_size(px),
+        },
+        Command::Display { action } => match action {
+            DisplayAction::List => cmd_state::display_list(),
+            DisplayAction::Set { name, mode } => cmd_state::display_set(&name, &mode),
+            DisplayAction::Scale { name, scale } => cmd_state::display_scale(&name, scale),
+            DisplayAction::Hdr { name, state } => cmd_state::display_hdr(&name, &state),
+        },
+        Command::Audio { action } => match action {
+            AudioAction::Up => cmd_sys::volume(cmd_sys::VolumeStep::Up),
+            AudioAction::Down => cmd_sys::volume(cmd_sys::VolumeStep::Down),
+            AudioAction::Mute => cmd_sys::volume(cmd_sys::VolumeStep::Mute),
+            AudioAction::MicMute => cmd_sys::mic(cmd_sys::MicStep::Toggle),
+            AudioAction::MicStatus => cmd_sys::mic(cmd_sys::MicStep::Status),
+        },
+        Command::Media { action } => cmd_sys::media(match action {
+            MediaAction::PlayPause => cmd_sys::MediaStep::PlayPause,
+            MediaAction::Next => cmd_sys::MediaStep::Next,
+            MediaAction::Prev => cmd_sys::MediaStep::Prev,
+            MediaAction::Status => cmd_sys::MediaStep::Status,
+        }),
+        Command::Brightness { action } => cmd_sys::brightness(match action {
+            BrightAction::Up => cmd_sys::BrightStep::Up,
+            BrightAction::Down => cmd_sys::BrightStep::Down,
+            BrightAction::Set { percent } => cmd_sys::BrightStep::Set(percent),
+        }),
+        Command::Shot { action } => cmd_sys::shot(match action {
+            ShotAction::Screen => cmd_sys::ShotTarget::Screen,
+            ShotAction::Window => cmd_sys::ShotTarget::Window,
+            ShotAction::Region => cmd_sys::ShotTarget::Region,
+        }),
+        Command::Term { args } => cmd_sys::term(args),
+        Command::Panel { view } => cmd_state::panel(Some(view.as_str().to_string())),
+        Command::Lock => cmd_state::lock(),
+        Command::Ipc { action } => match action {
+            IpcAction::Status => cmd_state::ipc_status(),
+            IpcAction::Reload => cmd_state::reload(),
+            IpcAction::Quit => {
+                let response = transport::send_request(&Request::Quit)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                match response {
+                    yl_ipc::Response::Ok { message } => println!("{message}"),
+                    yl_ipc::Response::Error { message } => anyhow::bail!("{message}"),
+                    _ => println!("yld 已退出"),
+                }
+                Ok(())
+            }
+            IpcAction::Power => cmd_state::ipc_power(),
+            IpcAction::Outputs => cmd_state::ipc_outputs(),
+        },
+        Command::Reload => {
+            cmd_config::render(false)?;
+            match cmd_state::reload() {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    eprintln!("派生文件已更新，但热重载失败：{error}");
+                    Ok(())
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,19 @@
+[package]
+name = "yl-bar"
+description = "yl-niri 的 Material 3 三段式状态栏"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "yl-bar"
+path = "src/main.rs"
+
+[dependencies]
+yl-core.workspace = true
+yl-ipc.workspace = true
+yl-ui.workspace = true
+yl-wayland.workspace = true
+libc = "0.2"

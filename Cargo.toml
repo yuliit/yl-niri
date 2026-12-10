@@ -1,0 +1,51 @@
+[workspace]
+resolver = "2"
+# 已落地的 crate。运行时目标只有 Linux（Wayland / Unix Socket / D-Bus）；
+# 其中 `yl-core` / `yl-ipc` / `yl-ui` / `yl-dbus` / `yl-cli` 可在任意平台
+# 编译与跑单测（平台相关部分用 `cfg(unix)` 分出桩实现），
+# `yl-wayland` / `yl-daemon` / `yl-bar` / `yl-notify` / `yl-panel` / `yl-term`
+# / `yl-lock` 因依赖 `wayland-sys` 只能在 Linux 上构建。
+# 新增 crate 时追加到这里。
+members = [
+    "yl-core",
+    "yl-ipc",
+    "yl-ui",
+    "yl-wayland",
+    "yl-dbus",
+    "yl-daemon",
+    "yl-bar",
+    "yl-notify",
+    "yl-panel",
+    "yl-term",
+    "yl-lock",
+    "yl-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT"
+repository = "https://github.com/yuliit/yl-niri"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+thiserror = "1"
+clap = { version = "4", features = ["derive"] }
+notify = "6"
+anyhow = "1"
+
+yl-core = { path = "yl-core" }
+yl-ipc = { path = "yl-ipc" }
+yl-ui = { path = "yl-ui" }
+yl-wayland = { path = "yl-wayland" }
+yl-dbus = { path = "yl-dbus" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

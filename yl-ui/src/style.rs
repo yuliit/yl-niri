@@ -1,0 +1,343 @@
+//! Material 3 设计令牌。
+//!
+//! 把 `generated/` 里的十六进制色转成 [`Color`]，并补上 M3 里「组件需要但
+//! 色板不直接提供」的东西：层级叠加（elevation overlay）、状态层（state
+//! layer）、分隔线与高光。
+
+use crate::paint::Color;
+use yl_core::generated::{BarColors, NotifyColors, TermColors};
+use yl_core::palette::Palette;
+
+/// 一套完整的语义色。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tokens {
+    pub surface: Color,
+    pub surface_low: Color,
+    pub surface_container: Color,
+    pub surface_high: Color,
+    pub surface_highest: Color,
+    pub on_surface: Color,
+    pub on_surface_variant: Color,
+    pub primary: Color,
+    pub on_primary: Color,
+    pub primary_container: Color,
+    pub on_primary_container: Color,
+    pub secondary: Color,
+    pub on_secondary: Color,
+    pub tertiary: Color,
+    pub on_tertiary: Color,
+    pub outline: Color,
+    pub outline_variant: Color,
+    pub error: Color,
+    pub on_error: Color,
+    pub glass_highlight: Color,
+}
+
+impl Tokens {
+    /// 由状态栏派生配置构造。`bar_alpha` / `chip_alpha` 决定玻璃底色透明度。
+    pub fn from_bar(colors: &BarColors, bar_alpha: f64, chip_alpha: f64) -> Self {
+        let surface = Color::hex(&colors.surface).with_alpha(bar_alpha);
+        let container = Color::hex(&colors.surface_container).with_alpha(chip_alpha);
+        Self {
+            surface,
+            surface_low: Color::hex(&colors.surface_low).with_alpha(bar_alpha),
+            surface_container: container,
+            surface_high: Color::hex(&colors.surface_high).with_alpha(chip_alpha),
+            surface_highest: Color::hex(&colors.surface_highest).with_alpha(chip_alpha),
+            on_surface: Color::hex(&colors.on_surface),
+            on_surface_variant: Color::hex(&colors.on_surface_variant),
+            primary: Color::hex(&colors.primary),
+            on_primary: Color::hex(&colors.on_primary),
+            primary_container: Color::hex(&colors.primary_container),
+            on_primary_container: Color::hex(&colors.on_primary_container),
+            secondary: Color::hex(&colors.secondary),
+            on_secondary: Color::hex(&colors.on_secondary),
+            tertiary: Color::hex(&colors.tertiary),
+            on_tertiary: Color::hex(&colors.on_tertiary),
+            outline: Color::hex(&colors.outline),
+            outline_variant: Color::hex(&colors.outline_variant),
+            error: Color::hex(&colors.error),
+            on_error: Color::hex(&colors.on_error),
+            glass_highlight: Color::hex(&colors.glass_highlight),
+        }
+    }
+
+    /// 由通知派生配置构造。
+    pub fn from_notify(colors: &NotifyColors, alpha: f64) -> Self {
+        let surface = Color::hex(&colors.surface).with_alpha(alpha);
+        let container = Color::hex(&colors.surface_container).with_alpha(alpha);
+        Self {
+            surface,
+            surface_low: surface,
+            surface_container: container,
+            surface_high: container,
+            surface_highest: container,
+            on_surface: Color::hex(&colors.on_surface),
+            on_surface_variant: Color::hex(&colors.on_surface_variant),
+            primary: Color::hex(&colors.primary),
+            on_primary: Color::hex(&colors.on_primary),
+            primary_container: Color::hex(&colors.primary),
+            on_primary_container: Color::hex(&colors.on_primary),
+            secondary: Color::hex(&colors.primary),
+            on_secondary: Color::hex(&colors.on_primary),
+            tertiary: Color::hex(&colors.primary),
+            on_tertiary: Color::hex(&colors.on_primary),
+            outline: Color::hex(&colors.outline),
+            outline_variant: Color::hex(&colors.outline),
+            error: Color::hex(&colors.error),
+            on_error: Color::hex(&colors.on_error),
+            glass_highlight: Color::hex(&colors.glass_highlight),
+        }
+    }
+
+    /// 由终端派生配置构造。
+    ///
+    /// 终端只有一套前景 / 背景 + 16 个 ANSI 色位，没有完整的 M3 语义色；
+    /// 这里把「能映射的」映射过去（表面、前景、主色、错误色），剩下的按
+    /// 终端配色推导，保证滚动条、提示条这类 UI 部件与终端本身同调。
+    pub fn from_term(colors: &TermColors, alpha: f64) -> Self {
+        let background = Color::hex(&colors.background).with_alpha(alpha);
+        let foreground = Color::hex(&colors.foreground);
+        let primary = Color::hex(&colors.cursor);
+        let on_primary = Color::hex(&colors.cursor_text);
+        let container = Color::hex(&colors.selection_background);
+        let on_container = Color::hex(&colors.selection_foreground);
+        let error = Color::from_rgb(colors.ansi(1));
+        Self {
+            surface: background,
+            surface_low: background,
+            surface_container: container,
+            surface_high: background,
+            surface_highest: background,
+            on_surface: foreground,
+            on_surface_variant: foreground.with_alpha(0.72),
+            primary,
+            on_primary,
+            primary_container: container,
+            on_primary_container: on_container,
+            secondary: primary,
+            on_secondary: on_primary,
+            tertiary: primary,
+            on_tertiary: on_primary,
+            outline: foreground.with_alpha(0.38),
+            outline_variant: foreground.with_alpha(0.20),
+            error,
+            on_error: Color::hex(&colors.background),
+            glass_highlight: foreground.with_alpha(0.06),
+        }
+    }
+
+    /// 由内存色板构造（用于预览、自检与没有派生文件的兜底场景）。
+    pub fn from_palette(palette: &Palette) -> Self {
+        let color = |rgb: yl_core::Rgb| Color::from_rgb(rgb);
+        Self {
+            surface: color(palette.surface),
+            surface_low: color(palette.surface_container_low),
+            surface_container: color(palette.surface_container),
+            surface_high: color(palette.surface_container_high),
+            surface_highest: color(palette.surface_container_highest),
+            on_surface: color(palette.on_surface),
+            on_surface_variant: color(palette.on_surface_variant),
+            primary: color(palette.primary),
+            on_primary: color(palette.on_primary),
+            primary_container: color(palette.primary_container),
+            on_primary_container: color(palette.on_primary_container),
+            secondary: color(palette.secondary),
+            on_secondary: color(palette.on_secondary),
+            tertiary: color(palette.tertiary),
+            on_tertiary: color(palette.on_tertiary),
+            outline: color(palette.outline),
+            outline_variant: color(palette.outline_variant),
+            error: color(palette.error),
+            on_error: color(palette.on_error),
+            glass_highlight: color(palette.glass_highlight),
+        }
+    }
+
+    /// M3 层级叠加：越高的层用主色淡淡地罩一层。
+    pub fn elevated(&self, base: Color, level: u8) -> Color {
+        let opacity = match level {
+            0 => return base,
+            1 => 0.05,
+            2 => 0.08,
+            3 => 0.11,
+            4 => 0.12,
+            _ => 0.14,
+        };
+        let overlay = self.primary.with_alpha(opacity);
+        // 简单地把 overlay 混进 base，保持 base 的 alpha。
+        let mixed = base.lerp(
+            Color::rgba(overlay.r, overlay.g, overlay.b, base.a),
+            overlay.a as f32 / 255.0,
+        );
+        mixed
+    }
+
+    /// M3 状态层：hover / press 时叠在组件底色上。
+    ///
+    /// 返回的是「已经混进底色的实色」，只适合本来就不透明的容器——它会连同
+    /// 底色一起再画一遍。没有自己底色可混的控件请用 [`Self::state_overlay`]。
+    pub fn state_layer(&self, base: Color, state: InteractionState) -> Color {
+        let Some(opacity) = layer_opacity(state) else {
+            return base;
+        };
+        let tint = self.on_surface.with_alpha(opacity);
+        base.lerp(Color::rgba(tint.r, tint.g, tint.b, base.a), opacity as f32)
+    }
+
+    /// 半透明状态层：只给一层淡色，直接叠到已有像素上。
+    ///
+    /// 图标按钮、列表行这类「没有自己底色」的控件只能用这个。若用
+    /// [`Self::state_layer`] 预混表面色，在半透明表面上会画出一块近乎不透明
+    /// 的色块，把毛玻璃背景整个盖住。
+    pub fn state_overlay(&self, state: InteractionState) -> Color {
+        match layer_opacity(state) {
+            Some(opacity) => self.on_surface.with_alpha(opacity),
+            None => Color::TRANSPARENT,
+        }
+    }
+
+    /// 分隔线。
+    pub fn divider(&self) -> Color {
+        self.outline_variant.with_alpha(0.6)
+    }
+}
+
+/// 交互状态，用于状态层。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InteractionState {
+    Rest,
+    Hover,
+    Focus,
+    Press,
+    Drag,
+}
+
+/// 各交互态的状态层不透明度。`Rest` 不叠层，返回 `None`。
+fn layer_opacity(state: InteractionState) -> Option<f64> {
+    match state {
+        InteractionState::Rest => None,
+        InteractionState::Hover => Some(0.08),
+        InteractionState::Focus => Some(0.12),
+        InteractionState::Press => Some(0.12),
+        InteractionState::Drag => Some(0.16),
+    }
+}
+
+/// 形状令牌，对应 M3 的 corner 规范。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    pub extra_small: f32,
+    pub small: f32,
+    pub medium: f32,
+    pub large: f32,
+    pub extra_large: f32,
+    pub full: f32,
+}
+
+impl Shape {
+    /// 由状态栏的 `island_radius` / `chip_radius` 派生。
+    pub fn from_bar(island_radius: u32, chip_radius: u32) -> Self {
+        let island = island_radius as f32;
+        let chip = chip_radius as f32;
+        Self {
+            extra_small: (chip * 0.5).max(2.0),
+            small: chip.max(4.0),
+            medium: chip.max(6.0),
+            large: island.max(8.0),
+            extra_large: island.max(12.0),
+            full: f32::MAX,
+        }
+    }
+
+    /// 胶囊半径（取高度一半）。
+    pub fn pill(&self, height: f32) -> f32 {
+        height * 0.5
+    }
+}
+
+/// 字号阶梯，以状态栏字号为基准推导。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TypeScale {
+    pub label_small: f32,
+    pub label: f32,
+    pub body: f32,
+    pub title: f32,
+    pub headline: f32,
+}
+
+impl TypeScale {
+    pub fn from_base(base: u32) -> Self {
+        let base = base as f32;
+        Self {
+            label_small: (base * 0.82).round().max(8.0),
+            label: base,
+            body: base,
+            title: (base * 1.15).round(),
+            headline: (base * 1.35).round(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yl_core::palette::{generate, PaletteInput, DEFAULT_SEEDS};
+
+    fn palette() -> Palette {
+        generate(&PaletteInput {
+            dark: true,
+            seeds: DEFAULT_SEEDS,
+            chroma_boost: 1.0,
+            surface_tint: 0.22,
+        })
+    }
+
+    #[test]
+    fn elevation_brightens_dark_surfaces() {
+        let tokens = Tokens::from_palette(&palette());
+        let base = tokens.surface;
+        let raised = tokens.elevated(base, 3);
+        let luma = |c: Color| c.r as u32 + c.g as u32 + c.b as u32;
+        assert!(luma(raised) >= luma(base), "层级叠加应让表面变亮");
+        assert_eq!(tokens.elevated(base, 0), base);
+    }
+
+    #[test]
+    fn state_layer_keeps_alpha_of_base() {
+        let tokens = Tokens::from_palette(&palette());
+        let base = tokens.surface_container;
+        let hover = tokens.state_layer(base, InteractionState::Hover);
+        assert_eq!(hover.a, base.a);
+        assert_eq!(tokens.state_layer(base, InteractionState::Rest), base);
+    }
+
+    #[test]
+    fn state_overlay_is_translucent_and_rest_is_empty() {
+        let tokens = Tokens::from_palette(&palette());
+        let hover = tokens.state_overlay(InteractionState::Hover);
+        assert_eq!(hover.r, tokens.on_surface.r);
+        // 只叠一层淡色：必须远低于不透明，否则会盖住毛玻璃背景
+        assert!(hover.a > 0 && hover.a < 40, "状态层应当很淡");
+        assert_eq!(
+            tokens.state_overlay(InteractionState::Rest),
+            Color::TRANSPARENT
+        );
+    }
+
+    #[test]
+    fn type_scale_is_ordered() {
+        let scale = TypeScale::from_base(12);
+        assert!(scale.label_small < scale.label);
+        assert!(scale.title > scale.body);
+        assert!(scale.headline >= scale.title);
+    }
+
+    #[test]
+    fn shape_derives_from_bar_config() {
+        let shape = Shape::from_bar(24, 14);
+        assert_eq!(shape.large, 24.0);
+        assert_eq!(shape.small, 14.0);
+        assert_eq!(shape.pill(40.0), 20.0);
+    }
+}

@@ -1,0 +1,707 @@
+//! `init` / `render` / `theme` / `doctor` 四个命令的实现。
+
+use anyhow::bail;
+use serde_json::json;
+use yl_core::contrast::{contrast_ratio, WCAG_MIN};
+use yl_core::palette::Palette;
+use yl_core::paths;
+use yl_core::render::{render_all, write_all, RenderInput};
+use yl_core::tonal::{TonalSet, TONES};
+
+use crate::support;
+
+/// 带注释的默认配置。`init` 直接落盘这份内容。
+pub const TEMPLATE: &str = r#"# yl-niri 唯一配置真相源。
+# 改完执行 `yl render` 即可让状态栏、终端、通知、niri 全部热更新。
+
+version = 1
+
+[theme]
+# auto 会按壁纸平均亮度自动选深浅，也可写 "dark" / "light"。
+mode = "auto"
+# 强调色饱和度倍数，1.0 为原样，范围 0.60–1.40。
+chroma_boost = 1.0
+# 表面色向种子色偏色的程度，0.04–0.45。
+surface_tint = 0.22
+# 留空表示从壁纸自动取三个种子色；填满三个十六进制值则覆盖自动取色。
+seeds = []
+# 主题色按 Material 3 展开成 6 条 0–100 的 13 级色阶（tone 即 CIE L*）。
+# 想看完整调色板执行 `yl theme --palette`，导出色值加 `--json`。
+
+[wallpaper]
+# "yl" 用自研壁纸守护，"swww" 退回外部后端。
+backend = "yl"
+path = "~/Pictures/Wallpapers/default.png"
+dir = "~/Pictures/Wallpapers"
+auto_rotate = false
+rotate_minutes = 10
+# "name" 按文件名顺序，"random" 打乱且不重复。
+rotate_order = "name"
+# 这三项也能用命令改：`yl wall auto true` / `yl wall interval 30` / `yl wall order random`。
+# "none" / "fade" / "wipe"
+transition = "fade"
+transition_ms = 400
+
+[display]
+# 未在 outputs 中出现的显示器使用的缩放。
+default_scale = 1.0
+
+# Wayland 客户端不能自己切显示模式，所以这里写的是 niri output 段的前端；
+# 改完由 yl render 重新生成 niri.kdl 并让 niri 重载。
+# 连接器名用 `niri msg outputs` 查（或 `yl display list`）。mode 留空 = 用显示器首选模式。
+# 命令行等价：`yl display set DP-1 2560x1440@165`、`yl display scale DP-1 1.5`、
+# `yl display hdr DP-1 on`，三者都只改这里，不碰 niri 内部状态。
+# [[display.outputs]]
+# name = "DP-1"
+# enabled = true
+# mode = "2560x1440@165.000"
+# scale = 1.0
+# # "normal" / "90" / "180" / "270" / "flipped" / "flipped-90" / "flipped-180" / "flipped-270"
+# transform = "normal"
+# x = 0
+# y = 0
+# # "auto" / "on" / "off"；auto 由 yl 按显示器能力决定。
+# vrr = "auto"
+# # HDR 需要 niri 的 color-management 支持，不确定就保持 "auto"。
+# hdr = "auto"
+# background = ""
+
+[cursor]
+# XCursor 主题名，留空沿用系统默认。
+# `yl cursor list` 列出已安装主题，`yl cursor set Bibata-Modern-Ice` 直接写回这里；
+# `yl cursor size 32` 改大小。光标最终由合成器按 XCURSOR_THEME / XCURSOR_SIZE 选择。
+theme = ""
+size = 24
+
+[bar]
+# "yl-bar" 为自研状态栏，"waybar" 为逃生舱。
+backend = "yl-bar"
+# "islands" 三段胶囊，"fullbar" 整条通栏。
+style = "islands"
+height = 38
+margin_top = 8
+margin_side = 12
+island_radius = 20
+chip_radius = 14
+bar_alpha = 0.78
+chip_alpha = 0.86
+font = "Inter"
+font_size = 13
+clock_seconds = false
+# "always" / "autohide" / "hidden"
+dock = "always"
+
+[bar.modules]
+window = true
+media = true
+metrics = true
+network = true
+audio = true
+mic = true
+tray = true
+bluetooth = true
+updates = true
+
+[layout]
+gaps = 16
+radius = 16
+column_width = 0.5
+# "never" / "overflow" / "always"
+center_column = "never"
+# niri 暂不支持背景模糊，此项保留。
+blur = true
+blur_noise = 0.04
+blur_saturation = 1.45
+
+[input]
+kbd_repeat_delay = 120
+kbd_repeat_rate = 25
+mouse_accel = 0.0
+mouse_scroll = 1.0
+touchpad_accel = 0.0
+natural_scroll = true
+
+[term]
+# "yl-term" 为自研终端，"alacritty" 退回外部后端。
+backend = "yl-term"
+font = "JetBrainsMono Nerd Font"
+font_size = 11
+opacity = 0.92
+padding = 12
+scrollback = 10000
+
+[notify]
+backend = "yl-notify"
+timeout = 3
+
+[motion]
+# 动画总开关；关掉后所有过渡直接切终值。
+enabled = true
+# 动画采样率，60 / 90 / 120。
+fps = 120
+# 无障碍 / 省电场景置 true，等价于关掉动画。
+reduce_motion = false
+# "snappy" / "standard" / "gentle"
+durations = "standard"
+# 浮层浮出的弹簧刚度与阻尼比（1.0 为临界阻尼，无回弹）。
+panel_spring = 320.0
+panel_damping = 0.82
+# 列表滚动与高亮跟随系数，越小越黏。
+list_lerp = 0.28
+# 通知进出时长（毫秒）。
+toast_ms = 180
+# 透传给 niri 的窗口开关与工作区切换时长（毫秒）。
+niri_window_open = 180
+niri_window_close = 150
+niri_workspace_ms = 220
+
+[idle]
+enabled = true
+# 以下单位均为秒，0 表示不触发。
+dim_after = 300
+lock_after = 600
+suspend_after = 0
+
+[night]
+enabled = false
+temp = 4200
+
+[power]
+# "auto" 按硬件能力自适应：有电池/盖子走笔记本，否则走台式机。
+# 也可以强制 "laptop" / "desktop"。
+profile = "auto"
+# 合盖动作："auto" / "suspend" / "ignore" / "lock"。
+# auto 规则：接电+有外接显示器不动作，接电无外接显示器只锁屏，用电池则挂起。
+lid_action = "auto"
+# 低电量提醒阈值（百分比），5..50。
+low_percent = 15
+# 极低电量阈值（百分比，0 = 关闭），必须小于 low_percent。
+critical_percent = 5
+# 极低电量动作："notify" / "suspend" / "hibernate" / "shutdown"。
+critical_action = "notify"
+# 充电上限（百分比，0 = 不限制）；仅支持 charge_control_end_threshold 的笔记本生效。
+charge_limit = 0
+# 电池模式下空闲时长按此百分比缩短，10..100。
+battery_idle_scale = 50
+# 台式机是否允许空闲挂起；默认 false，避免照抄笔记本配置后台式机睡过去。
+desktop_allow_suspend = false
+"#;
+
+/// 生成默认配置与目录树。
+pub fn init(force: bool) -> anyhow::Result<()> {
+    paths::ensure_dirs()?;
+    let path = paths::config_file();
+
+    if path.exists() && !force {
+        println!("已存在 {}，未覆盖（如需重置加 --force）", path.display());
+    } else {
+        paths::atomic_write(&path, TEMPLATE)?;
+        println!("已写入 {}", path.display());
+    }
+
+    render(false)?;
+    Ok(())
+}
+
+/// 渲染全部派生配置。
+pub fn render(dry_run: bool) -> anyhow::Result<()> {
+    let config = support::load_config()?;
+    let palette = support::build_palette(&config, None);
+    let files = render_all(&RenderInput {
+        config: &config,
+        palette: &palette,
+    });
+
+    if dry_run {
+        for file in &files {
+            println!("=== {} ===", file.name);
+            println!("{}", file.contents);
+        }
+        return Ok(());
+    }
+
+    write_all(&files)?;
+    println!(
+        "已生成 {} 个派生文件到 {}",
+        files.len(),
+        paths::generated_dir().display()
+    );
+    Ok(())
+}
+
+/// 打印当前色板。
+///
+/// 默认输出 16 个语义角色；`--palette` 改为输出 Material 3 的 13 级色阶
+/// 调色板（6 条色阶 × tone 0–100），与 `yl render` 实际使用的颜色同源。
+pub fn theme(json_output: bool, wall: Option<String>, show_palette: bool) -> anyhow::Result<()> {
+    let config = support::load_config()?;
+    let override_wall = wall.map(|p| paths::expand_tilde(&p));
+    let input = support::build_input(&config, override_wall.as_deref());
+    let palette = yl_core::palette::generate(&input);
+
+    if show_palette {
+        let set = TonalSet::build(input.seeds, input.chroma_boost, input.surface_tint);
+        if json_output {
+            println!("{}", serde_json::to_string_pretty(&tonal_json(&palette, &set))?);
+        } else {
+            print_tonal(&set, input.dark);
+        }
+        return Ok(());
+    }
+
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&palette_json(&palette))?);
+        return Ok(());
+    }
+
+    println!("模式：{}", if palette.dark { "深色" } else { "浅色" });
+    for (name, value) in palette_pairs(&palette) {
+        support::print_kv(name, &value.to_hex());
+    }
+    Ok(())
+}
+
+/// 终端是否支持 24 位真彩（同时尊重 `NO_COLOR`）。
+fn ansi_color() -> bool {
+    use std::io::IsTerminal;
+    if std::env::var_os("NO_COLOR").is_some() {
+        return false;
+    }
+    std::io::stdout().is_terminal()
+}
+
+/// 以色块网格打印调色板；非终端环境退化为十六进制表格。
+fn print_tonal(set: &TonalSet, dark: bool) {
+    let color = ansi_color();
+    println!(
+        "调色板（tone 即 CIE L*：同一列在任何色相下亮度一致，{}主题）",
+        if dark { "深色" } else { "浅色" }
+    );
+
+    if color {
+        print!("  {:<16}", "");
+        for tone in TONES {
+            print!("{:>4}", tone);
+        }
+        println!();
+    }
+
+    for (name, palette) in set.rows() {
+        print!("  {:<16}", name);
+        if color {
+            for tone in &palette.tones {
+                print!(
+                    "\x1b[48;2;{r};{g};{b}m    \x1b[0m",
+                    r = tone.r,
+                    g = tone.g,
+                    b = tone.b
+                );
+            }
+        } else {
+            for tone in &palette.tones {
+                print!("{:<8}", tone.to_hex());
+            }
+        }
+        println!();
+    }
+
+    if color {
+        println!("  提示：`yl theme --palette --json` 可导出全部十六进制值");
+    }
+}
+
+fn tonal_json(palette: &Palette, set: &TonalSet) -> serde_json::Value {
+    let mut rows = serde_json::Map::new();
+    for (name, tonal) in set.rows() {
+        rows.insert(name.into(), json!(tonal.hexes()));
+    }
+    let mut root = palette_json(palette);
+    if let Some(map) = root.as_object_mut() {
+        map.insert("tones".into(), json!(TONES));
+        map.insert("tonal".into(), serde_json::Value::Object(rows));
+    }
+    root
+}
+
+fn palette_pairs(palette: &Palette) -> Vec<(&'static str, yl_core::Rgb)> {
+    vec![
+        ("primary", palette.primary),
+        ("on_primary", palette.on_primary),
+        ("primary_container", palette.primary_container),
+        ("on_primary_container", palette.on_primary_container),
+        ("secondary", palette.secondary),
+        ("tertiary", palette.tertiary),
+        ("surface", palette.surface),
+        ("surface_container", palette.surface_container),
+        ("surface_container_high", palette.surface_container_high),
+        ("on_surface", palette.on_surface),
+        ("on_surface_variant", palette.on_surface_variant),
+        ("outline", palette.outline),
+        ("outline_variant", palette.outline_variant),
+        ("glass_highlight", palette.glass_highlight),
+        ("error", palette.error),
+        ("on_error", palette.on_error),
+    ]
+}
+
+fn palette_json(palette: &Palette) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    map.insert("dark".into(), json!(palette.dark));
+    for (name, value) in palette_pairs(palette) {
+        map.insert(name.into(), json!(value.to_hex()));
+    }
+    serde_json::Value::Object(map)
+}
+
+/// 对比度必须全部达标的前景/背景对。
+fn contrast_pairs(palette: &Palette) -> Vec<(&'static str, yl_core::Rgb, yl_core::Rgb)> {
+    vec![
+        ("primary/on_primary", palette.primary, palette.on_primary),
+        ("surface/on_surface", palette.surface, palette.on_surface),
+        (
+            "primary_container/on_primary_container",
+            palette.primary_container,
+            palette.on_primary_container,
+        ),
+        ("secondary/on_secondary", palette.secondary, palette.on_secondary),
+        ("tertiary/on_tertiary", palette.tertiary, palette.on_tertiary),
+        ("error/on_error", palette.error, palette.on_error),
+        (
+            "surface_container/on_surface_variant",
+            palette.surface_container,
+            palette.on_surface_variant,
+        ),
+    ]
+}
+
+/// 单项自检的结果等级。
+///
+/// 分三档而不是布尔：像「没装光标主题」「不在 niri 会话里」这类情况属于
+/// 功能缺失而非环境损坏，一律判失败会让 `yl doctor` 在正常机器上也报错，
+/// 用户很快就会忽略整份报告。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Level {
+    Ok,
+    Warn,
+    Fail,
+}
+
+struct Check {
+    name: &'static str,
+    level: Level,
+    detail: String,
+}
+
+impl Check {
+    fn new(name: &'static str, ok: bool, detail: impl Into<String>) -> Self {
+        Self {
+            name,
+            level: if ok { Level::Ok } else { Level::Fail },
+            detail: detail.into(),
+        }
+    }
+
+    /// 不影响整体结论的提示项。
+    fn warn(name: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            name,
+            level: Level::Warn,
+            detail: detail.into(),
+        }
+    }
+}
+
+/// 环境与配置自检。
+pub fn doctor() -> anyhow::Result<()> {
+    let mut checks: Vec<Check> = Vec::new();
+
+    let config = match support::load_config() {
+        Ok(config) => {
+            checks.push(Check::new(
+                "config.toml",
+                true,
+                paths::config_file().display().to_string(),
+            ));
+            Some(config)
+        }
+        Err(err) => {
+            checks.push(Check::new("config.toml", false, err.to_string()));
+            None
+        }
+    };
+
+    let generated = paths::generated_dir();
+    let core_files = ["niri.kdl", "yl-bar.toml", "yl-term.toml", "yl-notify.toml"];
+    let missing: Vec<&str> = core_files
+        .iter()
+        .copied()
+        .filter(|name| !generated.join(name).exists())
+        .collect();
+    checks.push(Check::new(
+        "派生文件",
+        missing.is_empty(),
+        if missing.is_empty() {
+            format!("{} 个齐全", core_files.len())
+        } else {
+            format!("缺少 {}", missing.join(", "))
+        },
+    ));
+
+    checks.push(match support::which("niri") {
+        Some(path) => Check::new("niri", true, path.display().to_string()),
+        None => Check::new("niri", false, "未找到，请安装 niri"),
+    });
+
+    let niri_config = paths::config_home().join("niri").join("config.kdl");
+    let include_line = paths::generated_dir().join("niri.kdl");
+    let includes_us = paths::read_to_string(&niri_config)
+        .map(|text| text.contains(&include_line.display().to_string()))
+        .unwrap_or(false);
+    checks.push(Check::new(
+        "niri 配置引入",
+        includes_us,
+        niri_config.display().to_string(),
+    ));
+
+    if let Some(config) = &config {
+        let wall = paths::expand_tilde(&config.wallpaper.path);
+        // 缺壁纸不致命：yld 会退回纯色背景，主题仍能按默认种子取色。
+        checks.push(if wall.is_file() {
+            Check::new("壁纸文件", true, wall.display().to_string())
+        } else {
+            Check::warn(
+                "壁纸文件",
+                format!("{} 不存在，桌面退回纯色背景", wall.display()),
+            )
+        });
+
+        let palette = support::build_palette(config, None);
+        let mut failures = Vec::new();
+        for (name, bg, fg) in contrast_pairs(&palette) {
+            let ratio = contrast_ratio(bg, fg);
+            if ratio < WCAG_MIN {
+                failures.push(format!("{name} {ratio:.2}"));
+            }
+        }
+        checks.push(Check::new(
+            "色板对比度",
+            failures.is_empty(),
+            if failures.is_empty() {
+            format!("{} 组全部 ≥ {WCAG_MIN}", contrast_pairs(&palette).len())
+            } else {
+                format!("未达标：{}", failures.join("，"))
+            },
+        ));
+    }
+
+    let daemon = yl_ipc::transport::send_request(&yl_ipc::Request::Status);
+    checks.push(match daemon {
+        Ok(_) => Check::new("yld 守护", true, "运行中"),
+        Err(_) => Check::new("yld 守护", false, "未运行（由 niri 的 spawn-at-startup 拉起）"),
+    });
+
+    for binary in ["yl-bar", "yl-notify", "yl-term", "yl-lock", "yl-panel"] {
+        checks.push(match support::sibling_binary(binary) {
+            Some(path) => Check::new(binary, true, path.display().to_string()),
+            None => Check::new(binary, false, "未找到同目录二进制"),
+        });
+    }
+
+    for tool in ["wpctl", "nmcli"] {
+        checks.push(match support::which(tool) {
+            Some(path) => Check::new(tool, true, path.display().to_string()),
+            None => Check::new(tool, false, "未安装"),
+        });
+    }
+
+    checks.push(power_check());
+    checks.push(display_check());
+    checks.push(cursor_check());
+
+    println!("yl-niri 自检");
+    let mut failed = 0;
+    let mut warned = 0;
+    for check in &checks {
+        match check.level {
+            Level::Ok => {}
+            Level::Warn => warned += 1,
+            Level::Fail => failed += 1,
+        }
+        let tag = match check.level {
+            Level::Ok => "ok",
+            Level::Warn => "--",
+            Level::Fail => "!!",
+        };
+        println!("  [{tag}] {:<16} {}", check.name, check.detail);
+    }
+
+    if failed == 0 {
+        if warned == 0 {
+            println!("\n结论：全部通过（{} 项）", checks.len());
+        } else {
+            println!(
+                "\n结论：{} 项通过，{} 项提示，共 {} 项",
+                checks.len() - warned,
+                warned,
+                checks.len()
+            );
+        }
+        Ok(())
+    } else {
+        println!(
+            "\n结论：{} 项未通过，{} 项提示，共 {} 项",
+            failed,
+            warned,
+            checks.len()
+        );
+        bail!("自检未通过")
+    }
+}
+
+/// 电源自检：报出机型与电池数量。
+///
+/// 只看硬件能力（有电池即笔记本），与策略层用的是同一份判断，
+/// 避免自检说「笔记本」而实际策略按台式机运行这种自相矛盾。
+fn power_check() -> Check {
+    use yl_core::power::sysfs;
+    let capabilities = sysfs::scan_capabilities();
+    let batteries = sysfs::scan_batteries();
+    match capabilities.form_factor() {
+        yl_core::config::PowerProfile::Laptop => {
+            if batteries.is_empty() {
+                Check::warn("电源", "识别为笔记本，但未读到电池，策略按插电运行")
+            } else {
+                let percent = sysfs::summarize(&batteries, sysfs::scan_ac_online(), false, false);
+                Check::new(
+                    "电源",
+                    true,
+                    format!("笔记本，{} 块电池，当前 {}%", batteries.len(), percent.percent),
+                )
+            }
+        }
+        _ => Check::new("电源", true, "台式机（无电池），永不休眠策略生效"),
+    }
+}
+
+/// 显示器自检：查得到 niri 就顺带列出连接的显示器。
+///
+/// 查询失败不算失败项：`yl doctor` 可能在 tty 里跑，不在 niri 会话中时
+/// 连不上 IPC 属于预期情况。
+fn display_check() -> Check {
+    if support::which("niri").is_none() {
+        return Check::warn("显示器", "未找到 niri，无法查询");
+    }
+    match support::run_capture("niri", &["msg", "--json", "outputs"])
+        .map_err(|error| error.to_string())
+        .and_then(|json| {
+            yl_core::display::from_niri_json(&json).map_err(|error| error.to_string())
+        }) {
+        Ok(outputs) if outputs.is_empty() => Check::warn("显示器", "未检测到输出"),
+        Ok(outputs) => {
+            let names: Vec<&str> = outputs.iter().map(|output| output.name.as_str()).collect();
+            Check::new("显示器", true, format!("{} 个：{}", outputs.len(), names.join("，")))
+        }
+        Err(error) => Check::warn("显示器", format!("查询失败：{error}")),
+    }
+}
+
+/// 光标主题自检：没有可用主题时提示，不判失败。
+fn cursor_check() -> Check {
+    let themes = yl_core::cursor::list_themes(&yl_core::cursor::default_roots());
+    if themes.is_empty() {
+        Check::warn("光标主题", "未安装任何主题，将使用系统默认光标")
+    } else {
+        let user = themes.iter().filter(|theme| !theme.system).count();
+        Check::new(
+            "光标主题",
+            true,
+            format!("{} 个可用（用户目录 {user} 个）", themes.len()),
+        )
+    }
+}
+
+/// 供测试使用：把模板解析成配置。
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use yl_core::config::Config;
+
+    use super::*;
+
+    #[test]
+    fn template_is_valid_toml_and_matches_defaults() {
+        let config = Config::from_toml_str(TEMPLATE).expect("模板必须是合法配置");
+        assert_eq!(config.version, yl_core::config::CURRENT_VERSION);
+        assert_eq!(config.bar.height, 38);
+        assert_eq!(config.term.backend, yl_core::config::TermBackend::YlTerm);
+    }
+
+    #[test]
+    fn template_covers_every_section() {
+        for section in [
+            "[theme]",
+            "[wallpaper]",
+            "[display]",
+            "[cursor]",
+            "[bar]",
+            "[bar.modules]",
+            "[layout]",
+            "[input]",
+            "[term]",
+            "[notify]",
+            "[motion]",
+            "[idle]",
+            "[night]",
+            "[power]",
+        ] {
+            assert!(TEMPLATE.contains(section), "模板缺少 {section}");
+        }
+    }
+
+    #[test]
+    fn template_power_values_match_defaults() {
+        let config = Config::from_toml_str(TEMPLATE).expect("模板必须是合法配置");
+        assert_eq!(config.power, yl_core::config::Power::default());
+    }
+
+    #[test]
+    fn template_display_and_cursor_match_defaults() {
+        let config = Config::from_toml_str(TEMPLATE).expect("模板必须是合法配置");
+        assert_eq!(config.display, yl_core::config::Display::default());
+        assert_eq!(config.cursor, yl_core::config::Cursor::default());
+        assert_eq!(config.wallpaper, yl_core::config::Wallpaper::default());
+    }
+
+    #[test]
+    fn template_motion_values_match_defaults() {
+        let config = Config::from_toml_str(TEMPLATE).expect("模板必须是合法配置");
+        assert_eq!(config.motion, yl_core::config::Motion::default());
+    }
+
+    #[test]
+    fn palette_json_has_all_colors() {
+        let config = Config::default();
+        let palette = support::build_palette(&config, Some(Path::new("/nonexistent.png")));
+        let value = palette_json(&palette);
+        assert!(value.get("dark").is_some());
+        for (name, _) in palette_pairs(&palette) {
+            let hex = value.get(name).and_then(|v| v.as_str()).unwrap();
+            assert!(hex.starts_with('#'), "{name} = {hex}");
+        }
+    }
+
+    #[test]
+    fn contrast_pairs_are_all_above_threshold() {
+        let config = Config::default();
+        for mode in [yl_core::config::ThemeMode::Dark, yl_core::config::ThemeMode::Light] {
+            let mut config = config.clone();
+            config.theme.mode = mode;
+            let palette = support::build_palette(&config, Some(Path::new("/nonexistent.png")));
+            for (name, bg, fg) in contrast_pairs(&palette) {
+                let ratio = contrast_ratio(bg, fg);
+                assert!(ratio >= WCAG_MIN, "{name} 只有 {ratio:.2}");
+            }
+        }
+    }
+}

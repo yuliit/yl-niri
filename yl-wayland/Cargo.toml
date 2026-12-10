@@ -1,0 +1,16 @@
+[package]
+name = "yl-wayland"
+description = "yl-niri 的 Wayland 基础层：连接、共享内存画布、layer-shell 窗口、输入事件"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+yl-core.workspace = true
+thiserror.workspace = true
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+libc = "0.2"

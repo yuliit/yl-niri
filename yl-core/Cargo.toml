@@ -1,0 +1,16 @@
+[package]
+name = "yl-core"
+description = "yl-niri 的纯逻辑核心：颜色、对比度、Material 3 色板、配置模型"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
