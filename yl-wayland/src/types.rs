@@ -317,6 +317,20 @@ impl WindowOptions {
             min_size: (160, 96),
         }
     }
+
+    /// 一般应用窗口：文件管理器、设置、编辑器这类普通窗口共用。
+    ///
+    /// 标题随目录/文档变化，因此由调用方传入；`app_id` 决定合成器的窗口规则，
+    /// 必须与二进制同名，`yl render` 生成的圆角与阴影规则才能匹配上。
+    pub fn app(app_id: &str, title: &str, width: u32, height: u32) -> Self {
+        Self {
+            title: title.to_string(),
+            app_id: app_id.to_string(),
+            width,
+            height,
+            min_size: (320, 240),
+        }
+    }
 }
 
 /// 表面句柄，由 [`crate::App`] 分配。

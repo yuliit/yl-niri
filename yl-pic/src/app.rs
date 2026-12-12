@@ -1,0 +1,775 @@
+//! 图片查看器组件：窗口生命周期、按键分发、缩放平移与裁剪交互。
+//!
+//! 所有图像运算都在 [`Document`] 里完成，这里只负责把输入翻译成文档操作，
+//! 因此交互逻辑可以在没有 Wayland 的环境里单测。
+
+use std::process::ExitCode;
+
+use yl_core::keymap::{self, NamedKey};
+use yl_core::paths;
+use yl_ipc::transport::Listener;
+use yl_ipc::{Component, ComponentRequest};
+use yl_ui::{load_config, palette_from, text_engine_for, Frame, Rect, Shape, TextEngine, Tokens};
+use yl_wayland::{App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions};
+
+use crate::adjust::Adjust;
+use crate::doc::{Crop, Document};
+use crate::layout::{self, Button, Layout, Slider};
+use crate::paint::{self, Scene};
+
+pub const WIDTH: u32 = 1100;
+pub const HEIGHT: u32 = 720;
+
+const IDLE_WAIT_MS: u32 = 500;
+const ZOOM_MIN: f32 = 0.05;
+const ZOOM_MAX: f32 = 16.0;
+const ZOOM_STEP: f32 = 1.15;
+
+const KEY_G: u32 = 34;
+const KEY_I: u32 = 23;
+const KEY_C: u32 = 46;
+const KEY_S: u32 = 31;
+const KEY_Y: u32 = 21;
+const KEY_Z: u32 = 44;
+const KEY_O: u32 = 24;
+const KEY_0: u32 = 11;
+const KEY_1: u32 = 2;
+
+struct PicApp {
+    doc: Document,
+    tokens: Tokens,
+    shape: Shape,
+    font: String,
+    size: (u32, u32),
+    zoom: f32,
+    pan: (f32, f32),
+    fit_mode: bool,
+    crop_mode: bool,
+    crop_anchor: Option<(f32, f32)>,
+    crop_drag: Option<Rect>,
+    panning: bool,
+    pan_anchor: Option<(f64, f64)>,
+    pan_start: (f32, f32),
+    drag_slider: Option<Slider>,
+    shift: bool,
+    ctrl: bool,
+    message: Option<String>,
+}
+
+impl PicApp {
+    fn new() -> Self {
+        let config = load_config();
+        let palette = palette_from(&config);
+        let mut app = Self {
+            doc: Document::blank(),
+            tokens: Tokens::from_palette(&palette),
+            shape: Shape::from_bar(config.bar.island_radius, config.bar.chip_radius),
+            font: config.bar.font.clone(),
+            size: (WIDTH, HEIGHT),
+            zoom: 1.0,
+            pan: (0.0, 0.0),
+            fit_mode: true,
+            crop_mode: false,
+            crop_anchor: None,
+            crop_drag: None,
+            panning: false,
+            pan_anchor: None,
+            pan_start: (0.0, 0.0),
+            drag_slider: None,
+            shift: false,
+            ctrl: false,
+            message: None,
+        };
+        if let Some(path) = std::env::args().nth(1) {
+            app.open(&paths::expand_tilde(&path));
+        }
+        app
+    }
+
+    fn reload(&mut self) {
+        let config = load_config();
+        let palette = palette_from(&config);
+        self.tokens = Tokens::from_palette(&palette);
+        self.shape = Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
+        self.font = config.bar.font.clone();
+    }
+
+    fn layout(&self) -> Layout {
+        layout::compute(self.size.0 as f32, self.size.1 as f32)
+    }
+
+    fn open(&mut self, path: &std::path::Path) {
+        match Document::open(path) {
+            Ok(doc) => {
+                self.doc = doc;
+                self.message = Some(format!("已打开 {}", self.doc.title()));
+                self.fit_mode = true;
+                self.crop_mode = false;
+                self.crop_drag = None;
+                self.apply_fit();
+            }
+            Err(error) => {
+                self.message = Some(format!("打开失败：{error}"));
+            }
+        }
+    }
+
+    fn save(&mut self) {
+        match self.doc.save() {
+            Ok(path) => self.message = Some(format!("已导出 {}", path.display())),
+            Err(error) => self.message = Some(format!("导出失败：{error}")),
+        }
+    }
+
+    fn apply_fit(&mut self) {
+        let view = self.layout().canvas;
+        self.zoom = layout::fit_zoom(view, self.doc.preview_size());
+        self.pan = (0.0, 0.0);
+        self.fit_mode = true;
+    }
+
+    fn set_zoom(&mut self, zoom: f32) {
+        self.zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+        self.fit_mode = false;
+        self.clamp_pan();
+    }
+
+    fn clamp_pan(&mut self) {
+        let view = self.layout().canvas;
+        let (width, height) = self.doc.preview_size();
+        let display_w = width as f32 * self.zoom;
+        let display_h = height as f32 * self.zoom;
+        let max_x = (display_w + view.w) * 0.5;
+        let max_y = (display_h + view.h) * 0.5;
+        self.pan.0 = self.pan.0.clamp(-max_x, max_x);
+        self.pan.1 = self.pan.1.clamp(-max_y, max_y);
+    }
+
+    fn scene(&self) -> Scene<'_> {
+        Scene {
+            tokens: &self.tokens,
+            shape: &self.shape,
+            layout: self.layout(),
+            doc: &self.doc,
+            zoom: self.zoom,
+            pan: self.pan,
+            crop_mode: self.crop_mode,
+            crop_drag: self.crop_drag,
+            message: self.message.as_deref(),
+        }
+    }
+
+    fn on_key(&mut self, code: u32, pressed: bool) -> bool {
+        if keymap::is_shift(code) {
+            self.shift = pressed;
+            return false;
+        }
+        if keymap::is_ctrl(code) {
+            self.ctrl = pressed;
+            return false;
+        }
+        if !pressed {
+            return false;
+        }
+        if self.ctrl {
+            return self.on_ctrl(code);
+        }
+        if self.on_named(code) {
+            return true;
+        }
+        self.on_char(code)
+    }
+
+    fn on_ctrl(&mut self, code: u32) -> bool {
+        match code {
+            KEY_S => {
+                self.save();
+                true
+            }
+            KEY_Z => {
+                if self.doc.undo() {
+                    self.message = Some(String::from("已撤销"));
+                    return true;
+                }
+                false
+            }
+            KEY_Y => {
+                if self.doc.redo() {
+                    self.message = Some(String::from("已重做"));
+                    return true;
+                }
+                false
+            }
+            KEY_O => {
+                self.message = Some(String::from("请用 yl pic <路径> 打开图片"));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn on_named(&mut self, code: u32) -> bool {
+        match keymap::named(code) {
+            Some(NamedKey::Enter) => {
+                if !self.crop_mode {
+                    return false;
+                }
+                self.commit_crop();
+                true
+            }
+            Some(NamedKey::Escape) => {
+                if self.crop_mode {
+                    self.crop_mode = false;
+                    self.crop_drag = None;
+                    self.crop_anchor = None;
+                    self.message = None;
+                    return true;
+                }
+                if self.doc.dirty {
+                    self.message = Some(String::from("有未导出的修改，Ctrl+S 导出后再关闭"));
+                    return true;
+                }
+                false
+            }
+            Some(NamedKey::Left) => self.nudge_pan(24.0, 0.0),
+            Some(NamedKey::Right) => self.nudge_pan(-24.0, 0.0),
+            Some(NamedKey::Up) => self.nudge_pan(0.0, 24.0),
+            Some(NamedKey::Down) => self.nudge_pan(0.0, -24.0),
+            _ => false,
+        }
+    }
+
+    fn on_char(&mut self, code: u32) -> bool {
+        let Some(ch) = keymap::text(code, self.shift) else {
+            return false;
+        };
+        match ch.to_ascii_lowercase() {
+            'g' => {
+                let adjust = Adjust {
+                    grayscale: !self.doc.adjust.grayscale,
+                    ..self.doc.adjust
+                };
+                self.doc.set_adjust(adjust);
+                true
+            }
+            'i' => {
+                let adjust = Adjust {
+                    invert: !self.doc.adjust.invert,
+                    ..self.doc.adjust
+                };
+                self.doc.set_adjust(adjust);
+                true
+            }
+            'c' => {
+                self.crop_mode = !self.crop_mode;
+                self.crop_drag = None;
+                self.crop_anchor = None;
+                self.message = None;
+                true
+            }
+            '0' => {
+                self.apply_fit();
+                true
+            }
+            '1' => {
+                self.set_zoom(1.0);
+                self.pan = (0.0, 0.0);
+                true
+            }
+            '+' | '=' => {
+                let zoom = self.zoom * ZOOM_STEP;
+                self.set_zoom(zoom);
+                true
+            }
+            '-' => {
+                let zoom = self.zoom / ZOOM_STEP;
+                self.set_zoom(zoom);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn nudge_pan(&mut self, dx: f32, dy: f32) -> bool {
+        self.pan.0 += dx;
+        self.pan.1 += dy;
+        self.clamp_pan();
+        true
+    }
+
+    fn commit_crop(&mut self) {
+        let Some(selection) = self.crop_drag else {
+            self.message = Some(String::from("请先在画布上拖拽出裁剪框"));
+            return;
+        };
+        let view = self.layout().canvas;
+        let size = self.doc.preview_size();
+        let dst = layout::image_rect(view, size, self.zoom, self.pan);
+        let (x0, y0) = layout::screen_to_image(dst, size, selection.x, selection.y);
+        let (x1, y1) = layout::screen_to_image(dst, size, selection.right(), selection.bottom());
+        let left = x0.min(x1);
+        let top = y0.min(y1);
+        let width = (x0.max(x1) - left) + 1;
+        let height = (y0.max(y1) - top) + 1;
+        if width < 2 || height < 2 {
+            self.message = Some(String::from("裁剪框太小"));
+            return;
+        }
+        self.doc.set_crop(Some(Crop {
+            x: left,
+            y: top,
+            w: width,
+            h: height,
+        }));
+        self.crop_mode = false;
+        self.crop_drag = None;
+        self.crop_anchor = None;
+        self.message = Some(String::from("已裁剪"));
+        self.apply_fit();
+    }
+
+    fn on_click(&mut self, button: PointerButton, x: f64, y: f64) -> bool {
+        if button != PointerButton::Left {
+            return false;
+        }
+        let (px, py) = (x as f32, y as f32);
+        let layout = self.layout();
+
+        if let Some(hit) = layout::button_at(&layout, px, py) {
+            return self.press_button(hit);
+        }
+
+        if let Some((slider, value)) = layout::slider_at(&layout, px, py) {
+            self.drag_slider = Some(slider);
+            self.apply_slider(slider, value);
+            return true;
+        }
+
+        if !layout.canvas.contains(px, py) {
+            return false;
+        }
+
+        if self.crop_mode {
+            self.crop_anchor = Some((px, py));
+            self.crop_drag = Some(Rect::new(px, py, 0.0, 0.0));
+            return true;
+        }
+
+        self.panning = true;
+        self.pan_anchor = Some((x, y));
+        self.pan_start = self.pan;
+        false
+    }
+
+    fn press_button(&mut self, button: Button) -> bool {
+        match button {
+            Button::Open => {
+                self.message = Some(String::from("请用 yl pic <路径> 打开图片"));
+            }
+            Button::Save => self.save(),
+            Button::Undo => {
+                if self.doc.undo() {
+                    self.message = Some(String::from("已撤销"));
+                }
+            }
+            Button::Redo => {
+                if self.doc.redo() {
+                    self.message = Some(String::from("已重做"));
+                }
+            }
+            Button::Crop => {
+                self.crop_mode = !self.crop_mode;
+                self.crop_drag = None;
+                self.crop_anchor = None;
+                self.message = None;
+            }
+            Button::Fit => self.apply_fit(),
+            Button::Actual => {
+                self.set_zoom(1.0);
+                self.pan = (0.0, 0.0);
+            }
+            Button::Grayscale => {
+                let adjust = Adjust {
+                    grayscale: !self.doc.adjust.grayscale,
+                    ..self.doc.adjust
+                };
+                self.doc.set_adjust(adjust);
+            }
+            Button::Invert => {
+                let adjust = Adjust {
+                    invert: !self.doc.adjust.invert,
+                    ..self.doc.adjust
+                };
+                self.doc.set_adjust(adjust);
+            }
+        }
+        true
+    }
+
+    fn apply_slider(&mut self, slider: Slider, value: f32) {
+        let value = value.clamp(-1.0, 1.0);
+        let adjust = match slider {
+            Slider::Brightness => Adjust {
+                brightness: value,
+                ..self.doc.adjust
+            },
+            Slider::Contrast => Adjust {
+                contrast: value,
+                ..self.doc.adjust
+            },
+            Slider::Saturation => Adjust {
+                saturation: value,
+                ..self.doc.adjust
+            },
+        };
+        self.doc.set_adjust(adjust);
+    }
+
+    fn on_motion(&mut self, x: f64, y: f64) -> bool {
+        let (px, py) = (x as f32, y as f32);
+        let layout = self.layout();
+
+        if let Some(slider) = self.drag_slider {
+            if let Some((_, value)) = layout::slider_at(&layout, px, py) {
+                self.apply_slider(slider, value);
+                return true;
+            }
+            return false;
+        }
+
+        if let Some(anchor) = self.crop_anchor {
+            let view = layout.canvas;
+            let cx = px.clamp(view.x, view.right());
+            let cy = py.clamp(view.y, view.bottom());
+            let left = anchor.0.min(cx);
+            let top = anchor.1.min(cy);
+            self.crop_drag = Some(Rect::new(
+                left,
+                top,
+                (anchor.0 - cx).abs(),
+                (anchor.1 - cy).abs(),
+            ));
+            return true;
+        }
+
+        if self.panning {
+            if let Some((ax, ay)) = self.pan_anchor {
+                self.pan = (
+                    self.pan_start.0 + (x - ax) as f32,
+                    self.pan_start.1 + (y - ay) as f32,
+                );
+                self.clamp_pan();
+                return true;
+            }
+        }
+        false
+    }
+
+    fn on_release(&mut self) -> bool {
+        let was_dragging = self.drag_slider.is_some() || self.panning;
+        self.drag_slider = None;
+        self.panning = false;
+        self.pan_anchor = None;
+        was_dragging
+    }
+
+    fn on_scroll(&mut self, value: f64) -> bool {
+        if value == 0.0 {
+            return false;
+        }
+        let zoom = if value < 0.0 {
+            self.zoom * ZOOM_STEP
+        } else {
+            self.zoom / ZOOM_STEP
+        };
+        self.set_zoom(zoom);
+        true
+    }
+}
+
+pub fn run() -> ExitCode {
+    match main_loop() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("yl-pic: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn main_loop() -> Result<(), String> {
+    let mut state = PicApp::new();
+    let mut app = App::connect().map_err(|error| error.to_string())?;
+    let listener = Listener::spawn(Component::Pic);
+
+    let mut surface: Option<SurfaceId> = None;
+    let mut frame: Option<Frame> = None;
+    let mut engine: Option<TextEngine> = Some(text_engine_for(&state.font));
+    let mut dirty = true;
+
+    loop {
+        if surface.is_none() {
+            surface = Some(open_surface(&mut app)?);
+        }
+
+        let wait = if dirty && frame.is_some() { 0 } else { IDLE_WAIT_MS };
+        let events = app.pump(wait).map_err(|error| error.to_string())?;
+
+        for request in listener.poll() {
+            match request {
+                ComponentRequest::Reload => {
+                    state.reload();
+                    engine = Some(text_engine_for(&state.font));
+                    if let Some(frame) = frame.as_mut() {
+                        frame.tokens = state.tokens;
+                    }
+                    dirty = true;
+                }
+                ComponentRequest::Show { view } => {
+                    if !view.is_empty() {
+                        state.open(&paths::expand_tilde(&view));
+                        dirty = true;
+                    }
+                }
+                ComponentRequest::Quit | ComponentRequest::Hide => return Ok(()),
+                ComponentRequest::Ping => {}
+            }
+        }
+
+        for event in &events {
+            match event {
+                Event::Configured { id, width, height } if Some(*id) == surface => {
+                    state.size = (*width, *height);
+                    let text = engine
+                        .take()
+                        .unwrap_or_else(|| text_engine_for(&state.font));
+                    frame = Some(Frame::new(*width, *height, state.tokens, text));
+                    if state.fit_mode {
+                        state.apply_fit();
+                    }
+                    dirty = true;
+                }
+                Event::Closed { id } if Some(*id) == surface => return Ok(()),
+                Event::Input {
+                    id,
+                    event: InputEvent::Key { code, pressed },
+                } if Some(*id) == surface => {
+                    dirty |= state.on_key(*code, *pressed);
+                }
+                Event::Input {
+                    id,
+                    event: InputEvent::PointerMotion { x, y },
+                } if Some(*id) == surface => {
+                    dirty |= state.on_motion(*x, *y);
+                }
+                Event::Input {
+                    id,
+                    event:
+                        InputEvent::PointerButton {
+                            button,
+                            pressed,
+                            x,
+                            y,
+                        },
+                } if Some(*id) == surface => {
+                    dirty |= if *pressed {
+                        state.on_click(*button, *x, *y)
+                    } else {
+                        state.on_release()
+                    };
+                }
+                Event::Input {
+                    id,
+                    event: InputEvent::PointerAxis { value },
+                } if Some(*id) == surface => {
+                    dirty |= state.on_scroll(*value);
+                }
+                _ => {}
+            }
+        }
+
+        if !dirty {
+            continue;
+        }
+        let Some(frame) = frame.as_mut() else {
+            continue;
+        };
+        let scene = state.scene();
+        paint::draw(&mut frame.canvas, &mut frame.text, &scene);
+        let pixels = frame.to_argb8888();
+        let width = frame.canvas.width();
+        let height = frame.canvas.height();
+        let Some(id) = surface else {
+            continue;
+        };
+        app.commit_frame(id, &pixels, width, height)
+            .map_err(|error| error.to_string())?;
+        dirty = false;
+    }
+}
+
+fn open_surface(app: &mut App) -> Result<SurfaceId, String> {
+    let options = WindowOptions::app("yl-pic", "图片查看器", WIDTH, HEIGHT);
+    app.create_window(&options)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yl_core::config::Config;
+
+    fn app_with(doc: Document) -> PicApp {
+        let config = Config::default();
+        let palette = palette_from(&config);
+        PicApp {
+            doc,
+            tokens: Tokens::from_palette(&palette),
+            shape: Shape::from_bar(config.bar.island_radius, config.bar.chip_radius),
+            font: config.bar.font.clone(),
+            size: (WIDTH, HEIGHT),
+            zoom: 1.0,
+            pan: (0.0, 0.0),
+            fit_mode: false,
+            crop_mode: false,
+            crop_anchor: None,
+            crop_drag: None,
+            panning: false,
+            pan_anchor: None,
+            pan_start: (0.0, 0.0),
+            drag_slider: None,
+            shift: false,
+            ctrl: false,
+            message: None,
+        }
+    }
+
+    #[test]
+    fn g_toggles_grayscale() {
+        let mut app = app_with(Document::blank());
+        assert!(app.on_key(KEY_G, true));
+        assert!(app.doc.adjust.grayscale);
+        assert!(app.on_key(KEY_G, true));
+        assert!(!app.doc.adjust.grayscale);
+    }
+
+    #[test]
+    fn i_toggles_invert() {
+        let mut app = app_with(Document::blank());
+        assert!(app.on_key(KEY_I, true));
+        assert!(app.doc.adjust.invert);
+    }
+
+    #[test]
+    fn zero_fits_and_one_restores_actual_size() {
+        let mut app = app_with(Document::blank());
+        assert!(app.on_key(KEY_0, true));
+        assert!(app.fit_mode);
+        assert!(app.on_key(KEY_1, true));
+        assert_eq!(app.zoom, 1.0);
+        assert!(!app.fit_mode);
+    }
+
+    #[test]
+    fn zoom_is_clamped() {
+        let mut app = app_with(Document::blank());
+        for _ in 0..80 {
+            app.on_scroll(-1.0);
+        }
+        assert!(app.zoom <= ZOOM_MAX);
+        for _ in 0..200 {
+            app.on_scroll(1.0);
+        }
+        assert!(app.zoom >= ZOOM_MIN);
+    }
+
+    #[test]
+    fn ctrl_z_undoes_last_adjustment() {
+        let mut app = app_with(Document::blank());
+        app.on_key(KEY_G, true);
+        assert!(app.on_ctrl(KEY_Z));
+        assert!(!app.doc.adjust.grayscale);
+    }
+
+    #[test]
+    fn slider_drag_updates_adjustment() {
+        let mut app = app_with(Document::blank());
+        let layout = app.layout();
+        let rect = layout::slider_rects(&layout)[0].1;
+        assert!(app.on_click(
+            PointerButton::Left,
+            (rect.right() - 1.0) as f64,
+            rect.center_y() as f64
+        ));
+        assert!(app.doc.adjust.brightness > 0.9);
+        assert!(app.on_release());
+    }
+
+    #[test]
+    fn crop_drag_commits_region() {
+        let mut app = app_with(Document::blank());
+        app.crop_mode = true;
+        let canvas = app.layout().canvas;
+        assert!(app.on_click(
+            PointerButton::Left,
+            (canvas.x + 100.0) as f64,
+            (canvas.y + 100.0) as f64
+        ));
+        assert!(app.on_motion((canvas.x + 400.0) as f64, (canvas.y + 300.0) as f64));
+        app.commit_crop();
+        assert!(app.doc.crop.is_some());
+        assert!(!app.crop_mode);
+        let (width, height) = app.doc.preview_size();
+        assert!(width > 0 && height > 0);
+    }
+
+    #[test]
+    fn panning_moves_image_and_clamps() {
+        let mut app = app_with(Document::blank());
+        let canvas = app.layout().canvas;
+        let cx = canvas.center_x() as f64;
+        let cy = canvas.center_y() as f64;
+        assert!(!app.on_click(PointerButton::Left, cx, cy));
+        assert!(app.panning);
+        assert!(app.on_motion(cx + 50.0, cy + 20.0));
+        assert!((app.pan.0 - 50.0).abs() < 1e-3);
+        assert!(app.on_release());
+        assert!(!app.panning);
+    }
+
+    #[test]
+    fn save_writes_file() {
+        let mut app = app_with(Document::blank());
+        let stem = format!(
+            "yl-pic-save-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        app.doc.path = Some(std::env::temp_dir().join(format!("{stem}.png")));
+        app.save();
+        let exported = std::env::temp_dir().join(format!("{stem}-yl.png"));
+        assert!(exported.exists());
+        let _ = std::fs::remove_file(&exported);
+    }
+
+    #[test]
+    fn toolbar_buttons_dispatch() {
+        let mut app = app_with(Document::blank());
+        app.set_zoom(4.0);
+        let layout = app.layout();
+        let actual = layout::button_rects(&layout)
+            .into_iter()
+            .find(|(button, _)| *button == Button::Actual)
+            .map(|(_, rect)| rect)
+            .expect("应有 1:1 按钮");
+        assert!(app.on_click(
+            PointerButton::Left,
+            actual.center_x() as f64,
+            actual.center_y() as f64
+        ));
+        assert_eq!(app.zoom, 1.0);
+    }
+}

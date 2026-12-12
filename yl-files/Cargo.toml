@@ -1,0 +1,24 @@
+[package]
+name = "yl-files"
+description = "yl-niri 的自研文件管理器：目录模型 + 导航状态 + 软件渲染"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "yl_files"
+path = "src/lib.rs"
+
+[[bin]]
+name = "yl-files"
+path = "src/main.rs"
+
+[dependencies]
+yl-core.workspace = true
+yl-ipc.workspace = true
+yl-ui.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+yl-wayland.workspace = true

@@ -37,7 +37,7 @@
 | 系统设置 | GNOME 设置 / macOS 系统设置 | **yl-settings** | 参考 macOS：左侧分类侧栏 + 右侧卡片分组；**是 `config.toml` 的图形前端**，改动即时生效，不引入第二配置源 | B |
 | 音乐播放器 | mpd + rmpc / foobar2000 | **yl-music** | `symphonia` 解码 + `cpal` 输出 + 自研 FFT 频谱 + 内嵌封面取色；暴露 `org.mpris.MediaPlayer2` | C |
 | 视频播放器 | mpv / celluloid | **yl-video** | `ffmpeg`（libav*）解码 + `xdg_toplevel` 窗口 + `wl_shm` 逐帧上屏 + 自研 SRT 字幕 | C |
-| 图片编辑器 | GIMP / Krita | **yl-edit** | `image` 解码 + 非破坏性调整栈 + 图层合成 + 自研画笔 / 裁剪 / 滤镜 | C |
+| 图片查看器 | GIMP / Krita | **yl-pic** | 浏览为主：缩放 / 平移 / 适应窗口；附裁剪与非破坏性调整，`yl-core::png` 解码与导出 | C |
 | 录屏 | wf-recorder / gpu-screen-recorder | **yl-record** | 门户 ScreenCast + `PipeWire` 抓帧（回落 `wlr-screencopy`），`libavcodec` 编码为 mp4/webm，自研录制条与暂停 | C |
 | 文本编辑器 | VS Code / Kate | **yl-note** | 自研 rope + 增量语法高亮 + 多光标 + 分栏 + 命令面板 + 文件树 | C |
 | 一次性动作：截图 / 亮度 / 取色 / 图标工厂 | grim + slurp / brightnessctl / — | **yl** | 子命令集合：`zwlr_screencopy_v1` 区域选择、直读 sysfs `/sys/class/backlight`、GAMUT 12 色相桶采样 + WCAG 校准、`image` + `resvg` 4× SSAA | A–B |
@@ -200,14 +200,14 @@ yl-niri/
 │   │       ├── present.rs        # 帧节拍对齐 + shm 上屏
 │   │       ├── subtitle.rs       # SRT / ASS 文本子集解析
 │   │       └── control.rs        # 播放条 / 手势 / 快捷键
-│   ├── yl-edit/                  # 二进制 yl-edit（图片编辑器）
+│   ├── yl-pic/                   # 二进制 yl-pic（图片查看器）
 │   │   └── src/
 │   │       ├── main.rs
-│   │       ├── doc.rs            # 图层栈 + 非破坏性调整
-│   │       ├── brush.rs          # 画笔 / 橡皮 / 取色
-│   │       ├── transform.rs      # 裁剪 / 旋转 / 缩放
-│   │       ├── filter.rs         # 曲线 / LUT / 模糊 / 锐化
-│   │       └── export.rs         # PNG / JPEG / WebP 导出
+│   │       ├── doc.rs            # 源图 + 非破坏性调整 + 撤销栈
+│   │       ├── adjust.rs         # 亮度 / 对比度 / 饱和度 / 灰度 / 反色
+│   │       ├── layout.rs         # 工具栏 / 画布 / 调整面板几何
+│   │       ├── paint.rs          # 棋盘格画布 / 裁剪框 / 滑块
+│   │       └── app.rs            # 缩放 / 平移 / 裁剪交互（仅 unix）
 │   ├── yl-record/                # 二进制 yl-record（录屏）
 │   │   └── src/
 │   │       ├── main.rs
@@ -252,7 +252,7 @@ yl-niri/
 │   ├── yl-notify.toml.j2
 │   ├── yl-music.toml.j2
 │   ├── yl-video.toml.j2
-│   ├── yl-edit.toml.j2
+│   ├── yl-pic.toml.j2
 │   ├── yl-record.toml.j2
 │   ├── yl-note.toml.j2
 │   ├── yl-files.toml.j2
@@ -299,7 +299,7 @@ yl-niri/
 │       ├── yl-notify.toml
 │       ├── yl-music.toml
 │       ├── yl-video.toml
-│       ├── yl-edit.toml
+│       ├── yl-pic.toml
 │       ├── yl-record.toml
 │       ├── yl-note.toml
 │       ├── yl-files.toml
@@ -323,7 +323,7 @@ yl-niri/
 | yl-panel | 读 `generated/` 与 `config.toml` | 每次拉起读取 |
 | yl-music | 读 `generated/yl-music.toml` | 运行中走 IPC |
 | yl-video | 读 `generated/yl-video.toml` | 运行中走 IPC |
-| yl-edit | 读 `generated/yl-edit.toml` | 运行中走 IPC |
+| yl-pic | 读 `generated/yl-pic.toml` | 运行中走 IPC |
 | yl-record | 读 `generated/yl-record.toml` | 每次拉起读取 |
 | yl-note | 读 `generated/yl-note.toml` | 运行中走 IPC |
 | yl-files | 读 `generated/yl-files.toml` | 每次新窗口读取 |
@@ -450,13 +450,10 @@ seek_step = 5            # 秒
 theme_from_frame = true  # 界面配色取自当前画面
 
 [image]
-backend = "yl-edit"      # yl-edit | gimp
+backend = "yl-pic"       # yl-pic | gimp
 checker_size = 12        # 透明棋盘格边长
 max_undo = 64
-brush_min = 1
-brush_max = 256
-export_format = "png"    # png | jpeg | webp
-jpeg_quality = 92
+fit_on_open = true       # 打开即适应窗口
 
 [record]
 backend = "yl-record"    # yl-record | wf-recorder
@@ -600,7 +597,7 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
    ├─→ yl-term.toml      （终端 16 色 + 背景）
    ├─→ yl-music.toml     （播放器界面；封面取色时再叠加一层）
    ├─→ yl-video.toml     （播放器界面；画面取色时再叠加一层）
-   ├─→ yl-edit.toml      （编辑器界面）
+   ├─→ yl-pic.toml       （图片查看器界面）
    ├─→ yl-record.toml    （录制条与 HUD 配色）
    ├─→ yl-note.toml      （编辑器界面与高亮色）
    ├─→ yl-files.toml     （文件管理器界面与缩略图底色）
@@ -635,7 +632,7 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 | 系统设置 yl-settings | `toml_edit`（保注释写回） | 卡片式控件自研；写回 `config.toml` 后调 `yl render` |
 | 音乐 yl-music | `symphonia`、`cpal` | 解码与输出；频谱 / 封面 / MPRIS 全部自研 |
 | 视频 yl-video | `ffmpeg-next`（libav*）、`cpal` | 系统库解码；上屏、字幕、播放条自研 |
-| 图片 yl-edit | `image`、`resvg` | 解码导出用库；图层 / 画笔 / 滤镜自研 |
+| 图片 yl-pic | `yl-core::png` | 解码与导出复用 `yl-core`；缩放 / 裁剪 / 调整全自研 |
 | 录屏 yl-record | `pipewire-rs`、`ffmpeg-next` | 抓帧与编码用系统库；HUD、区域框选、混流调度自研 |
 | 文本 yl-note | `cosmic-text`（`yl-ui` 已有文本引擎） | 只借字形整形；rope、高亮、多光标、查找自研 |
 | 窗口（播放器 / 编辑器 / 文件管理器 / 设置） | `xdg_shell`（`yl-wayland` 扩展） | 普通 toplevel 窗口 + 客户端装饰 |
@@ -666,7 +663,7 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 所以分成两档，用同一个图元 API，只在后端上分岔（**不是**平台分岔，而是性能档位）：
 
 - **浮层档（软件）**：`yl-bar` / `yl-notify` / `yl-panel` / `yl-record` 的 HUD / `yl-lock` 的解锁框。继续 `Canvas` + `wl_shm` 双缓冲。优点是零 GPU 依赖、进程常驻内存最小、GPU 驱动出问题时不影响桌面基本可用性。
-- **窗口档（GPU）**：`yl-files` / `yl-settings` / `yl-edit` / `yl-video` / `yl-note` / `yl-music`。`wgpu` + Vulkan，把圆角、阴影、渐变、模糊全部变成 shader 里的 SDF / 高斯，CPU 只提交四边形与字形图集条目。1440p 全屏一帧 ≈ 0.3–0.6 ms。
+- **窗口档（GPU）**：`yl-files` / `yl-settings` / `yl-pic` / `yl-video` / `yl-note` / `yl-music`。`wgpu` + Vulkan，把圆角、阴影、渐变、模糊全部变成 shader 里的 SDF / 高斯，CPU 只提交四边形与字形图集条目。1440p 全屏一帧 ≈ 0.3–0.6 ms。
 
 **四条硬约束**（无论哪档都要遵守）：
 
@@ -740,7 +737,7 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 3. 构建：cargo build --release --workspace
 4. 安装二进制到 ~/.local/bin
    (yl yld yl-bar yl-notify yl-panel yl-term yl-lock
-    yl-music yl-video yl-edit yl-record yl-note
+    yl-music yl-video yl-pic yl-record yl-note
     yl-files yl-settings)
 5. 部署配置
    - config.toml 不存在才写入默认（绝不覆盖用户配置）
@@ -788,7 +785,7 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 | **M12.5** | `yl-ui` 增补 `wgpu` 后端（与软件档共用图元 API） | 1440p 窗口动画 120 Hz 稳定；软件档仍可强制回退 |
 | **M13** | `yl-music`：解码输出、曲库、封面取色、FFT 频谱、MPRIS | 无缝切歌；`playerctl` 可控制；封面换色即时生效 |
 | **M14** | `yl-video`：libav 解码、帧节拍上屏、字幕、播放条 | 1080p60 不掉帧；拖进度条 < 200 ms 响应 |
-| **M15** | `yl-edit`：图层 / 画笔 / 裁剪 / 滤镜 / 导出 | 2000 万像素图编辑流畅；导出与原图色彩一致 |
+| **M15** | `yl-pic`：缩放 / 平移 / 适应窗口 / 裁剪 / 调整 / 导出 | 2000 万像素图浏览不卡顿；导出与原图色彩一致 |
 | **M16** | `yl-record`：门户 ScreenCast、PipeWire 抓帧、编码、HUD | 1080p60 录 10 分钟不丢帧；暂停 / 续录时间轴连续 |
 | **M17** | `yl-note`：rope、增量高亮、多光标、查找、分栏 | 100 MB 日志打开 < 1 s；输入延迟 < 16 ms |
 | **M18** | `yl-files`：三视图、缩略图、Quick Look、拖放、标签页 | 1 万文件目录首屏 < 300 ms；缩略图不阻塞滚动 |
@@ -844,7 +841,7 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 | yl-lock（仅锁定时） | ≤ 40 MB |
 | yl-music（按需，仅播放时） | ≤ 90 MB（不含封面与频谱缓冲） |
 | yl-video（按需，仅播放时） | ≤ 160 MB（含 1080p 解码缓冲） |
-| yl-edit（按需，仅打开时） | ≤ 220 MB（含图层与撤销栈） |
+| yl-pic（按需，仅打开时） | ≤ 120 MB（含预览与撤销栈） |
 | yl-record（按需，仅录制时） | ≤ 180 MB（含编码缓冲与帧池） |
 | yl-note（按需，仅打开时） | ≤ 70 MB（不含超大文件缓存） |
 | yl-files（按需，仅打开时） | ≤ 120 MB（含缩略图 LRU 与图标缓存） |
@@ -874,7 +871,7 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 6. **只支持 Linux**：目标平台是 niri + Wayland，代码里不保留 Windows / macOS 分支与占位实现。✔
 7. **音乐播放器自研**：`yl-music`，`symphonia` + `cpal`，频谱与封面取色自研，暴露 MPRIS。✔
 8. **视频播放器自研**：`yl-video`，仅解码交给系统 `ffmpeg`，上屏与交互自研。✔
-9. **图片编辑器自研**：`yl-edit`，图层 / 画笔 / 滤镜全部自研，仅解码导出用 `image`。✔
+9. **图片查看器自研**：`yl-pic`，缩放 / 裁剪 / 调整全自研，编解码复用 `yl-core::png`。✔
 10. **录屏自研**：`yl-record`，门户 ScreenCast + PipeWire 抓帧，仅编码交给系统 `ffmpeg`。✔
 11. **文本编辑器自研**：`yl-note`，自研 rope 与增量高亮，复用 `yl-ui` 文本引擎整形。✔
 12. **文件资源管理器自研**：`yl-files`（niri 不自带），参考 Finder 的分栏 / 图标 / 列表三视图 + 空格 Quick Look + 标签页 + 拖放。✔

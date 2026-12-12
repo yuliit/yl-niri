@@ -1,0 +1,24 @@
+[package]
+name = "yl-music"
+description = "yl-niri 的音乐播放器：曲库、播放队列、频谱与封面取色"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "yl_music"
+path = "src/lib.rs"
+
+[[bin]]
+name = "yl-music"
+path = "src/main.rs"
+
+[dependencies]
+yl-core.workspace = true
+yl-ipc.workspace = true
+yl-ui.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+yl-wayland.workspace = true

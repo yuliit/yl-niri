@@ -1,0 +1,829 @@
+//! 页面与行模型。
+//!
+//! 每一行描述「`config.toml` 里的哪个键、用什么控件改、显示成什么中文」。
+//! 读值与写值都只依赖配置文件文本，因此这一层可以完全脱离图形环境单测。
+
+use yl_core::toml_patch;
+
+/// 页面图标。用枚举而不是函数指针，`static` 表才可能被 `const` 构造。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageIcon {
+    Theme,
+    Wallpaper,
+    Bar,
+    Layout,
+    Input,
+    Term,
+    Notify,
+    Idle,
+    Night,
+    Files,
+    Settings,
+    About,
+}
+
+/// 一行的控件类型。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    /// 布尔开关。
+    Toggle,
+    /// 整数滑块。
+    Int {
+        min: i64,
+        max: i64,
+        step: i64,
+    },
+    /// 浮点滑块。
+    Float {
+        min: f64,
+        max: f64,
+        step: f64,
+        decimals: usize,
+    },
+    /// 多选一，点击循环到下一个选项。
+    Choice {
+        options: &'static [&'static str],
+        labels: &'static [&'static str],
+    },
+}
+
+/// 一行设置。
+#[derive(Clone, Copy, Debug)]
+pub struct Row {
+    pub section: &'static str,
+    pub key: &'static str,
+    pub label: &'static str,
+    pub hint: &'static str,
+    pub kind: Kind,
+}
+
+/// 一页设置。
+#[derive(Clone, Copy, Debug)]
+pub struct Page {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub icon: PageIcon,
+    pub rows: &'static [Row],
+}
+
+/// 读出来的值。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Bool(bool),
+    Number(f64),
+    Choice { index: usize },
+}
+
+impl Value {
+    /// 用于状态栏与滑块的显示文本。
+    pub fn text(&self, kind: Kind) -> String {
+        match (self, kind) {
+            (Value::Bool(on), _) => {
+                if *on {
+                    "开".to_string()
+                } else {
+                    "关".to_string()
+                }
+            }
+            (Value::Number(value), Kind::Int { .. }) => format!("{}", *value as i64),
+            (Value::Number(value), Kind::Float { decimals, .. }) => {
+                format!("{value:.decimals$}")
+            }
+            (Value::Choice { index }, Kind::Choice { labels, .. }) => labels
+                .get(*index)
+                .copied()
+                .unwrap_or("—")
+                .to_string(),
+            (Value::Number(value), _) => format!("{value}"),
+            (Value::Choice { index }, _) => index.to_string(),
+        }
+    }
+
+    /// 归一化到 0..=1，供滑块绘制使用。
+    pub fn ratio(&self, kind: Kind) -> f32 {
+        let Value::Number(value) = *self else {
+            return 0.0;
+        };
+        match kind {
+            Kind::Int { min, max, .. } => {
+                let span = (max - min).max(1) as f64;
+                ((value - min as f64) / span).clamp(0.0, 1.0) as f32
+            }
+            Kind::Float { min, max, .. } => {
+                let span = (max - min).max(f64::EPSILON);
+                ((value - min) / span).clamp(0.0, 1.0) as f32
+            }
+            _ => 0.0,
+        }
+    }
+}
+
+/// 从配置文件文本里读一行的当前值。
+pub fn read(text: &str, row: &Row) -> Value {
+    let raw = toml_patch::get_raw(text, row.section, row.key);
+    match row.kind {
+        Kind::Toggle => Value::Bool(raw.as_deref() == Some("true")),
+        Kind::Int { min, .. } => {
+            let value = raw.and_then(|v| v.parse::<i64>().ok()).unwrap_or(min);
+            Value::Number(value as f64)
+        }
+        Kind::Float { min, .. } => {
+            let value = raw.and_then(|v| v.parse::<f64>().ok()).unwrap_or(min);
+            Value::Number(value)
+        }
+        Kind::Choice { options, .. } => {
+            let index = raw
+                .and_then(|value| options.iter().position(|option| *option == value))
+                .unwrap_or(0);
+            Value::Choice { index }
+        }
+    }
+}
+
+/// 把一行的新值写回配置文本。
+pub fn apply(text: &str, row: &Row, value: &Value) -> String {
+    match (row.kind, value) {
+        (Kind::Toggle, Value::Bool(on)) => {
+            toml_patch::set_bool(text, row.section, row.key, *on)
+        }
+        (Kind::Int { min, max, .. }, Value::Number(number)) => {
+            let clamped = (*number as i64).clamp(min, max);
+            toml_patch::set_int(text, row.section, row.key, clamped)
+        }
+        (Kind::Float { min, max, .. }, Value::Number(number)) => {
+            let clamped = number.clamp(min, max);
+            toml_patch::set_float(text, row.section, row.key, clamped)
+        }
+        (Kind::Choice { options, .. }, Value::Choice { index }) => {
+            let option = options.get(*index).copied().unwrap_or(options[0]);
+            toml_patch::set_str(text, row.section, row.key, option)
+        }
+        _ => text.to_string(),
+    }
+}
+
+/// 点击开关：翻转。
+pub fn toggle(value: &Value) -> Value {
+    match value {
+        Value::Bool(on) => Value::Bool(!on),
+        other => other.clone(),
+    }
+}
+
+/// 点击多选：循环到下一个选项。
+pub fn cycle(value: &Value, kind: Kind) -> Value {
+    match (value, kind) {
+        (Value::Choice { index }, Kind::Choice { options, .. }) => {
+            Value::Choice {
+                index: (index + 1) % options.len().max(1),
+            }
+        }
+        (other, _) => other.clone(),
+    }
+}
+
+/// 点击滑块轨道：按位置换算成新值。
+pub fn from_ratio(kind: Kind, ratio: f32) -> Value {
+    let ratio = ratio.clamp(0.0, 1.0) as f64;
+    match kind {
+        Kind::Int { min, max, step } => {
+            let span = (max - min) as f64;
+            let raw = min as f64 + span * ratio;
+            let stepped = ((raw / step as f64).round() * step as f64) as i64;
+            Value::Number(stepped.clamp(min, max) as f64)
+        }
+        Kind::Float { min, max, step, .. } => {
+            let span = max - min;
+            let raw = min + span * ratio;
+            let stepped = ((raw / step).round() * step).clamp(min, max);
+            Value::Number(stepped)
+        }
+        _ => Value::Number(0.0),
+    }
+}
+
+/// 键盘微调：`direction` 为 +1 / -1。
+pub fn nudge(kind: Kind, value: &Value, direction: i64) -> Value {
+    let Value::Number(current) = *value else {
+        return value.clone();
+    };
+    match kind {
+        Kind::Int { min, max, step } => {
+            let next = (current as i64 + step * direction).clamp(min, max);
+            Value::Number(next as f64)
+        }
+        Kind::Float { min, max, step, .. } => {
+            let next = (current + step * direction as f64).clamp(min, max);
+            Value::Number(next)
+        }
+        _ => value.clone(),
+    }
+}
+
+/// 所有页面。顺序即侧栏顺序。
+pub static PAGES: &[Page] = &[
+    Page {
+        id: "appearance",
+        title: "外观",
+        icon: PageIcon::Theme,
+        rows: &[
+            Row {
+                section: "theme",
+                key: "mode",
+                label: "主题模式",
+                hint: "auto 会跟随壁纸亮度自动切换深浅色",
+                kind: Kind::Choice {
+                    options: &["auto", "dark", "light"],
+                    labels: &["跟随壁纸", "深色", "浅色"],
+                },
+            },
+            Row {
+                section: "theme",
+                key: "chroma_boost",
+                label: "色彩浓度",
+                hint: "调高会让主色更鲜艳，调低更接近灰阶",
+                kind: Kind::Float {
+                    min: 0.60,
+                    max: 1.40,
+                    step: 0.05,
+                    decimals: 2,
+                },
+            },
+            Row {
+                section: "theme",
+                key: "surface_tint",
+                label: "表面着色",
+                hint: "背景色混入主色的比例",
+                kind: Kind::Float {
+                    min: 0.04,
+                    max: 0.45,
+                    step: 0.01,
+                    decimals: 2,
+                },
+            },
+        ],
+    },
+    Page {
+        id: "wallpaper",
+        title: "壁纸",
+        icon: PageIcon::Wallpaper,
+        rows: &[
+            Row {
+                section: "wallpaper",
+                key: "auto_rotate",
+                label: "自动轮播",
+                hint: "按间隔在壁纸目录里循环切换",
+                kind: Kind::Toggle,
+            },
+            Row {
+                section: "wallpaper",
+                key: "rotate_minutes",
+                label: "轮播间隔",
+                hint: "单位：分钟",
+                kind: Kind::Int {
+                    min: 1,
+                    max: 1440,
+                    step: 5,
+                },
+            },
+            Row {
+                section: "wallpaper",
+                key: "rotate_order",
+                label: "轮播顺序",
+                hint: "name 按文件名，random 随机",
+                kind: Kind::Choice {
+                    options: &["name", "random"],
+                    labels: &["按文件名", "随机"],
+                },
+            },
+            Row {
+                section: "wallpaper",
+                key: "transition",
+                label: "切换动画",
+                hint: "切换壁纸时的过渡方式",
+                kind: Kind::Choice {
+                    options: &["none", "fade", "wipe"],
+                    labels: &["无", "淡入", "擦除"],
+                },
+            },
+            Row {
+                section: "wallpaper",
+                key: "transition_ms",
+                label: "动画时长",
+                hint: "单位：毫秒",
+                kind: Kind::Int {
+                    min: 0,
+                    max: 2000,
+                    step: 50,
+                },
+            },
+        ],
+    },
+    Page {
+        id: "bar",
+        title: "状态栏",
+        icon: PageIcon::Bar,
+        rows: &[
+            Row {
+                section: "bar",
+                key: "height",
+                label: "栏高",
+                hint: "单位：逻辑像素",
+                kind: Kind::Int {
+                    min: 24,
+                    max: 64,
+                    step: 1,
+                },
+            },
+            Row {
+                section: "bar",
+                key: "margin_top",
+                label: "顶部间距",
+                hint: "栏与屏幕上沿的距离",
+                kind: Kind::Int {
+                    min: 0,
+                    max: 64,
+                    step: 1,
+                },
+            },
+            Row {
+                section: "bar",
+                key: "bar_alpha",
+                label: "栏透明度",
+                hint: "1.0 为完全不透明",
+                kind: Kind::Float {
+                    min: 0.0,
+                    max: 1.0,
+                    step: 0.02,
+                    decimals: 2,
+                },
+            },
+            Row {
+                section: "bar",
+                key: "clock_seconds",
+                label: "时钟显示秒",
+                hint: "关闭后只显示到分钟",
+                kind: Kind::Toggle,
+            },
+            Row {
+                section: "bar",
+                key: "dock",
+                label: "任务栏停靠",
+                hint: "always 常驻，autohide 自动隐藏",
+                kind: Kind::Choice {
+                    options: &["always", "autohide", "hidden"],
+                    labels: &["常驻", "自动隐藏", "隐藏"],
+                },
+            },
+        ],
+    },
+    Page {
+        id: "layout",
+        title: "布局",
+        icon: PageIcon::Layout,
+        rows: &[
+            Row {
+                section: "layout",
+                key: "gaps",
+                label: "窗口间隙",
+                hint: "窗口与屏幕、窗口之间的间距",
+                kind: Kind::Int {
+                    min: 0,
+                    max: 64,
+                    step: 2,
+                },
+            },
+            Row {
+                section: "layout",
+                key: "radius",
+                label: "窗口圆角",
+                hint: "单位：逻辑像素",
+                kind: Kind::Int {
+                    min: 0,
+                    max: 48,
+                    step: 2,
+                },
+            },
+            Row {
+                section: "layout",
+                key: "column_width",
+                label: "默认列宽",
+                hint: "占屏幕宽度的比例",
+                kind: Kind::Float {
+                    min: 0.20,
+                    max: 1.0,
+                    step: 0.05,
+                    decimals: 2,
+                },
+            },
+            Row {
+                section: "layout",
+                key: "center_column",
+                label: "居中列",
+                hint: "单列时是否居中显示",
+                kind: Kind::Choice {
+                    options: &["never", "overflow", "always"],
+                    labels: &["从不", "溢出时", "总是"],
+                },
+            },
+            Row {
+                section: "layout",
+                key: "blur",
+                label: "背景模糊",
+                hint: "窗口背后的模糊效果",
+                kind: Kind::Toggle,
+            },
+        ],
+    },
+    Page {
+        id: "input",
+        title: "输入",
+        icon: PageIcon::Input,
+        rows: &[
+            Row {
+                section: "input",
+                key: "kbd_repeat_delay",
+                label: "按键重复延迟",
+                hint: "单位：毫秒",
+                kind: Kind::Int {
+                    min: 100,
+                    max: 2000,
+                    step: 10,
+                },
+            },
+            Row {
+                section: "input",
+                key: "kbd_repeat_rate",
+                label: "按键重复速率",
+                hint: "每秒重复次数",
+                kind: Kind::Int {
+                    min: 1,
+                    max: 100,
+                    step: 1,
+                },
+            },
+            Row {
+                section: "input",
+                key: "mouse_scroll",
+                label: "滚轮速度",
+                hint: "1.0 为系统默认",
+                kind: Kind::Float {
+                    min: 0.10,
+                    max: 10.0,
+                    step: 0.10,
+                    decimals: 1,
+                },
+            },
+            Row {
+                section: "input",
+                key: "natural_scroll",
+                label: "自然滚动",
+                hint: "触控板双指方向反转",
+                kind: Kind::Toggle,
+            },
+        ],
+    },
+    Page {
+        id: "term",
+        title: "终端",
+        icon: PageIcon::Term,
+        rows: &[
+            Row {
+                section: "term",
+                key: "font_size",
+                label: "字号",
+                hint: "终端字符大小",
+                kind: Kind::Int {
+                    min: 6,
+                    max: 24,
+                    step: 1,
+                },
+            },
+            Row {
+                section: "term",
+                key: "opacity",
+                label: "不透明度",
+                hint: "0.30 到 1.0",
+                kind: Kind::Float {
+                    min: 0.30,
+                    max: 1.0,
+                    step: 0.02,
+                    decimals: 2,
+                },
+            },
+            Row {
+                section: "term",
+                key: "padding",
+                label: "内边距",
+                hint: "字符区与窗口边缘的距离",
+                kind: Kind::Int {
+                    min: 0,
+                    max: 40,
+                    step: 2,
+                },
+            },
+            Row {
+                section: "term",
+                key: "scrollback",
+                label: "回滚行数",
+                hint: "保留的历史输出行数",
+                kind: Kind::Int {
+                    min: 100,
+                    max: 1000000,
+                    step: 100,
+                },
+            },
+        ],
+    },
+    Page {
+        id: "notify",
+        title: "通知",
+        icon: PageIcon::Notify,
+        rows: &[Row {
+            section: "notify",
+            key: "timeout",
+            label: "默认超时",
+            hint: "单位：秒，0 表示常驻直到手动关闭",
+            kind: Kind::Int {
+                min: 0,
+                max: 60,
+                step: 1,
+            },
+        }],
+    },
+    Page {
+        id: "idle",
+        title: "空闲",
+        icon: PageIcon::Idle,
+        rows: &[
+            Row {
+                section: "idle",
+                key: "enabled",
+                label: "启用空闲动作",
+                hint: "由 yld 统一调度，无需 swayidle",
+                kind: Kind::Toggle,
+            },
+            Row {
+                section: "idle",
+                key: "dim_after",
+                label: "变暗延迟",
+                hint: "单位：秒，0 表示不触发",
+                kind: Kind::Int {
+                    min: 0,
+                    max: 86400,
+                    step: 30,
+                },
+            },
+            Row {
+                section: "idle",
+                key: "lock_after",
+                label: "锁屏延迟",
+                hint: "单位：秒，0 表示不触发",
+                kind: Kind::Int {
+                    min: 0,
+                    max: 86400,
+                    step: 30,
+                },
+            },
+            Row {
+                section: "idle",
+                key: "suspend_after",
+                label: "挂起延迟",
+                hint: "单位：秒，0 表示不触发",
+                kind: Kind::Int {
+                    min: 0,
+                    max: 86400,
+                    step: 60,
+                },
+            },
+        ],
+    },
+    Page {
+        id: "night",
+        title: "夜间",
+        icon: PageIcon::Night,
+        rows: &[
+            Row {
+                section: "night",
+                key: "enabled",
+                label: "启用夜间色温",
+                hint: "降低蓝光比例",
+                kind: Kind::Toggle,
+            },
+            Row {
+                section: "night",
+                key: "temp",
+                label: "色温",
+                hint: "单位：开尔文，2700 最暖，6500 为原色",
+                kind: Kind::Int {
+                    min: 2700,
+                    max: 6500,
+                    step: 100,
+                },
+            },
+        ],
+    },
+    Page {
+        id: "files",
+        title: "文件管理器",
+        icon: PageIcon::Files,
+        rows: &[
+            Row {
+                section: "files",
+                key: "view",
+                label: "默认视图",
+                hint: "打开文件管理器时的呈现方式",
+                kind: Kind::Choice {
+                    options: &["columns", "grid", "list"],
+                    labels: &["分栏", "网格", "列表"],
+                },
+            },
+            Row {
+                section: "files",
+                key: "sort",
+                label: "排序方式",
+                hint: "目录永远排在文件前面",
+                kind: Kind::Choice {
+                    options: &["name", "modified", "size", "kind"],
+                    labels: &["名称", "修改时间", "大小", "类型"],
+                },
+            },
+            Row {
+                section: "files",
+                key: "show_hidden",
+                label: "显示隐藏文件",
+                hint: "以点开头的文件与目录",
+                kind: Kind::Toggle,
+            },
+            Row {
+                section: "files",
+                key: "dirs_first",
+                label: "目录优先",
+                hint: "关闭后目录与文件混排",
+                kind: Kind::Toggle,
+            },
+            Row {
+                section: "files",
+                key: "tabs",
+                label: "启用标签页",
+                hint: "预留项，当前版本仍为单窗口",
+                kind: Kind::Toggle,
+            },
+        ],
+    },
+    Page {
+        id: "settings",
+        title: "设置",
+        icon: PageIcon::Settings,
+        rows: &[
+            Row {
+                section: "settings",
+                key: "sidebar",
+                label: "侧栏位置",
+                hint: "设置窗口导航栏放在哪一侧",
+                kind: Kind::Choice {
+                    options: &["left", "right"],
+                    labels: &["左侧", "右侧"],
+                },
+            },
+            Row {
+                section: "settings",
+                key: "apply_mode",
+                label: "应用方式",
+                hint: "live 立即生效，confirm 需点保存",
+                kind: Kind::Choice {
+                    options: &["live", "confirm"],
+                    labels: &["立即生效", "确认后生效"],
+                },
+            },
+            Row {
+                section: "settings",
+                key: "show_advanced",
+                label: "显示高级项",
+                hint: "展开不常改动的配置",
+                kind: Kind::Toggle,
+            },
+        ],
+    },
+];
+
+/// 按 id 找页面下标。
+pub fn page_index(id: &str) -> Option<usize> {
+    PAGES.iter().position(|page| page.id == id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = "\
+version = 1
+
+# 手写内容
+[theme]
+mode = \"dark\"
+chroma_boost = 1.0
+surface_tint = 0.22
+
+[bar]
+height = 38
+clock_seconds = false
+";
+
+    fn row(section: &'static str, key: &'static str, kind: Kind) -> Row {
+        Row {
+            section,
+            key,
+            label: "",
+            hint: "",
+            kind,
+        }
+    }
+
+    #[test]
+    fn pages_have_unique_ids() {
+        let mut ids: Vec<_> = PAGES.iter().map(|page| page.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), PAGES.len());
+        assert!(page_index("appearance").is_some());
+        assert!(page_index("nope").is_none());
+    }
+
+    #[test]
+    fn toggle_round_trip() {
+        let row = row("bar", "clock_seconds", Kind::Toggle);
+        assert_eq!(read(SAMPLE, &row), Value::Bool(false));
+        let flipped = toggle(&read(SAMPLE, &row));
+        let text = apply(SAMPLE, &row, &flipped);
+        assert_eq!(read(&text, &row), Value::Bool(true));
+        assert!(text.contains("clock_seconds = true"));
+        assert!(text.contains("# 手写内容"));
+    }
+
+    #[test]
+    fn choice_round_trip() {
+        let row = row(
+            "theme",
+            "mode",
+            Kind::Choice {
+                options: &["auto", "dark", "light"],
+                labels: &["跟随壁纸", "深色", "浅色"],
+            },
+        );
+        assert_eq!(read(SAMPLE, &row), Value::Choice { index: 1 });
+        let next = cycle(&read(SAMPLE, &row), row.kind);
+        let text = apply(SAMPLE, &row, &next);
+        assert_eq!(read(&text, &row), Value::Choice { index: 2 });
+        assert!(text.contains("mode = \"light\""));
+    }
+
+    #[test]
+    fn int_slider_respects_range_and_step() {
+        let kind = Kind::Int {
+            min: 24,
+            max: 64,
+            step: 1,
+        };
+        let row = row("bar", "height", kind);
+        let value = from_ratio(kind, 0.5);
+        assert_eq!(value, Value::Number(44.0));
+        let text = apply(SAMPLE, &row, &value);
+        assert_eq!(read(&text, &row), Value::Number(44.0));
+        assert_eq!(nudge(kind, &value, 1), Value::Number(45.0));
+        assert_eq!(nudge(kind, &Value::Number(64.0), 1), Value::Number(64.0));
+    }
+
+    #[test]
+    fn float_ratio_and_text() {
+        let kind = Kind::Float {
+            min: 0.0,
+            max: 1.0,
+            step: 0.02,
+            decimals: 2,
+        };
+        let value = from_ratio(kind, 0.25);
+        assert_eq!(value.text(kind), "0.24");
+        assert!((value.ratio(kind) - 0.24).abs() < 0.001);
+    }
+
+    #[test]
+    fn missing_key_falls_back_to_default() {
+        let row = row(
+            "wallpaper",
+            "auto_rotate",
+            Kind::Toggle,
+        );
+        assert_eq!(read(SAMPLE, &row), Value::Bool(false));
+        let row = row(
+            "layout",
+            "gaps",
+            Kind::Int {
+                min: 0,
+                max: 64,
+                step: 2,
+            },
+        );
+        assert_eq!(read(SAMPLE, &row), Value::Number(0.0));
+    }
+}

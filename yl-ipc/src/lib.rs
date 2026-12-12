@@ -19,6 +19,11 @@ pub enum Component {
     Notify,
     Panel,
     Term,
+    Files,
+    Settings,
+    Note,
+    Pic,
+    Music,
 }
 
 impl Component {
@@ -29,7 +34,41 @@ impl Component {
             Component::Notify => "yl-notify.sock",
             Component::Panel => "yl-panel.sock",
             Component::Term => "yl-term.sock",
+            Component::Files => "yl-files.sock",
+            Component::Settings => "yl-settings.sock",
+            Component::Note => "yl-note.sock",
+            Component::Pic => "yl-pic.sock",
+            Component::Music => "yl-music.sock",
         }
+    }
+
+    /// 进程名（与二进制同名），供 `yl` 拉起与 `pkill` 使用。
+    pub fn binary_name(self) -> &'static str {
+        match self {
+            Component::Bar => "yl-bar",
+            Component::Notify => "yl-notify",
+            Component::Panel => "yl-panel",
+            Component::Term => "yl-term",
+            Component::Files => "yl-files",
+            Component::Settings => "yl-settings",
+            Component::Note => "yl-note",
+            Component::Pic => "yl-pic",
+            Component::Music => "yl-music",
+        }
+    }
+
+    /// 按需拉起（非常驻）的组件：`yld` 只广播 Reload，不负责保活。
+    pub fn is_ondemand(self) -> bool {
+        matches!(
+            self,
+            Component::Panel
+                | Component::Term
+                | Component::Files
+                | Component::Settings
+                | Component::Note
+                | Component::Pic
+                | Component::Music
+        )
     }
 
     /// Socket 绝对路径。
@@ -347,10 +386,23 @@ mod tests {
             Component::Notify.socket_name(),
             Component::Panel.socket_name(),
             Component::Term.socket_name(),
+            Component::Files.socket_name(),
+            Component::Settings.socket_name(),
+            Component::Note.socket_name(),
+            Component::Pic.socket_name(),
+            Component::Music.socket_name(),
         ];
         let mut dedup = names.to_vec();
         dedup.sort();
         dedup.dedup();
-        assert_eq!(dedup.len(), 4);
+        assert_eq!(dedup.len(), 9);
+    }
+
+    #[test]
+    fn ondemand_components_are_not_resident() {
+        assert!(!Component::Bar.is_ondemand());
+        assert!(!Component::Notify.is_ondemand());
+        assert!(Component::Files.is_ondemand());
+        assert_eq!(Component::Files.binary_name(), "yl-files");
     }
 }

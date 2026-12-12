@@ -15,7 +15,7 @@ BIN_DIR="${YL_BIN_DIR:-$HOME/.local/bin}"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 YL_DIR="$CONFIG_HOME/yl-niri"
 NIRI_CONFIG="$CONFIG_HOME/niri/config.kdl"
-BINARIES=(yl yld yl-bar yl-notify yl-panel yl-term yl-lock)
+BINARIES=(yl yld yl-bar yl-notify yl-panel yl-term yl-lock yl-files yl-settings yl-note yl-pic yl-music)
 
 # 运行时依赖。分两类：pacman 装的图形/系统组件，以及代码里直接调用的命令行工具
 # （wl-clipboard 供剪贴板、wireplumber 提供 wpctl、playerctl 供媒体键）。
@@ -110,17 +110,24 @@ if [[ "$DO_DEPS" -eq 1 ]]; then
 fi
 
 # 工具链不放进 PKGS：Arch 的 `rustup` 与 `rust` 包互斥，已经装了哪个就用哪个。
+#
+# 用 `--profile minimal` 只装 rustc + cargo + 标准库（约 500 MB），不装 clippy、
+# rustfmt 与离线文档（default profile 约 1.2 GB）。本项目没有任何 C 源文件，
+# wayland-backend 走纯 Rust 后端，因此不需要额外的系统编译器。
 if [[ "$DO_BUILD" -eq 1 ]] && ! command -v cargo >/dev/null; then
     if command -v pacman >/dev/null; then
         log "未找到 cargo，安装 rustup"
         sudo pacman -S --needed --noconfirm rustup
+        rustup toolchain install stable --profile minimal
         rustup default stable
     else
         die "缺少 cargo；先装 rustup：https://rustup.rs"
     fi
 fi
 
-command -v cargo >/dev/null || die "缺少 cargo，无法构建"
+if [[ "$DO_BUILD" -eq 1 ]]; then
+    command -v cargo >/dev/null || die "缺少 cargo，无法构建"
+fi
 
 # ── 3. 构建 ────────────────────────────────────────────────────────────────
 

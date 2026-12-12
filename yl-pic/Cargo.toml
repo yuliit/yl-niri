@@ -1,0 +1,24 @@
+[package]
+name = "yl-pic"
+description = "yl-niri 的图片查看器：浏览缩放、裁剪与调色，PNG 导出"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "yl_pic"
+path = "src/lib.rs"
+
+[[bin]]
+name = "yl-pic"
+path = "src/main.rs"
+
+[dependencies]
+yl-core.workspace = true
+yl-ipc.workspace = true
+yl-ui.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+yl-wayland.workspace = true

@@ -18,6 +18,11 @@ members = [
     "yl-panel",
     "yl-term",
     "yl-lock",
+    "yl-files",
+    "yl-settings",
+    "yl-note",
+    "yl-pic",
+    "yl-music",
     "yl-cli",
 ]
 

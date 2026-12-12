@@ -610,6 +610,67 @@ impl Notify {
     }
 }
 
+/// 音乐播放器后端。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MusicBackend {
+    #[default]
+    YlMusic,
+    Mpd,
+}
+
+/// 播放器主视图。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MusicView {
+    /// 唱片封面，配色取自封面。
+    #[default]
+    Vinyl,
+    /// 频谱柱状图。
+    Spectrum,
+    /// 曲库列表。
+    List,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Music {
+    pub backend: MusicBackend,
+    /// 曲库根目录，启动时递归扫描。
+    pub library: String,
+    pub view: MusicView,
+    /// 频谱柱数，8..128。
+    pub spectrum_bars: u32,
+    /// 柱高每帧的保持系数，0.30..0.98；越小落得越快。
+    pub spectrum_decay: f64,
+    /// 界面配色取自专辑封面。
+    pub theme_from_cover: bool,
+    /// 暴露 `org.mpris.MediaPlayer2`。
+    pub mpris: bool,
+}
+
+impl Default for Music {
+    fn default() -> Self {
+        Self {
+            backend: MusicBackend::YlMusic,
+            library: "~/Music".into(),
+            view: MusicView::Vinyl,
+            spectrum_bars: 48,
+            spectrum_decay: 0.72,
+            theme_from_cover: true,
+            mpris: true,
+        }
+    }
+}
+
+impl Music {
+    fn clamp(&mut self) {
+        self.library = self.library.trim().to_string();
+        self.spectrum_bars = self.spectrum_bars.clamp(8, 128);
+        self.spectrum_decay = clamp_f64(self.spectrum_decay, 0.30, 0.98);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Idle {
@@ -887,6 +948,7 @@ pub struct Config {
     pub input: Input,
     pub term: Term,
     pub notify: Notify,
+    pub music: Music,
     pub files: Files,
     pub settings: Settings,
     pub motion: Motion,
@@ -908,6 +970,7 @@ impl Default for Config {
             input: Input::default(),
             term: Term::default(),
             notify: Notify::default(),
+            music: Music::default(),
             files: Files::default(),
             settings: Settings::default(),
             motion: Motion::default(),
@@ -949,6 +1012,7 @@ impl Config {
         self.input.clamp();
         self.term.clamp();
         self.notify.clamp();
+        self.music.clamp();
         self.files.clamp();
         self.motion.clamp();
         self.idle.clamp();

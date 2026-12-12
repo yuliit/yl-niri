@@ -102,6 +102,28 @@ enum Command {
     },
     /// 锁定屏幕
     Lock,
+    /// 打开文件管理器
+    Files {
+        /// 起始目录，缺省为 `files.home`
+        path: Option<String>,
+    },
+    /// 打开系统设置
+    Settings,
+    /// 打开文本编辑器
+    Note {
+        /// 要编辑的文件，缺省为新缓冲区
+        path: Option<String>,
+    },
+    /// 打开图片查看器
+    Pic {
+        /// 要查看的图片，缺省为空画布
+        path: Option<String>,
+    },
+    /// 打开音乐播放器
+    Music {
+        /// 要播放的曲目，缺省为曲库
+        path: Option<String>,
+    },
     /// 与 yld 守护通信
     Ipc {
         #[command(subcommand)]
@@ -287,6 +309,11 @@ fn main() -> anyhow::Result<()> {
         Command::Term { args } => cmd_sys::term(args),
         Command::Panel { view } => cmd_state::panel(Some(view.as_str().to_string())),
         Command::Lock => cmd_state::lock(),
+        Command::Files { path } => cmd_state::files(path),
+        Command::Settings => cmd_state::settings(),
+        Command::Note { path } => cmd_state::note(path),
+        Command::Pic { path } => cmd_state::pic(path),
+        Command::Music { path } => cmd_state::music(path),
         Command::Ipc { action } => match action {
             IpcAction::Status => cmd_state::ipc_status(),
             IpcAction::Reload => cmd_state::reload(),

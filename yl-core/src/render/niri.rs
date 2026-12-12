@@ -303,6 +303,11 @@ fn render_binds(out: &mut String) {
 
     let binds: &[(&str, &[&str])] = &[
         ("Mod+Return", &["spawn", "yl-term"]),
+        ("Mod+E", &["spawn", "yl", "files"]),
+        ("Mod+Alt+E", &["spawn", "yl", "settings"]),
+        ("Mod+Shift+N", &["spawn", "yl", "note"]),
+        ("Mod+Shift+I", &["spawn", "yl", "pic"]),
+        ("Mod+Shift+M", &["spawn", "yl", "music"]),
         ("Mod+D", &["spawn", "yl", "panel", "launcher"]),
         ("Mod+Shift+D", &["spawn", "yl", "panel", "clipboard"]),
         ("Mod+Alt+D", &["spawn", "yl", "panel", "quick"]),

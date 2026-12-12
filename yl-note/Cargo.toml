@@ -1,0 +1,24 @@
+[package]
+name = "yl-note"
+description = "yl-niri 的文本编辑器：自绘缓冲、语法着色与撤销栈"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "yl_note"
+path = "src/lib.rs"
+
+[[bin]]
+name = "yl-note"
+path = "src/main.rs"
+
+[dependencies]
+yl-core.workspace = true
+yl-ipc.workspace = true
+yl-ui.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+yl-wayland.workspace = true

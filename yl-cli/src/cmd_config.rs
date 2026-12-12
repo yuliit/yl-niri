@@ -134,6 +134,22 @@ scrollback = 10000
 backend = "yl-notify"
 timeout = 3
 
+[music]
+# "yl-music" 为自研播放器，"mpd" 退回外部守护进程。
+backend = "yl-music"
+# 曲库根目录，启动时递归扫描。
+library = "~/Music"
+# 主视图："vinyl" 唱片 / "spectrum" 频谱 / "list" 列表。
+view = "vinyl"
+# 频谱柱数，8..128。
+spectrum_bars = 48
+# 柱高保持系数，0.30..0.98；越小落得越快。
+spectrum_decay = 0.72
+# 界面配色取自专辑封面。
+theme_from_cover = true
+# 暴露 org.mpris.MediaPlayer2，供 playerctl 与状态栏控制。
+mpris = true
+
 [motion]
 # 动画总开关；关掉后所有过渡直接切终值。
 enabled = true
@@ -650,6 +666,7 @@ mod tests {
             "[input]",
             "[term]",
             "[notify]",
+            "[music]",
             "[motion]",
             "[idle]",
             "[night]",

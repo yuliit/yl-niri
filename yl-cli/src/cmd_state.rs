@@ -554,6 +554,107 @@ pub fn lock() -> anyhow::Result<()> {
     support::spawn_detached(&binary, &[])
 }
 
+/// 打开文件管理器。
+///
+/// 已有实例时通过 IPC 把它唤到前台并跳到目标目录；否则拉起新进程。
+pub fn files(path: Option<String>) -> anyhow::Result<()> {
+    if let Some(path) = &path {
+        let request = ComponentRequest::Show { view: path.clone() };
+        if transport::send_component(Component::Files, &request).is_ok() {
+            return Ok(());
+        }
+    } else if transport::send_component(Component::Files, &ComponentRequest::Show {
+        view: String::new(),
+    })
+    .is_ok()
+    {
+        return Ok(());
+    }
+
+    let binary = support::sibling_binary("yl-files")
+        .ok_or_else(|| anyhow::anyhow!("未找到 yl-files，请先构建 workspace"))?;
+    let args: Vec<String> = path.into_iter().collect();
+    support::spawn_detached(&binary, &args)
+}
+
+/// 打开系统设置。
+pub fn settings() -> anyhow::Result<()> {
+    if transport::send_component(Component::Settings, &ComponentRequest::Show {
+        view: String::new(),
+    })
+    .is_ok()
+    {
+        return Ok(());
+    }
+
+    let binary = support::sibling_binary("yl-settings")
+        .ok_or_else(|| anyhow::anyhow!("未找到 yl-settings，请先构建 workspace"))?;
+    support::spawn_detached(&binary, &[])
+}
+
+/// 打开文本编辑器。
+pub fn note(path: Option<String>) -> anyhow::Result<()> {
+    if let Some(path) = &path {
+        let request = ComponentRequest::Show { view: path.clone() };
+        if transport::send_component(Component::Note, &request).is_ok() {
+            return Ok(());
+        }
+    } else if transport::send_component(Component::Note, &ComponentRequest::Show {
+        view: String::new(),
+    })
+    .is_ok()
+    {
+        return Ok(());
+    }
+
+    let binary = support::sibling_binary("yl-note")
+        .ok_or_else(|| anyhow::anyhow!("未找到 yl-note，请先构建 workspace"))?;
+    let args: Vec<String> = path.into_iter().collect();
+    support::spawn_detached(&binary, &args)
+}
+
+/// 打开图片查看器。
+pub fn pic(path: Option<String>) -> anyhow::Result<()> {
+    if let Some(path) = &path {
+        let request = ComponentRequest::Show { view: path.clone() };
+        if transport::send_component(Component::Pic, &request).is_ok() {
+            return Ok(());
+        }
+    } else if transport::send_component(Component::Pic, &ComponentRequest::Show {
+        view: String::new(),
+    })
+    .is_ok()
+    {
+        return Ok(());
+    }
+
+    let binary = support::sibling_binary("yl-pic")
+        .ok_or_else(|| anyhow::anyhow!("未找到 yl-pic，请先构建 workspace"))?;
+    let args: Vec<String> = path.into_iter().collect();
+    support::spawn_detached(&binary, &args)
+}
+
+/// 打开音乐播放器。
+pub fn music(path: Option<String>) -> anyhow::Result<()> {
+    if let Some(path) = &path {
+        let request = ComponentRequest::Show { view: path.clone() };
+        if transport::send_component(Component::Music, &request).is_ok() {
+            return Ok(());
+        }
+    } else if transport::send_component(Component::Music, &ComponentRequest::Show {
+        view: String::new(),
+    })
+    .is_ok()
+    {
+        return Ok(());
+    }
+
+    let binary = support::sibling_binary("yl-music")
+        .ok_or_else(|| anyhow::anyhow!("未找到 yl-music，请先构建 workspace"))?;
+    let args: Vec<String> = path.into_iter().collect();
+    support::spawn_detached(&binary, &args)
+}
+
 /// 把 `[wallpaper]` 段里的 `path` 替换为新值，保留其余注释与顺序。
 pub fn patch_wallpaper_path(text: &str, new_path: &str) -> String {
     let normalized = new_path.replace('\\', "/");

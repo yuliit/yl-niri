@@ -1,0 +1,24 @@
+[package]
+name = "yl-settings"
+description = "yl-niri 的系统设置：config.toml 的图形前端"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "yl_settings"
+path = "src/lib.rs"
+
+[[bin]]
+name = "yl-settings"
+path = "src/main.rs"
+
+[dependencies]
+yl-core.workspace = true
+yl-ipc.workspace = true
+yl-ui.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+yl-wayland.workspace = true

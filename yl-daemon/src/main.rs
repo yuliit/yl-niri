@@ -523,6 +523,11 @@ fn notify_components() {
         Component::Notify,
         Component::Panel,
         Component::Term,
+        Component::Files,
+        Component::Settings,
+        Component::Note,
+        Component::Pic,
+        Component::Music,
     ] {
         let _ = transport::send_component(component, &ComponentRequest::Reload);
     }

@@ -432,6 +432,78 @@ fn crc32(table: &[u32; 256], kind: &[u8], data: &[u8]) -> u32 {
     crc ^ 0xFFFF_FFFF
 }
 
+/// 把 RGBA8 图像编码成 PNG。
+///
+/// 编码用 zlib 的「存储块」（BTYPE=00），即不做实际压缩。这样做是为了复用
+/// 解码侧已有的 CRC 表、不引入压缩器实现；产物体积比压缩后大，但结构完全
+/// 合法，任何标准解码器都能读。图片查看器的导出量级（单张图片）可以接受。
+pub fn encode(image: &Image) -> Vec<u8> {
+    let stride = image.width as usize * 4;
+    let mut raw = Vec::with_capacity((stride + 1) * image.height as usize);
+    for row in 0..image.height as usize {
+        // 每行前置滤波类型 0（None），保持像素字节原样。
+        raw.push(0);
+        let start = row * stride;
+        raw.extend_from_slice(&image.pixels[start..start + stride]);
+    }
+
+    let mut out = Vec::new();
+    out.extend_from_slice(&SIGNATURE);
+
+    let mut header = Vec::with_capacity(13);
+    header.extend_from_slice(&image.width.to_be_bytes());
+    header.extend_from_slice(&image.height.to_be_bytes());
+    // 位深 8、色彩类型 6（RGBA）、压缩 0、滤波 0、非隔行。
+    header.extend_from_slice(&[8, 6, 0, 0, 0]);
+    push_chunk(&mut out, b"IHDR", &header);
+
+    let idat = zlib_stored(&raw);
+    push_chunk(&mut out, b"IDAT", &idat);
+    push_chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+/// 用存储块拼一个合法的 zlib 流。
+fn zlib_stored(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x78, 0x01];
+    if data.is_empty() {
+        out.extend_from_slice(&[0x01, 0x00, 0x00, 0xFF, 0xFF]);
+    } else {
+        let mut offset = 0;
+        while offset < data.len() {
+            let end = (offset + 65535).min(data.len());
+            out.push(if end == data.len() { 0x01 } else { 0x00 });
+            let length = (end - offset) as u16;
+            out.extend_from_slice(&length.to_le_bytes());
+            out.extend_from_slice(&(!length).to_le_bytes());
+            out.extend_from_slice(&data[offset..end]);
+            offset = end;
+        }
+    }
+    out.extend_from_slice(&adler32(data).to_be_bytes());
+    out
+}
+
+/// zlib 流尾部的 Adler-32 校验。
+fn adler32(data: &[u8]) -> u32 {
+    let mut low = 1u32;
+    let mut high = 0u32;
+    for &byte in data {
+        low = (low + byte as u32) % 65521;
+        high = (high + low) % 65521;
+    }
+    (high << 16) | low
+}
+
+/// 追加一个长度 + 类型 + 数据 + CRC 的 PNG 块。
+fn push_chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
+    let table = crc_table();
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    out.extend_from_slice(&crc32(&table, kind, data).to_be_bytes());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -645,5 +717,30 @@ mod tests {
         let decoded = decode(&image(1, 1, 8, 6, &[0, 1, 2, 3, 4])).unwrap();
         assert_eq!(decoded.pixel(0, 0), [1, 2, 3, 4]);
         assert_eq!(decoded.pixel(5, 0), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn encodes_then_decodes_back() {
+        let source = Image {
+            width: 3,
+            height: 2,
+            pixels: vec![
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 128, //
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+            ],
+        };
+        let bytes = encode(&source);
+        assert_eq!(decode(&bytes).unwrap(), source);
+    }
+
+    #[test]
+    fn encodes_empty_row_buffer() {
+        let source = Image {
+            width: 1,
+            height: 1,
+            pixels: vec![0, 0, 0, 0],
+        };
+        let bytes = encode(&source);
+        assert_eq!(decode(&bytes).unwrap().pixel(0, 0), [0, 0, 0, 0]);
     }
 }
