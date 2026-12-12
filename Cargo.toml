@@ -23,6 +23,8 @@ members = [
     "yl-note",
     "yl-pic",
     "yl-music",
+    "yl-video",
+    "yl-record",
     "yl-cli",
 ]
 

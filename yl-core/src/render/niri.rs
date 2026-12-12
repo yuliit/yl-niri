@@ -308,6 +308,8 @@ fn render_binds(out: &mut String) {
         ("Mod+Shift+N", &["spawn", "yl", "note"]),
         ("Mod+Shift+I", &["spawn", "yl", "pic"]),
         ("Mod+Shift+M", &["spawn", "yl", "music"]),
+        ("Mod+Shift+V", &["spawn", "yl", "video"]),
+        ("Mod+Shift+R", &["spawn", "yl", "record", "toggle"]),
         ("Mod+D", &["spawn", "yl", "panel", "launcher"]),
         ("Mod+Shift+D", &["spawn", "yl", "panel", "clipboard"]),
         ("Mod+Alt+D", &["spawn", "yl", "panel", "quick"]),

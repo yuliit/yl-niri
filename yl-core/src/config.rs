@@ -671,6 +671,172 @@ impl Music {
     }
 }
 
+/// 视频播放器后端。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VideoBackend {
+    #[default]
+    YlVideo,
+    Mpv,
+}
+
+/// 画面缩放方式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VideoFit {
+    /// 保持比例完整显示，多余部分留黑边。
+    #[default]
+    Fit,
+    /// 保持比例铺满窗口，溢出部分裁掉。
+    Fill,
+    /// 按原始像素一比一显示，窗口小于画面时裁掉。
+    Original,
+}
+
+impl VideoFit {
+    pub fn label(self) -> &'static str {
+        match self {
+            VideoFit::Fit => "适应",
+            VideoFit::Fill => "铺满",
+            VideoFit::Original => "原始",
+        }
+    }
+
+    pub fn cycle(self) -> Self {
+        match self {
+            VideoFit::Fit => VideoFit::Fill,
+            VideoFit::Fill => VideoFit::Original,
+            VideoFit::Original => VideoFit::Fit,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Video {
+    pub backend: VideoBackend,
+    /// 初始音量，0.0..1.0。
+    pub volume: f64,
+    /// 是否加载同名外挂字幕。
+    pub subtitles: bool,
+    /// 字幕字号相对窗口高度的比例，0.02..0.08。
+    pub subtitle_scale: f64,
+    pub fit: VideoFit,
+    /// 单次快进 / 快退的秒数，1..60。
+    pub seek_step: f64,
+    /// 解码交给 ffmpeg 的硬件加速（vaapi），失败时自动回退软解。
+    pub hardware: bool,
+}
+
+impl Default for Video {
+    fn default() -> Self {
+        Self {
+            backend: VideoBackend::YlVideo,
+            volume: 0.80,
+            subtitles: true,
+            subtitle_scale: 0.035,
+            fit: VideoFit::Fit,
+            seek_step: 5.0,
+            hardware: true,
+        }
+    }
+}
+
+impl Video {
+    fn clamp(&mut self) {
+        self.volume = clamp_f64(self.volume, 0.0, 1.0);
+        self.subtitle_scale = clamp_f64(self.subtitle_scale, 0.02, 0.08);
+        self.seek_step = clamp_f64(self.seek_step, 1.0, 60.0);
+    }
+}
+
+/// 录屏后端。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RecordBackend {
+    #[default]
+    YlRecord,
+    WfRecorder,
+}
+
+/// 录像容器格式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RecordFormat {
+    #[default]
+    Mp4,
+    Webm,
+}
+
+impl RecordFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            RecordFormat::Mp4 => "mp4",
+            RecordFormat::Webm => "webm",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RecordFormat::Mp4 => "MP4 · H.264",
+            RecordFormat::Webm => "WebM · VP9",
+        }
+    }
+
+    pub fn cycle(self) -> Self {
+        match self {
+            RecordFormat::Mp4 => RecordFormat::Webm,
+            RecordFormat::Webm => RecordFormat::Mp4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Record {
+    pub backend: RecordBackend,
+    /// 录像输出目录。
+    pub dir: String,
+    pub format: RecordFormat,
+    /// 帧率，15..120。
+    pub fps: u32,
+    /// 视频码率（kbps），1000..50000。
+    pub bitrate: u32,
+    /// 录制系统音频。
+    pub capture_audio: bool,
+    /// 录制麦克风。
+    pub capture_mic: bool,
+    /// 画面中保留鼠标指针。
+    pub show_cursor: bool,
+    /// 开始前的倒计时秒数，0..10。
+    pub countdown: u32,
+}
+
+impl Default for Record {
+    fn default() -> Self {
+        Self {
+            backend: RecordBackend::YlRecord,
+            dir: "~/Videos/Recordings".into(),
+            format: RecordFormat::Mp4,
+            fps: 30,
+            bitrate: 8000,
+            capture_audio: true,
+            capture_mic: false,
+            show_cursor: true,
+            countdown: 3,
+        }
+    }
+}
+
+impl Record {
+    fn clamp(&mut self) {
+        self.dir = self.dir.trim().to_string();
+        self.fps = self.fps.clamp(15, 120);
+        self.bitrate = self.bitrate.clamp(1_000, 50_000);
+        self.countdown = self.countdown.min(10);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Idle {
@@ -949,6 +1115,8 @@ pub struct Config {
     pub term: Term,
     pub notify: Notify,
     pub music: Music,
+    pub video: Video,
+    pub record: Record,
     pub files: Files,
     pub settings: Settings,
     pub motion: Motion,
@@ -971,6 +1139,8 @@ impl Default for Config {
             term: Term::default(),
             notify: Notify::default(),
             music: Music::default(),
+            video: Video::default(),
+            record: Record::default(),
             files: Files::default(),
             settings: Settings::default(),
             motion: Motion::default(),
@@ -1013,6 +1183,8 @@ impl Config {
         self.term.clamp();
         self.notify.clamp();
         self.music.clamp();
+        self.video.clamp();
+        self.record.clamp();
         self.files.clamp();
         self.motion.clamp();
         self.idle.clamp();

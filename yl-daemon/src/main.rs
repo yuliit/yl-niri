@@ -528,6 +528,8 @@ fn notify_components() {
         Component::Note,
         Component::Pic,
         Component::Music,
+        Component::Video,
+        Component::Record,
     ] {
         let _ = transport::send_component(component, &ComponentRequest::Reload);
     }

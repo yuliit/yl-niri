@@ -24,6 +24,8 @@ pub enum Component {
     Note,
     Pic,
     Music,
+    Video,
+    Record,
 }
 
 impl Component {
@@ -39,6 +41,8 @@ impl Component {
             Component::Note => "yl-note.sock",
             Component::Pic => "yl-pic.sock",
             Component::Music => "yl-music.sock",
+            Component::Video => "yl-video.sock",
+            Component::Record => "yl-record.sock",
         }
     }
 
@@ -54,6 +58,8 @@ impl Component {
             Component::Note => "yl-note",
             Component::Pic => "yl-pic",
             Component::Music => "yl-music",
+            Component::Video => "yl-video",
+            Component::Record => "yl-record",
         }
     }
 
@@ -68,6 +74,8 @@ impl Component {
                 | Component::Note
                 | Component::Pic
                 | Component::Music
+                | Component::Video
+                | Component::Record
         )
     }
 
@@ -391,11 +399,13 @@ mod tests {
             Component::Note.socket_name(),
             Component::Pic.socket_name(),
             Component::Music.socket_name(),
+            Component::Video.socket_name(),
+            Component::Record.socket_name(),
         ];
         let mut dedup = names.to_vec();
         dedup.sort();
         dedup.dedup();
-        assert_eq!(dedup.len(), 9);
+        assert_eq!(dedup.len(), 11);
     }
 
     #[test]

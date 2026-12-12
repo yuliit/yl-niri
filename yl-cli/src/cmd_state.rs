@@ -655,6 +655,45 @@ pub fn music(path: Option<String>) -> anyhow::Result<()> {
     support::spawn_detached(&binary, &args)
 }
 
+/// 打开视频播放器。
+pub fn video(path: Option<String>) -> anyhow::Result<()> {
+    if let Some(path) = &path {
+        let request = ComponentRequest::Show { view: path.clone() };
+        if transport::send_component(Component::Video, &request).is_ok() {
+            return Ok(());
+        }
+    } else if transport::send_component(Component::Video, &ComponentRequest::Show {
+        view: String::new(),
+    })
+    .is_ok()
+    {
+        return Ok(());
+    }
+
+    let binary = support::sibling_binary("yl-video")
+        .ok_or_else(|| anyhow::anyhow!("未找到 yl-video，请先构建 workspace"))?;
+    let args: Vec<String> = path.into_iter().collect();
+    support::spawn_detached(&binary, &args)
+}
+
+/// 录屏控制。`stop` / `pause` / `resume` 只在组件已运行时生效，
+/// 避免误按快捷键拉出一个空窗口。
+pub fn record(action: &str) -> anyhow::Result<()> {
+    let request = ComponentRequest::Show {
+        view: action.to_string(),
+    };
+    if transport::send_component(Component::Record, &request).is_ok() {
+        return Ok(());
+    }
+    if matches!(action, "stop" | "pause" | "resume") {
+        return Ok(());
+    }
+
+    let binary = support::sibling_binary("yl-record")
+        .ok_or_else(|| anyhow::anyhow!("未找到 yl-record，请先构建 workspace"))?;
+    support::spawn_detached(&binary, &[action.to_string()])
+}
+
 /// 把 `[wallpaper]` 段里的 `path` 替换为新值，保留其余注释与顺序。
 pub fn patch_wallpaper_path(text: &str, new_path: &str) -> String {
     let normalized = new_path.replace('\\', "/");

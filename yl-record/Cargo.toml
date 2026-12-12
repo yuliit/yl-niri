@@ -1,0 +1,24 @@
+[package]
+name = "yl-record"
+description = "yl-niri 的录屏组件：倒计时、计时、wf-recorder 采集与 HUD"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "yl_record"
+path = "src/lib.rs"
+
+[[bin]]
+name = "yl-record"
+path = "src/main.rs"
+
+[dependencies]
+yl-core.workspace = true
+yl-ipc.workspace = true
+yl-ui.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+yl-wayland.workspace = true

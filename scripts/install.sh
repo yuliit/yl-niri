@@ -15,7 +15,7 @@ BIN_DIR="${YL_BIN_DIR:-$HOME/.local/bin}"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 YL_DIR="$CONFIG_HOME/yl-niri"
 NIRI_CONFIG="$CONFIG_HOME/niri/config.kdl"
-BINARIES=(yl yld yl-bar yl-notify yl-panel yl-term yl-lock yl-files yl-settings yl-note yl-pic yl-music)
+BINARIES=(yl yld yl-bar yl-notify yl-panel yl-term yl-lock yl-files yl-settings yl-note yl-pic yl-music yl-video yl-record)
 
 # 运行时依赖。分两类：pacman 装的图形/系统组件，以及代码里直接调用的命令行工具
 # （wl-clipboard 供剪贴板、wireplumber 提供 wpctl、playerctl 供媒体键）。
@@ -39,6 +39,8 @@ PKGS=(
     ttf-jetbrains-mono-nerd
     noto-fonts
     noto-fonts-cjk
+    ffmpeg
+    wf-recorder
     gcc
     pkgconf
 )

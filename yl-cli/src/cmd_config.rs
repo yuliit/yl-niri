@@ -150,6 +150,42 @@ theme_from_cover = true
 # 暴露 org.mpris.MediaPlayer2，供 playerctl 与状态栏控制。
 mpris = true
 
+[video]
+# "yl-video" 为自研播放器，"mpv" 退回外部播放器。
+backend = "yl-video"
+# 初始音量，0.0..1.0。
+volume = 0.80
+# 自动加载同名外挂字幕（.srt）。
+subtitles = true
+# 字幕字号相对窗口高度的比例，0.02..0.08。
+subtitle_scale = 0.035
+# 画面适配："fit" 完整显示 / "fill" 裁切铺满 / "original" 原始尺寸。
+fit = "fit"
+# 单次快进 / 快退的秒数，1..60。
+seek_step = 5.0
+# 解码交给 ffmpeg 的硬件加速，失败时自动回退软解。
+hardware = true
+
+[record]
+# "yl-record" 为自研录屏界面，底层采集仍交给 wf-recorder。
+backend = "yl-record"
+# 输出目录，文件名按时间戳自动生成。
+dir = "~/Videos/Recordings"
+# 容器格式："mp4"（H.264） / "webm"（VP9）。
+format = "mp4"
+# 帧率，15..120。
+fps = 30
+# 视频码率（kbps），1000..50000。
+bitrate = 8000
+# 录制系统音频。
+capture_audio = true
+# 录制麦克风。
+capture_mic = false
+# 画面中保留鼠标指针。
+show_cursor = true
+# 开始前的倒计时秒数，0..10。
+countdown = 3
+
 [motion]
 # 动画总开关；关掉后所有过渡直接切终值。
 enabled = true
@@ -667,6 +703,8 @@ mod tests {
             "[term]",
             "[notify]",
             "[music]",
+            "[video]",
+            "[record]",
             "[motion]",
             "[idle]",
             "[night]",

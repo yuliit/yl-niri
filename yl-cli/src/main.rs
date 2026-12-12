@@ -124,6 +124,16 @@ enum Command {
         /// 要播放的曲目，缺省为曲库
         path: Option<String>,
     },
+    /// 打开视频播放器
+    Video {
+        /// 要播放的视频，缺省为空播放器
+        path: Option<String>,
+    },
+    /// 录屏控制
+    Record {
+        #[arg(value_enum, default_value = "toggle")]
+        action: RecordAction,
+    },
     /// 与 yld 守护通信
     Ipc {
         #[command(subcommand)]
@@ -209,6 +219,29 @@ enum ShotAction {
     Screen,
     Window,
     Region,
+}
+
+/// 录屏动作，与 `yl-record` 的 `command` 视图一一对应。
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum RecordAction {
+    /// 正在录就停，没在录就开始
+    Toggle,
+    Start,
+    Stop,
+    Pause,
+    Resume,
+}
+
+impl RecordAction {
+    fn as_str(self) -> &'static str {
+        match self {
+            RecordAction::Toggle => "toggle",
+            RecordAction::Start => "start",
+            RecordAction::Stop => "stop",
+            RecordAction::Pause => "pause",
+            RecordAction::Resume => "resume",
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -314,6 +347,8 @@ fn main() -> anyhow::Result<()> {
         Command::Note { path } => cmd_state::note(path),
         Command::Pic { path } => cmd_state::pic(path),
         Command::Music { path } => cmd_state::music(path),
+        Command::Video { path } => cmd_state::video(path),
+        Command::Record { action } => cmd_state::record(action.as_str()),
         Command::Ipc { action } => match action {
             IpcAction::Status => cmd_state::ipc_status(),
             IpcAction::Reload => cmd_state::reload(),
