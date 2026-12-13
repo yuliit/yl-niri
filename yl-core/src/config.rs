@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::wallgen::Style;
+
 /// 当前配置版本。
 pub const CURRENT_VERSION: u32 = 1;
 
@@ -41,6 +43,21 @@ pub enum WallBackend {
     #[default]
     Yl,
     Swww,
+}
+
+/// 壁纸来源。
+///
+/// 之前只有「`path` 指向的文件存在就用文件、否则按 `generate` 画一张」这一条
+/// 隐式规则：用户没法明确表达「我要用内置的」，也没法在内置风格之间比较——
+/// 选一张新风格时旧文件还躺在 `path` 上，结果永远是文件赢。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WallSource {
+    /// 内置风格：由 `generate` 指定，与 `path` 无关。
+    #[default]
+    Builtin,
+    /// 本地图片：使用 `path` 指向的文件。
+    File,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,8 +222,15 @@ pub enum RotateOrder {
 #[serde(default)]
 pub struct Wallpaper {
     pub backend: WallBackend,
+    /// 来源：`builtin` 用内置风格，`file` 用 `path` 指向的图片。
+    pub source: WallSource,
     pub path: String,
     pub dir: String,
+    /// 内置壁纸风格；`"none"` 表示不生成。
+    ///
+    /// 之所以给缺省值：新装的系统往往还没有 `~/Pictures/Wallpapers`，
+    /// 与其让背景空着（或退化成纯色），不如画一张和主题同色系的壁纸。
+    pub generate: String,
     pub auto_rotate: bool,
     pub rotate_minutes: u32,
     pub rotate_order: RotateOrder,
@@ -218,8 +242,10 @@ impl Default for Wallpaper {
     fn default() -> Self {
         Self {
             backend: WallBackend::Yl,
+            source: WallSource::Builtin,
             path: "~/Pictures/Wallpapers/default.png".into(),
             dir: "~/Pictures/Wallpapers".into(),
+            generate: "aurora".into(),
             auto_rotate: false,
             rotate_minutes: 10,
             rotate_order: RotateOrder::Name,
@@ -230,9 +256,27 @@ impl Default for Wallpaper {
 }
 
 impl Wallpaper {
+    /// 是否使用 `path` 指向的图片文件。
+    pub fn uses_file(&self) -> bool {
+        self.source == WallSource::File
+    }
+
     fn clamp(&mut self) {
         self.rotate_minutes = self.rotate_minutes.clamp(1, 1440);
         self.transition_ms = self.transition_ms.clamp(0, 2000);
+        // 非法风格统一落回缺省值：配置文件里的笔误不该让兜底壁纸悄悄消失。
+        if self.generate.trim().eq_ignore_ascii_case("none") {
+            self.generate = "none".into();
+        } else if let Some(style) = Style::parse(&self.generate) {
+            self.generate = style.name().into();
+        } else {
+            self.generate = "aurora".into();
+        }
+    }
+
+    /// 壁纸文件缺失时要生成的风格；`None` 表示不做兜底。
+    pub fn generate_style(&self) -> Option<Style> {
+        Style::parse(&self.generate)
     }
 }
 
@@ -588,11 +632,47 @@ impl Term {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NotifyPosition {
+    /// 右上角，与桌面惯例一致。
+    #[default]
+    TopRight,
+    TopLeft,
+    BottomRight,
+    BottomLeft,
+    /// 顶部居中，类似手机的通知横幅。
+    TopCenter,
+}
+
+impl NotifyPosition {
+    /// 配置与设置界面里使用的字面量。
+    pub fn name(self) -> &'static str {
+        match self {
+            NotifyPosition::TopRight => "top-right",
+            NotifyPosition::TopLeft => "top-left",
+            NotifyPosition::BottomRight => "bottom-right",
+            NotifyPosition::BottomLeft => "bottom-left",
+            NotifyPosition::TopCenter => "top-center",
+        }
+    }
+
+    /// 是否贴着屏幕下沿；通知栈要从下往上长。
+    pub fn is_bottom(self) -> bool {
+        matches!(
+            self,
+            NotifyPosition::BottomRight | NotifyPosition::BottomLeft
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Notify {
     pub backend: NotifyBackend,
     pub timeout: u32,
+    /// 通知卡片贴在屏幕的哪个角。
+    pub position: NotifyPosition,
 }
 
 impl Default for Notify {
@@ -600,6 +680,7 @@ impl Default for Notify {
         Self {
             backend: NotifyBackend::YlNotify,
             timeout: 3,
+            position: NotifyPosition::TopRight,
         }
     }
 }
@@ -1216,6 +1297,31 @@ mod tests {
     fn partial_toml_falls_back_to_defaults() {
         let config = Config::from_toml_str("version = 1\n").unwrap();
         assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn wallpaper_source_selects_between_builtin_and_file() {
+        // 老配置没有 source 时按内置壁纸处理，不会因为碰巧存在旧文件就换掉桌面。
+        let legacy = Config::from_toml_str(
+            "version = 1\n\n[wallpaper]\npath = \"/tmp/a.png\"\n",
+        )
+        .unwrap();
+        assert_eq!(legacy.wallpaper.source, WallSource::Builtin);
+        assert!(!legacy.wallpaper.uses_file());
+
+        let file = Config::from_toml_str(
+            "version = 1\n\n[wallpaper]\nsource = \"file\"\npath = \"/tmp/a.png\"\n",
+        )
+        .unwrap();
+        assert_eq!(file.wallpaper.source, WallSource::File);
+        assert!(file.wallpaper.uses_file());
+
+        let builtin = Config::from_toml_str(
+            "version = 1\n\n[wallpaper]\nsource = \"builtin\"\ngenerate = \"dune\"\n",
+        )
+        .unwrap();
+        assert!(!builtin.wallpaper.uses_file());
+        assert_eq!(builtin.wallpaper.generate_style(), Some(Style::Dune));
     }
 
     #[test]

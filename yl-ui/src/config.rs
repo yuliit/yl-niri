@@ -59,7 +59,7 @@ pub fn load_bar() -> BarFile {
         Ok(file) => file,
         Err(error) => {
             eprintln!("[yl-ui] {}，改用内置默认样式", error);
-            fallback(|input| bar::render(input))
+            fallback(bar::render)
         }
     }
 }
@@ -70,7 +70,7 @@ pub fn load_notify() -> NotifyFile {
         Ok(file) => file,
         Err(error) => {
             eprintln!("[yl-ui] {}，改用内置默认样式", error);
-            fallback(|input| notify::render(input))
+            fallback(notify::render)
         }
     }
 }
@@ -81,7 +81,7 @@ pub fn load_term() -> TermFile {
         Ok(file) => file,
         Err(error) => {
             eprintln!("[yl-ui] {}，改用内置默认样式", error);
-            fallback(|input| term::render(input))
+            fallback(term::render)
         }
     }
 }
@@ -120,10 +120,7 @@ pub fn palette_from(config: &Config) -> Palette {
         }
     }
     generate(&PaletteInput {
-        dark: match config.theme.mode {
-            yl_core::config::ThemeMode::Light => false,
-            _ => true,
-        },
+        dark: !matches!(config.theme.mode, yl_core::config::ThemeMode::Light),
         seeds,
         chroma_boost: config.theme.chroma_boost,
         surface_tint: config.theme.surface_tint,

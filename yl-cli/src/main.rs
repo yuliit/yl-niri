@@ -157,6 +157,24 @@ enum WallAction {
     Interval { minutes: u32 },
     /// 设置轮播顺序：name / random
     Order { order: String },
+    /// 生成一张程序化简约壁纸
+    Generate {
+        /// 风格：aurora / dusk / grid / blocks / dune / mono
+        #[arg(long, default_value = "aurora")]
+        style: String,
+        /// 尺寸，形如 3840x2160；缺省取当前最大显示器
+        #[arg(long)]
+        size: Option<String>,
+        /// 随机种子，同一个种子出同一张图
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// 输出路径，缺省写到 ~/.config/yl-niri/generated/
+        #[arg(long)]
+        out: Option<String>,
+        /// 生成后立即设为壁纸
+        #[arg(long)]
+        set: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -299,6 +317,13 @@ fn main() -> anyhow::Result<()> {
             WallAction::Auto { enabled } => cmd_state::wall_rotate(enabled),
             WallAction::Interval { minutes } => cmd_state::wall_interval(minutes),
             WallAction::Order { order } => cmd_state::wall_order(&order),
+            WallAction::Generate {
+                style,
+                size,
+                seed,
+                out,
+                set,
+            } => cmd_state::wall_generate(&style, size.as_deref(), seed, out.as_deref(), set),
         },
         Command::Night { action } => match action {
             NightAction::On => cmd_state::night_enabled(true),

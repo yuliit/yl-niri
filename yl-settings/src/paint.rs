@@ -9,8 +9,10 @@ use yl_ui::text::TextEngine;
 use yl_ui::widget::{self, WidgetState};
 use yl_ui::{radius_all, Rect};
 
+use yl_core::desktop::AppEntry;
+
 use crate::layout::{self, Layout};
-use crate::model::{Kind, Page, PageIcon, Value, PAGES};
+use crate::model::{Kind, Page, PageIcon, Value, PAGES, STYLE_LABELS};
 
 const TITLE_SIZE: f32 = 20.0;
 const LABEL_SIZE: f32 = 13.5;
@@ -26,8 +28,31 @@ pub struct Scene<'a> {
     pub hover_page: Option<usize>,
     pub hover_row: Option<usize>,
     pub focus_row: Option<usize>,
+    /// 鼠标是否停在页头的关闭按钮上。
+    pub hover_close: bool,
     pub scroll: f32,
     pub status: &'a str,
+    /// 内置壁纸缩略图，与 [`crate::model::STYLE_OPTIONS`] 一一对应。
+    pub thumbs: &'a [Canvas],
+    pub hover_tile: Option<usize>,
+    /// 当前正在使用的内置风格下标。
+    pub active_tile: Option<usize>,
+    /// 「应用」页的已安装应用列表。
+    pub apps: &'a [AppEntry],
+    pub picker: Option<PickerView<'a>>,
+}
+
+/// 文件选择弹窗里的一项。
+pub struct PickerEntry {
+    pub name: String,
+    pub dir: String,
+}
+
+#[derive(Clone, Copy)]
+pub struct PickerView<'a> {
+    pub entries: &'a [PickerEntry],
+    pub hover: Option<usize>,
+    pub scroll: f32,
 }
 
 pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
@@ -36,6 +61,9 @@ pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     draw_sidebar(canvas, text, scene);
     draw_rows(canvas, text, scene);
     draw_footer(canvas, text, scene);
+    if let Some(picker) = scene.picker {
+        draw_picker(canvas, text, scene, picker);
+    }
 }
 
 fn draw_header(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
@@ -54,7 +82,7 @@ fn draw_header(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let title_rect = Rect::new(
         layout.content.x + layout::PAD,
         layout.header.y + 12.0,
-        (layout.content.w - layout::PAD * 2.0).max(0.0),
+        (layout.content.w - layout::PAD * 2.0 - layout::CLOSE_SIZE - 12.0).max(0.0),
         28.0,
     );
     text.draw_ellipsized(canvas, page.title, title_rect, TITLE_SIZE, t.on_surface);
@@ -71,6 +99,17 @@ fn draw_header(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         HINT_SIZE,
         t.on_surface_variant,
     );
+
+    // 关闭按钮：hover 时给一层浅底，与窗口里的其它按钮一致。
+    if scene.hover_close {
+        let radii = radius_all(scene.shape.small);
+        canvas.fill_rounded_rect(
+            layout.close,
+            radii,
+            t.state_overlay(WidgetState::Hover.interaction()),
+        );
+    }
+    icon::close(canvas, layout.close.shrink(9.0), t.on_surface_variant);
 }
 
 fn draw_sidebar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
@@ -125,15 +164,21 @@ fn draw_page_icon(canvas: &mut Canvas, icon_kind: PageIcon, rect: Rect, color: y
         PageIcon::Idle => icon::lock(canvas, rect, color),
         PageIcon::Night => icon::brightness(canvas, rect, color),
         PageIcon::Files => icon::folder(canvas, rect, color),
+        PageIcon::Apps => icon::grid_view(canvas, rect, color),
         PageIcon::Settings => icon::settings(canvas, rect, color),
         PageIcon::About => icon::info(canvas, rect, color),
     }
 }
 
 fn draw_rows(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
+    let page: &Page = &PAGES[scene.page_index];
+    if page.id == "apps" {
+        draw_apps(canvas, text, scene);
+        return;
+    }
     let t = scene.tokens;
     let layout = &scene.layout;
-    let page: &Page = &PAGES[scene.page_index];
+    draw_gallery(canvas, text, scene);
     let rows = layout::visible_rows(layout);
     let first = scene.scroll.floor().max(0.0) as usize;
 
@@ -160,7 +205,22 @@ fn draw_rows(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         );
         text.draw_ellipsized(canvas, row.label, label_rect, LABEL_SIZE, t.on_surface);
 
-        let hint_text = format!("{} · {}", row.hint, value.text(row.kind));
+        // 动作行显示当前文件的名字：完整路径太长，尾部才是用户关心的部分。
+        let hint_text = match row.kind {
+            Kind::Action => {
+                let raw = value.text(row.kind);
+                let name = std::path::Path::new(&raw)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if name.is_empty() {
+                    row.hint.to_string()
+                } else {
+                    format!("{} · {}", row.hint, name)
+                }
+            }
+            _ => format!("{} · {}", row.hint, value.text(row.kind)),
+        };
         let hint_rect = Rect::new(
             label_rect.x,
             label_rect.bottom() + 2.0,
@@ -171,6 +231,216 @@ fn draw_rows(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 
         draw_control(canvas, text, row.kind, &value, control, scene);
     }
+}
+
+/// 「应用」页的已安装应用列表。
+///
+/// 行布局与配置行一致，只是右侧不是控件而是「卸载」按钮（或「系统」标记）。
+fn draw_apps(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
+    let t = scene.tokens;
+    let layout = &scene.layout;
+    let rows = layout::visible_rows(layout);
+    let first = scene.scroll.floor().max(0.0) as usize;
+
+    if scene.apps.is_empty() {
+        let rect = Rect::new(
+            layout.content.x + layout::PAD,
+            layout::rows_top(layout) + 8.0,
+            (layout.content.w - layout::PAD * 2.0).max(0.0),
+            20.0,
+        );
+        text.draw_ellipsized(
+            canvas,
+            "没有找到已安装的应用（扫描 $XDG_DATA_DIRS 下的 applications 目录）",
+            rect,
+            HINT_SIZE,
+            t.on_surface_variant,
+        );
+        return;
+    }
+
+    for index in first..(first + rows).min(scene.apps.len()) {
+        let entry = &scene.apps[index];
+        let rect = layout::row_rect(layout, index, scene.scroll);
+        if rect.bottom() < layout.content.y || rect.y > layout.content.bottom() {
+            continue;
+        }
+        if scene.focus_row == Some(index) {
+            widget::list_row(canvas, rect, WidgetState::Focus, t, scene.shape);
+        } else if scene.hover_row == Some(index) {
+            widget::list_row(canvas, rect, WidgetState::Hover, t, scene.shape);
+        }
+
+        let action = layout::app_action_rect(rect);
+        let label_rect = Rect::new(
+            rect.x + 12.0,
+            rect.y + 12.0,
+            (action.x - rect.x - 24.0).max(0.0),
+            20.0,
+        );
+        text.draw_ellipsized(canvas, &entry.name, label_rect, LABEL_SIZE, t.on_surface);
+
+        // 副标题优先用说明文字，没有说明就退到启动命令，信息不空着。
+        let hint = if entry.comment.is_empty() {
+            entry.exec.clone()
+        } else {
+            entry.comment.clone()
+        };
+        let hint_rect = Rect::new(label_rect.x, label_rect.bottom() + 2.0, label_rect.w, 18.0);
+        text.draw_ellipsized(canvas, &hint, hint_rect, HINT_SIZE, t.on_surface_variant);
+
+        if entry.removable() {
+            let content = widget::button(
+                canvas,
+                action,
+                WidgetState::Rest,
+                t,
+                scene.shape,
+                widget::ButtonVariant::Outlined,
+            );
+            text.draw_centered(canvas, "卸载", content, LABEL_SIZE, t.primary);
+        } else {
+            text.draw_centered(canvas, "系统", action, HINT_SIZE, t.on_surface_variant);
+        }
+    }
+}
+
+/// 壁纸页顶部的内置风格画廊。
+fn draw_gallery(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
+    let Some(gallery) = scene.layout.gallery else {
+        return;
+    };
+    let Some(label) = layout::gallery_label_rect(&scene.layout) else {
+        return;
+    };
+    let t = scene.tokens;
+    text.draw_ellipsized(canvas, "内置壁纸", label, HINT_SIZE, t.on_surface_variant);
+
+    for index in 0..gallery.tiles {
+        let Some(rect) = layout::tile_rect(&scene.layout, index) else {
+            continue;
+        };
+        if let Some(thumb) = scene.thumbs.get(index) {
+            canvas.draw_layer(thumb, rect.x.round() as i32, rect.y.round() as i32);
+        }
+        let radii = radius_all(scene.shape.small);
+        if scene.hover_tile == Some(index) {
+            canvas.fill_rounded_rect(rect, radii, t.state_overlay(WidgetState::Hover.interaction()));
+        }
+        let active = scene.active_tile == Some(index);
+        if active {
+            canvas.stroke_rounded_rect(rect, radii, 2.0, t.primary);
+        } else {
+            canvas.stroke_rounded_rect(rect, radii, 1.0, t.outline_variant);
+        }
+        // 内置壁纸都是深色，白字压左下角比加深色底条更轻。
+        if let Some(name) = STYLE_LABELS.get(index) {
+            let name_rect = Rect::new(
+                rect.x + 8.0,
+                rect.bottom() - 20.0,
+                (rect.w - 16.0).max(0.0),
+                16.0,
+            );
+            text.draw_ellipsized(
+                canvas,
+                name,
+                name_rect,
+                HINT_SIZE,
+                yl_ui::Color::rgba(255, 255, 255, 235),
+            );
+        }
+        if active {
+            let badge = Rect::new(rect.right() - 26.0, rect.y + 8.0, 18.0, 18.0);
+            canvas.fill_circle(badge.center_x(), badge.center_y(), 9.0, t.primary);
+            icon::check(canvas, badge.shrink(3.0), t.on_primary);
+        }
+    }
+}
+
+fn draw_picker(
+    canvas: &mut Canvas,
+    text: &mut TextEngine,
+    scene: &Scene,
+    picker: PickerView,
+) {
+    let t = scene.tokens;
+    let layout = &scene.layout;
+    let window = Rect::new(
+        layout.header.x,
+        layout.header.y,
+        layout.header.w,
+        (layout.footer.bottom() - layout.header.y).max(0.0),
+    );
+    canvas.fill_rect(window, yl_ui::Color::rgba(0, 0, 0, 150));
+
+    let geom = layout::picker(layout, picker.entries.len());
+    let radii = radius_all(scene.shape.large);
+    canvas.fill_rounded_rect(geom.panel, radii, t.surface_container);
+    canvas.stroke_rounded_rect(geom.panel, radii, 1.0, t.outline_variant);
+
+    let title = Rect::new(
+        geom.panel.x + 16.0,
+        geom.panel.y + 8.0,
+        (geom.panel.w - 32.0).max(0.0),
+        28.0,
+    );
+    text.draw_ellipsized(canvas, "选择图片", title, LABEL_SIZE, t.on_surface);
+
+    if picker.entries.is_empty() {
+        let hint = Rect::new(geom.list.x, geom.list.y, geom.list.w, 40.0);
+        text.draw_ellipsized(
+            canvas,
+            "没有找到 PNG 图片，可以放进壁纸目录或下载目录",
+            hint,
+            HINT_SIZE,
+            t.on_surface_variant,
+        );
+    }
+
+    let visible = layout::picker_visible(&geom);
+    let first = picker.scroll.floor().max(0.0) as usize;
+    for index in first..(first + visible).min(picker.entries.len()) {
+        let entry = &picker.entries[index];
+        let rect = layout::picker_row(&geom, index, picker.scroll);
+        if picker.hover == Some(index) {
+            widget::list_row(canvas, rect, WidgetState::Hover, t, scene.shape);
+        }
+        let icon_rect = Rect::new(rect.x + 8.0, rect.center_y() - 9.0, 18.0, 18.0);
+        icon::image(canvas, icon_rect, t.on_surface_variant);
+        let name_rect = Rect::new(
+            icon_rect.right() + 10.0,
+            rect.y + 4.0,
+            (rect.right() - icon_rect.right() - 24.0).max(0.0),
+            20.0,
+        );
+        text.draw_ellipsized(canvas, &entry.name, name_rect, LABEL_SIZE, t.on_surface);
+        let dir_rect = Rect::new(name_rect.x, name_rect.bottom(), name_rect.w, 16.0);
+        text.draw_ellipsized(canvas, &entry.dir, dir_rect, HINT_SIZE, t.on_surface_variant);
+    }
+
+    let content = widget::button(
+        canvas,
+        geom.close,
+        WidgetState::Rest,
+        t,
+        scene.shape,
+        widget::ButtonVariant::Outlined,
+    );
+    text.draw_centered(canvas, "取消", content, LABEL_SIZE, t.primary);
+
+    let hint = Rect::new(
+        geom.close.right() + 12.0,
+        geom.close.y,
+        (geom.panel.right() - geom.close.right() - 28.0).max(0.0),
+        geom.close.h,
+    );
+    text.draw_ellipsized(
+        canvas,
+        "仅支持 PNG，来自壁纸目录与下载目录",
+        hint,
+        HINT_SIZE,
+        t.on_surface_variant,
+    );
 }
 
 fn draw_control(
@@ -217,6 +487,26 @@ fn draw_control(
             );
             icon::chevron(canvas, chevron, std::f32::consts::FRAC_PI_2, t.on_surface_variant);
         }
+        (Kind::Action, _) => {
+            let button_rect = Rect::new(rect.x, rect.center_y() - 18.0, rect.w.min(132.0), 36.0);
+            let content = widget::button(
+                canvas,
+                button_rect,
+                WidgetState::Rest,
+                t,
+                scene.shape,
+                widget::ButtonVariant::Tonal,
+            );
+            let icon_rect = Rect::new(content.x, content.center_y() - 8.0, 16.0, 16.0);
+            icon::folder(canvas, icon_rect, t.on_primary_container);
+            let label_rect = Rect::new(
+                icon_rect.right() + 8.0,
+                content.y,
+                (content.right() - icon_rect.right() - 8.0).max(0.0),
+                content.h,
+            );
+            text.draw_ellipsized(canvas, "浏览", label_rect, LABEL_SIZE, t.on_primary_container);
+        }
         _ => {}
     }
 }
@@ -248,10 +538,18 @@ pub struct Hit {
     pub row: Option<usize>,
     /// 是否落在控件区（滑块需要按 x 位置取值）。
     pub control: bool,
+    /// 是否落在壁纸画廊的某个磁贴。
+    pub tile: Option<usize>,
+    /// 是否落在页头关闭按钮。
+    pub close: bool,
 }
 
 pub fn hit(layout: &Layout, pages: usize, scroll: f32, x: f32, y: f32) -> Hit {
     let mut hit = Hit::default();
+    if layout.close.contains(x, y) {
+        hit.close = true;
+        return hit;
+    }
     if layout.sidebar.w > 0.0 && layout.sidebar.contains(x, y) {
         for (index, rect) in layout::nav_rects(layout, pages).iter().enumerate() {
             if rect.contains(x, y) {
@@ -262,13 +560,55 @@ pub fn hit(layout: &Layout, pages: usize, scroll: f32, x: f32, y: f32) -> Hit {
         return hit;
     }
     if layout.content.contains(x, y) {
-        let local = y - layout.content.y - layout::PAD + scroll * layout::ROW_H;
+        if let Some(gallery) = layout.gallery {
+            for index in 0..gallery.tiles {
+                if layout::tile_rect(layout, index).is_some_and(|rect| rect.contains(x, y)) {
+                    hit.tile = Some(index);
+                    return hit;
+                }
+            }
+        }
+        let local = y - layout::rows_top(layout) + scroll * layout::ROW_H;
         if local >= 0.0 {
             let row = (local / layout::ROW_H).floor() as usize;
             let rect = layout::row_rect(layout, row, scroll);
             if rect.contains(x, y) {
                 hit.row = Some(row);
                 hit.control = layout::control_rect(rect).contains(x, y);
+            }
+        }
+    }
+    hit
+}
+
+/// 弹窗内的命中结果。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PickerHit {
+    /// 点击是否落在弹窗面板上（落在面板外也要吞掉，避免穿透到后面的行）。
+    pub inside: bool,
+    pub close: bool,
+    pub entry: Option<usize>,
+}
+
+pub fn picker_hit(layout: &Layout, entries: usize, scroll: f32, x: f32, y: f32) -> PickerHit {
+    let geom = layout::picker(layout, entries);
+    if !geom.panel.contains(x, y) {
+        return PickerHit::default();
+    }
+    let mut hit = PickerHit {
+        inside: true,
+        ..PickerHit::default()
+    };
+    if geom.close.contains(x, y) {
+        hit.close = true;
+        return hit;
+    }
+    if geom.list.contains(x, y) {
+        let local = y - geom.list.y + scroll * layout::PICKER_ROW_H;
+        if local >= 0.0 {
+            let index = (local / layout::PICKER_ROW_H).floor() as usize;
+            if index < entries {
+                hit.entry = Some(index);
             }
         }
     }

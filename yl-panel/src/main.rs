@@ -465,7 +465,7 @@ fn needs_layer(app: &App, surface: Option<SurfaceId>, height: u32) -> bool {
 fn needs_layer_for_size(size: Option<(u32, u32)>, height: u32) -> bool {
     match size {
         Some((width, current)) => width != layout::WIDTH || current != height,
-        None => false,
+        None => true,
     }
 }
 
@@ -481,9 +481,7 @@ fn park_engine(engine: &mut Option<TextEngine>, frame: &mut Option<Frame>) {
 
 /// 扫描 XDG 数据目录里的 `.desktop`。
 fn load_entries() -> Vec<AppEntry> {
-    let mut dirs = vec![yl_core::paths::data_home()];
-    dirs.extend(yl_core::paths::data_dirs());
-    desktop::scan(&dirs)
+    yl_core::desktop::installed()
 }
 
 /// 今天的日期，以「距 1970-01-01 的天数」表示。

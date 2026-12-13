@@ -491,7 +491,7 @@ pub fn glass(
     // 若把高光当成「顶部更透」，整块底板会变成上淡下浓，玻璃质感反而消失。
     let top = bottom
         .lerp(tokens.glass_highlight, highlight as f32)
-        .with_alpha(bottom.a as f64);
+        .with_alpha(bottom.a as f64 / 255.0);
     canvas.fill_rounded_rect_gradient(rect, radii, top, bottom);
     canvas.stroke_rounded_rect(rect, radii, 1.0, tokens.outline_variant.with_alpha(GLASS_STROKE));
 }

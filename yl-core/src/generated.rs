@@ -111,9 +111,16 @@ pub struct NotifyFile {
     pub margin: u32,
     pub radius: u32,
     pub gap: u32,
+    /// 通知贴哪个角；旧派生文件缺这个字段时按右上角处理。
+    #[serde(default = "default_notify_position")]
+    pub position: String,
     pub font: String,
     pub font_size: u32,
     pub colors: NotifyColors,
+}
+
+fn default_notify_position() -> String {
+    String::from("top-right")
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -204,6 +211,25 @@ mod tests {
         assert_eq!(parsed.timeout, config.notify.timeout);
         assert_eq!(parsed.width, 360);
         assert_eq!(parsed.colors.primary, palette.primary.to_hex());
+        assert_eq!(parsed.position, "top-right");
+    }
+
+    #[test]
+    fn notify_position_roundtrips_and_defaults() {
+        let mut config = Config::default();
+        config.notify.position = crate::config::NotifyPosition::BottomLeft;
+        let palette = palette();
+        let text = notify::render(&RenderInput {
+            config: &config,
+            palette: &palette,
+        });
+        let parsed: NotifyFile = toml::from_str(&text).expect("必须能被解析");
+        assert_eq!(parsed.position, "bottom-left");
+
+        // 旧派生文件没有 position 字段时按右上角兜底。
+        let legacy = text.replace("position = \"bottom-left\"\n", "");
+        let parsed: NotifyFile = toml::from_str(&legacy).expect("缺字段也要能解析");
+        assert_eq!(parsed.position, "top-right");
     }
 
     #[test]

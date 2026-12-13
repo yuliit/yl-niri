@@ -76,7 +76,7 @@ pub fn wifi(canvas: &mut Canvas, rect: Rect, level: u8, color: Color) {
 
     let level = level.min(4);
     for ring in 0..3u8 {
-        if level <= ring * 1 && ring > 0 {
+        if level <= ring && ring > 0 {
             break;
         }
         let radius = size * (0.26 + ring as f32 * 0.22);
@@ -122,13 +122,7 @@ pub fn volume(canvas: &mut Canvas, rect: Rect, level: f32, muted: bool, color: C
         return;
     }
 
-    let waves = if level > 0.66 {
-        2
-    } else if level > 0.33 {
-        1
-    } else {
-        1
-    };
+    let waves = if level > 0.66 { 2 } else { 1 };
     for index in 0..waves {
         let radius = size * (0.18 + index as f32 * 0.14);
         canvas.stroke_arc(cx + size * 0.06, cy, radius, width, -55.0, 110.0, color);

@@ -121,7 +121,7 @@ impl Session {
 
     /// 推进时钟；倒计时归零的那一帧返回 [`Advance::Started`]。
     pub fn tick(&mut self, dt: f64) -> Advance {
-        if !(dt > 0.0) {
+        if dt <= 0.0 {
             return Advance::Idle;
         }
         match self.state {

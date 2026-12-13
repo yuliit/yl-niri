@@ -62,7 +62,7 @@ pub fn probe(path: &Path) -> Result<MediaInfo, String> {
     let text = String::from_utf8_lossy(&output.stdout);
     let mut width = 0u32;
     let mut height = 0u32;
-    let mut duration = 0.0;
+    let mut duration: f64 = 0.0;
     let mut fps = 0.0;
     for line in text.lines() {
         let Some((key, value)) = line.split_once('=') else {

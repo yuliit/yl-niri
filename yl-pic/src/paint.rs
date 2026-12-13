@@ -7,7 +7,6 @@ use yl_ui::style::{Shape, Tokens};
 use yl_ui::text::TextEngine;
 use yl_ui::{Color, Rect};
 
-use crate::adjust::Adjust;
 use crate::doc::Document;
 use crate::layout::{self, Button, Layout, Slider};
 

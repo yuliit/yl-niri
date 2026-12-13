@@ -24,12 +24,15 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use yl_core::config::{BarBackend, Config, Transform};
+use yl_core::color::Rgb;
 use yl_core::display::{Mode, OutputInfo};
 use yl_core::idle::{Policy, Scheduler};
+use yl_core::palette;
 use yl_core::paths;
 use yl_core::power::{self, PowerState};
 use yl_core::theme;
 use yl_core::wallpaper;
+use yl_core::wallgen;
 use yl_ipc::transport;
 use yl_ipc::{Component, ComponentRequest, Request, Response, Status};
 use yl_wayland::{App, Event};
@@ -163,7 +166,7 @@ impl Daemon {
     fn on_event(&mut self, event: Event) {
         match event {
             Event::OutputsChanged => {
-                self.wall.rebuild(&mut self.app);
+                self.wall.sync(&mut self.app);
                 if let Err(message) = self.wall.reapply(&mut self.app) {
                     eprintln!("yld: {message}");
                 }
@@ -327,18 +330,85 @@ impl Daemon {
                 Err(message) => eprintln!("yld: {message}"),
             }
         }
-        if self.wall.current() != Some(target.as_path()) {
-            self.wall.set(&mut self.app, &target)?;
+        if !self.wall_matches(&target) {
+            if self.config.wallpaper.uses_file() && target.is_file() {
+                self.wall.set(&mut self.app, &target)?;
+            } else {
+                self.generate_wallpaper(&target);
+            }
         }
         Ok(())
     }
 
-    /// 启动时按配置铺一次壁纸。失败只记录：守护照常运行，`yl` 仍可换图。
+    /// 启动时按配置铺一次壁纸。
+    ///
+    /// 文件模式下文件缺失不算错误：按 `wallpaper.generate` 画一张简约壁纸
+    /// 顶上，桌面不该因为少了一张图就空着。失败只记录，守护照常运行，
+    /// `yl` 仍可换图。
     fn apply_config_wallpaper(&mut self) {
         let target = paths::expand_tilde(&self.config.wallpaper.path);
-        if let Err(message) = self.wall.set(&mut self.app, &target) {
-            eprintln!("yld: {message}");
+        if self.config.wallpaper.uses_file() && target.is_file() {
+            if let Err(message) = self.wall.set(&mut self.app, &target) {
+                eprintln!("yld: {message}");
+            }
+            return;
         }
+        self.generate_wallpaper(&target);
+    }
+
+    /// 当前画面是否已经对应配置。
+    ///
+    /// 程序化壁纸没有文件路径，改为比对风格。来源是 `builtin` 时只看风格：
+    /// 即使 `path` 上的旧文件还在，也不该让文件赢——否则在内置风格之间切换
+    /// 永远没有效果。来源是 `file` 时优先比文件路径，文件缺失才退回比风格。
+    fn wall_matches(&self, target: &std::path::Path) -> bool {
+        if self.config.wallpaper.uses_file() && target.is_file() {
+            return self.wall.current() == Some(target);
+        }
+        match (self.config.wallpaper.generate_style(), self.wall.generated()) {
+            (Some(wanted), Some(showing)) => {
+                wanted == showing && self.wall.current().is_none()
+            }
+            // `generate = "none"`：没有要铺的东西，视为「已经就位」，免得每次
+            // 重载都白算一遍。
+            (None, _) => true,
+            _ => false,
+        }
+    }
+
+    /// 按配置生成一张程序化壁纸并铺上。
+    fn generate_wallpaper(&mut self, target: &std::path::Path) {
+        let Some(style) = self.config.wallpaper.generate_style() else {
+            if self.config.wallpaper.uses_file() {
+                eprintln!("yld: 壁纸文件不存在，且未配置 generate 兜底：{}", target.display());
+            } else {
+                eprintln!("yld: 内置壁纸已关闭（generate = \"none\"）");
+            }
+            return;
+        };
+        let base = self.wall_base_color();
+        match self
+            .wall
+            .set_generated(&mut self.app, style, wallgen::DEFAULT_SEED, base)
+        {
+            Ok((width, height)) => eprintln!(
+                "yld: 壁纸文件不存在，已生成 {width}×{height} 的 {} 风格壁纸",
+                style.name()
+            ),
+            Err(message) => eprintln!("yld: {message}"),
+        }
+    }
+
+    /// 生成壁纸用的基准色：优先取配置里第一个可解析的主题种子色。
+    ///
+    /// 这样兜底壁纸和桌面配色是一家的，不会出现「蓝色主题配橙色背景」。
+    fn wall_base_color(&self) -> Rgb {
+        self.config
+            .theme
+            .seeds
+            .iter()
+            .find_map(|seed| Rgb::from_hex(seed))
+            .unwrap_or(palette::DEFAULT_SEEDS[0])
     }
 
     /// 启动时按配置应用一次色温。失败只记录：合成器不支持也不该拖垮守护。
@@ -460,11 +530,15 @@ impl Daemon {
         };
         let value = path.to_string_lossy().replace('\\', "/");
         let patched = yl_core::toml_patch::set_str(&text, "wallpaper", "path", &value);
+        // 轮播与「下一张」都是在用文件，来源必须跟着改成 file，否则下次重载
+        // 会按 builtin 把刚切的图换回内置风格。
+        let patched = yl_core::toml_patch::set_str(&patched, "wallpaper", "source", "file");
         if let Err(error) = paths::atomic_write(&config_path, &patched) {
             eprintln!("yld: 写回壁纸路径失败：{error}");
             return;
         }
         self.config.wallpaper.path = value;
+        self.config.wallpaper.source = yl_core::config::WallSource::File;
         self.stamp = config_stamp();
     }
 
@@ -472,11 +546,11 @@ impl Daemon {
         Status {
             version: env!("CARGO_PKG_VERSION").to_string(),
             uptime_secs: self.started.elapsed().as_secs(),
-            wallpaper: self
-                .wall
-                .current()
-                .map(|path| path.display().to_string())
-                .unwrap_or_default(),
+            wallpaper: match (self.wall.current(), self.wall.generated()) {
+                (Some(path), _) => path.display().to_string(),
+                (None, Some(style)) => format!("generated:{}", style.name()),
+                (None, None) => String::new(),
+            },
             night_enabled: self.config.night.enabled,
             night_temp: self.config.night.temp,
             clipboard_entries: self.clip.len(),

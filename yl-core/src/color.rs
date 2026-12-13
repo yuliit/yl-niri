@@ -160,6 +160,13 @@ impl Hsv {
 
         Rgb::new(to_u8(r + base), to_u8(g + base), to_u8(b + base))
     }
+
+    pub fn rotated(self, degrees: f64) -> Self {
+        Self {
+            h: (self.h + degrees).rem_euclid(360.0),
+            ..self
+        }
+    }
 }
 
 /// HSL 表示：色相 0..360，饱和度与亮度 0..1。

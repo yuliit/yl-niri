@@ -29,7 +29,7 @@ impl Notification {
 
     /// 是否已到期。
     pub fn is_expired(&self, now: Instant) -> bool {
-        self.expires_at().map_or(false, |at| now >= at)
+        self.expires_at().is_some_and(|at| now >= at)
     }
 }
 

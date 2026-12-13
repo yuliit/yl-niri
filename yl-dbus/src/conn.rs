@@ -113,7 +113,7 @@ impl Conn {
         call.destination = Some("org.freedesktop.DBus".into());
         // 4 = DO_NOT_QUEUE：名字已被占用时直接失败，避免静默排队
         call.body = vec![Value::Str(name.to_string()), Value::U32(4)];
-        self.send(&call)?;
+        self.send(&mut call)?;
 
         loop {
             let reply = match self.recv() {
@@ -149,7 +149,7 @@ impl Conn {
             serial,
         );
         call.destination = Some("org.freedesktop.DBus".into());
-        self.send(&call)?;
+        self.send(&mut call)?;
 
         loop {
             let reply = match self.recv() {
@@ -163,7 +163,15 @@ impl Conn {
         }
     }
 
-    pub fn send(&mut self, message: &Message) -> Result<(), String> {
+    /// 发送一条消息。
+    ///
+    /// 每条外发消息都必须带一个非零且递增的序列号；`method_return` / `error`
+    /// / `signal` 构造时序列号默认为 0，直接发送会被总线判定为非法消息并断开
+    /// 连接，因此这里统一补齐。
+    pub fn send(&mut self, message: &mut Message) -> Result<(), String> {
+        if message.serial == 0 {
+            message.serial = self.next_serial();
+        }
         let bytes = message.encode();
         self.write_bytes(&bytes)
     }

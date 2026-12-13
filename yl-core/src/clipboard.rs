@@ -65,7 +65,7 @@ impl History {
     pub fn with_entries(entries: Vec<Entry>, limit: usize) -> Self {
         let mut history = Self::new(limit);
         let mut sorted = entries;
-        sorted.sort_by(|a, b| b.at_millis.cmp(&a.at_millis));
+        sorted.sort_by_key(|a| std::cmp::Reverse(a.at_millis));
         for entry in sorted {
             if entry.text.trim().is_empty() {
                 continue;
@@ -160,16 +160,14 @@ impl History {
 /// 把文本压成一行，过长时截断并加省略号。
 pub fn preview(text: &str) -> String {
     let mut out = String::with_capacity(text.len().min(PREVIEW_CHARS));
-    let mut chars = 0usize;
     let mut truncated = false;
-    for ch in text.chars() {
+    for (chars, ch) in text.chars().enumerate() {
         if chars >= PREVIEW_CHARS {
             truncated = true;
             break;
         }
         // 换行与制表会把面板的单行条目撑开，统一换成空格。
         out.push(if ch.is_control() { ' ' } else { ch });
-        chars += 1;
     }
     if truncated {
         out.push('…');

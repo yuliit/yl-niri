@@ -235,7 +235,7 @@ fn is_word_char(ch: char) -> bool {
 
 fn markdown_spans(line: &str) -> Vec<Span> {
     let chars: Vec<char> = line.chars().collect();
-    let trimmed_start = chars.iter().take_while(|ch| *ch == ' ').count();
+    let trimmed_start = chars.iter().take_while(|ch| **ch == ' ').count();
     if chars.get(trimmed_start) == Some(&'#') {
         return vec![Span {
             start: 0,

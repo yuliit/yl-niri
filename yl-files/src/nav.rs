@@ -263,7 +263,7 @@ mod tests {
                 .unwrap_or(0)
         );
         let dir = std::env::temp_dir().join(unique);
-        std::fs::create_dir_all(dir.join("sub")).expect("建测试目录");
+        std::fs::create_dir_all(dir.join("folder")).expect("建测试目录");
         std::fs::write(dir.join("b.txt"), b"hi").expect("写测试文件");
         std::fs::write(dir.join(".hidden"), b"x").expect("写隐藏文件");
         dir
@@ -274,7 +274,7 @@ mod tests {
         let dir = sample_dir();
         let mut nav = Nav::new(dir.clone(), false, FileSort::Name, true);
         assert_eq!(nav.visible_len(), 2);
-        assert_eq!(nav.current().map(|e| e.name.as_str()), Some("sub"));
+        assert_eq!(nav.current().map(|e| e.name.as_str()), Some("folder"));
         nav.move_by(1);
         assert_eq!(nav.current().map(|e| e.name.as_str()), Some("b.txt"));
         nav.move_by(10);
@@ -298,13 +298,13 @@ mod tests {
         let dir = sample_dir();
         let mut nav = Nav::new(dir.clone(), false, FileSort::Name, true);
         assert!(nav.activate().is_none());
-        assert_eq!(nav.dir, dir.join("sub"));
+        assert_eq!(nav.dir, dir.join("folder"));
         assert!(nav.can_back());
         assert!(nav.back());
         assert_eq!(nav.dir, dir);
         assert!(nav.can_forward());
         assert!(nav.forward());
-        assert_eq!(nav.dir, dir.join("sub"));
+        assert_eq!(nav.dir, dir.join("folder"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

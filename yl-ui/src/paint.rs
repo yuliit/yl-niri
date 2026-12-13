@@ -446,6 +446,11 @@ impl Canvas {
     }
 
     /// 导出为 `wl_shm` 需要的 ARGB8888 预乘数据。
+    ///
+    /// `Argb8888` 是 32 位值 `0xAARRGGBB`，小端机器上内存里的字节序是
+    /// `B, G, R, A`——和画布内部的 `R, G, B, A` 正好是反的。这里必须换序：
+    /// 否则合成器会把蓝通道当成 alpha，整块背景就会「半透明」，后面的窗口
+    /// 直接透出来（深色背景的蓝通道很小，问题尤其明显）。
     pub fn to_argb8888_premultiplied(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.data.len());
         for px in self.data.chunks_exact(4) {
@@ -577,13 +582,23 @@ mod tests {
     }
 
     #[test]
-    fn premultiplied_output_is_darkened() {
+    fn premultiplied_output_uses_bgra_byte_order() {
         let mut canvas = Canvas::new(2, 2);
         canvas.fill_rect(
             Rect::new(0.0, 0.0, 2.0, 2.0),
-            Color::rgba(255, 255, 255, 128),
+            Color::rgba(255, 0, 0, 255),
         );
         let out = canvas.to_argb8888_premultiplied();
+        // 纯红不透明：小端 Argb8888 的内存字节是 B,G,R,A = 0,0,255,255。
+        assert_eq!(&out[..4], &[0, 0, 255, 255], "实际：{:?}", &out[..4]);
+
+        let mut half = Canvas::new(2, 2);
+        half.fill_rect(
+            Rect::new(0.0, 0.0, 2.0, 2.0),
+            Color::rgba(255, 255, 255, 128),
+        );
+        let out = half.to_argb8888_premultiplied();
+        // 预乘：各通道减半，alpha 原样保留。
         assert_eq!(out[0], 128);
         assert_eq!(out[3], 128);
     }

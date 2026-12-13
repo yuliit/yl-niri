@@ -218,7 +218,7 @@ mod imp {
                     message.serial,
                 );
                 failure.destination = message.sender.clone();
-                let _ = conn.send(&failure);
+                let _ = conn.send(&mut failure);
             }
         }
     }
@@ -227,7 +227,7 @@ mod imp {
         let mut message = Message::method_return(call.serial);
         message.destination = call.sender.clone();
         message.body = body;
-        let _ = conn.send(&message);
+        let _ = conn.send(&mut message);
     }
 
     fn reply_error(conn: &mut Conn, call: &Message, text: &str) {
@@ -237,13 +237,13 @@ mod imp {
         );
         message.destination = call.sender.clone();
         message.body = vec![Value::Str(text.to_string())];
-        let _ = conn.send(&message);
+        let _ = conn.send(&mut message);
     }
 
     fn signal_closed(conn: &mut Conn, id: u32, reason: u32) -> Result<(), String> {
         let mut message = Message::signal(OBJECT, SERVICE, "NotificationClosed");
         message.body = vec![Value::U32(id), Value::U32(reason)];
-        conn.send(&message)
+        conn.send(&mut message)
     }
 
     /// 解析 `Notify` 的 `susssasa{sv}i` 参数。

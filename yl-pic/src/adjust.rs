@@ -61,10 +61,10 @@ impl Adjust {
             *channel = (*channel - 128.0) * factor + 128.0;
         }
 
-        let luma = luma(rgb);
+        let lum = luma(rgb);
         let saturation = 1.0 + self.saturation;
         for channel in rgb.iter_mut() {
-            *channel = luma + (*channel - luma) * saturation;
+            *channel = lum + (*channel - lum) * saturation;
         }
 
         if self.grayscale {

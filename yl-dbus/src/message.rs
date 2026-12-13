@@ -96,10 +96,9 @@ impl Message {
         let mut writer = Writer::new();
         writer.write_u8(b'l');
         writer.write_u8(self.kind);
-        writer.write_u8(match self.kind {
-            SIGNAL | METHOD_RETURN | ERROR => 1,
-            _ => 0,
-        });
+        // 标志位只对 METHOD_CALL 有意义（NO_REPLY_EXPECTED 等），
+        // 本实现不需要任何标志，统一写 0。
+        writer.write_u8(0);
         writer.write_u8(1);
 
         writer.align(4);
@@ -243,7 +242,7 @@ fn read_u32_at(bytes: &[u8], at: usize) -> u32 {
 }
 
 fn pad8(value: usize) -> usize {
-    (value + 7) / 8 * 8
+    value.div_ceil(8) * 8
 }
 
 fn as_text(value: &Value) -> Option<String> {
@@ -303,7 +302,9 @@ mod tests {
     }
 
     #[test]
-    fn signal_sets_no_reply_flag() {
+    fn non_call_messages_have_zero_flags() {
+        // NO_REPLY_EXPECTED 只对 METHOD_CALL 有意义；信号、应答与错误都必须为 0，
+        // 否则总线可能判定消息非法并断开连接。
         let mut closed = Message::signal(
             "/org/freedesktop/Notifications",
             "org.freedesktop.Notifications",
@@ -312,10 +313,13 @@ mod tests {
         closed.serial = 3;
         closed.body = vec![Value::U32(1), Value::U32(2)];
         let bytes = closed.encode();
-        assert_eq!(bytes[2], 1, "信号必须带 NO_REPLY_EXPECTED");
+        assert_eq!(bytes[2], 0, "信号不应带任何标志位");
         let (decoded, _) = Message::decode(&bytes).unwrap().unwrap();
         assert_eq!(decoded.signature(), "uu");
         assert_eq!(decoded.body.len(), 2);
+
+        let ret = Message::method_return(9).encode();
+        assert_eq!(ret[2], 0, "方法应答不应带任何标志位");
     }
 
     #[test]

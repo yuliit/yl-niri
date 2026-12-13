@@ -47,6 +47,25 @@ const MONO_FALLBACK: &[&str] = &[
     "couriernew",
 ];
 
+/// 缺字回退链：正文 / 等宽字体都不含的字形（主要是中日韩）到这里找。
+///
+/// 回退按字形而非按整段文本切换，因此中英混排时英文仍用主字体，只有缺字
+/// 的汉字落到这里。候选按「简体优先、覆盖面广」排序，最后再用 fontconfig
+/// 按字符集兜底。
+const CJK_FALLBACK: &[&str] = &[
+    "sourcehansanscn",
+    "sourcehansanssc",
+    "notosanscjksc",
+    "notosanscjk",
+    "notoserifcjksc",
+    "wqyzenhei",
+    "wqymicrohei",
+    "droidsansfallback",
+    "simhei",
+    "microsoftyahei",
+    "pingfangsc",
+];
+
 struct Glyph {
     xmin: i32,
     ymin: i32,
@@ -109,6 +128,8 @@ impl Face {
 pub struct TextEngine {
     face: Option<Face>,
     mono: Option<Face>,
+    /// 缺字回退字体（中日韩等），按字形按需命中。
+    fallbacks: Vec<Face>,
     cache: HashMap<(char, u32), Glyph>,
     mono_cache: HashMap<(char, u32), Glyph>,
     layouts: HashMap<LayoutKey, Layout>,
@@ -125,6 +146,7 @@ impl TextEngine {
         let mut engine = Self {
             face: None,
             mono: None,
+            fallbacks: Vec::new(),
             cache: HashMap::new(),
             mono_cache: HashMap::new(),
             layouts: HashMap::new(),
@@ -138,6 +160,7 @@ impl TextEngine {
         if engine.mono.is_none() {
             engine.mono = engine.face.as_ref().and_then(|f| Face::load(&f.path));
         }
+        engine.fallbacks = resolve_fallbacks(engine.face.as_ref(), engine.mono.as_ref());
         if let Some(face) = &engine.face {
             engine.loaded_path = Some(face.path.clone());
         }
@@ -147,10 +170,12 @@ impl TextEngine {
     /// 直接指定字体文件。
     pub fn from_path(path: &Path) -> Self {
         let face = Face::load(path);
+        let fallbacks = resolve_fallbacks(face.as_ref(), None);
         Self {
             loaded_path: face.as_ref().map(|f| f.path.clone()),
             face,
             mono: None,
+            fallbacks,
             cache: HashMap::new(),
             mono_cache: HashMap::new(),
             layouts: HashMap::new(),
@@ -477,18 +502,43 @@ impl TextEngine {
 
         if use_mono {
             if !self.mono_cache.contains_key(&key) {
-                let raster = rasterize(self.mono.as_ref()?, ch, size * self.scale)?;
+                let raster = self.raster(ch, size, true)?;
                 self.mono_cache.insert(key, raster);
             }
             return self.mono_cache.get(&key);
         }
 
         if !self.cache.contains_key(&key) {
-            let face = self.face.as_ref().or(self.mono.as_ref())?;
-            let raster = rasterize(face, ch, size * self.scale)?;
+            let raster = self.raster(ch, size, false)?;
             self.cache.insert(key, raster);
         }
         self.cache.get(&key)
+    }
+
+    /// 按「主字体 → 缺字回退」的顺序找第一个真正含有该字形的字体。
+    ///
+    /// 主字体（Nimbus / Inter 等西文字体）没有汉字，直接光栅化只会得到空的
+    /// `.notdef` 位图，看起来就是「文字消失」。因此先用 `has_glyph` 判断，
+    /// 缺字时依次尝试回退字体，命中后再光栅化。
+    fn raster(&self, ch: char, size: f32, mono: bool) -> Option<Glyph> {
+        let px = size * self.scale;
+        let primary = if mono {
+            self.mono.as_ref().or(self.face.as_ref())
+        } else {
+            self.face.as_ref().or(self.mono.as_ref())
+        };
+        if let Some(face) = primary {
+            if face.font.has_glyph(ch) {
+                return rasterize(face, ch, px);
+            }
+        }
+        for face in &self.fallbacks {
+            if face.font.has_glyph(ch) {
+                return rasterize(face, ch, px);
+            }
+        }
+        // 所有字体都没有该字形：仍用主字体光栅化，交给 `.notdef` 显示。
+        primary.and_then(|face| rasterize(face, ch, px))
     }
 }
 
@@ -515,14 +565,18 @@ fn resolve_face(family: &str, fallback: &[&str]) -> Option<Face> {
         candidates.push(normalized);
     }
     candidates.extend(fallback.iter().map(|s| s.to_string()));
+    candidates.push("monospace".to_string());
+    candidates.push("sans-serif".to_string());
 
     for candidate in candidates {
         if let Some(path) = find_font_file(&candidate) {
             if let Some(face) = Face::load(&path) {
+                eprintln!("[yl-ui] resolved font '{family}' via candidate '{candidate}' -> {}", path.display());
                 return Some(face);
             }
         }
     }
+    eprintln!("[yl-ui] FATAL: no font found for '{family}'");
     None
 }
 
@@ -531,6 +585,67 @@ fn normalize(name: &str) -> String {
         .filter(|c| c.is_ascii_alphanumeric())
         .flat_map(|c| c.to_lowercase())
         .collect()
+}
+
+/// 解析缺字回退字体。
+///
+/// 只在字体文件「确实含有汉字」时才收录，避免 `fc-match` 对未知家族名回退到
+/// 西文字体时被误当成可用的回退。已作为主字体的文件不重复加载。
+fn resolve_fallbacks(primary: Option<&Face>, mono: Option<&Face>) -> Vec<Face> {
+    let mut faces: Vec<Face> = Vec::new();
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for face in primary.into_iter().chain(mono) {
+        paths.push(face.path.clone());
+    }
+
+    let mut push = |path: PathBuf, faces: &mut Vec<Face>| {
+        if paths.contains(&path) {
+            return;
+        }
+        let Some(face) = Face::load(&path) else {
+            return;
+        };
+        // 用「中」作为探针：没有它说明这个字体覆盖不到中文，收进来也白搭。
+        if !face.font.has_glyph('中') {
+            return;
+        }
+        eprintln!("[yl-ui] fallback font -> {}", path.display());
+        paths.push(path);
+        faces.push(face);
+    };
+
+    for family in CJK_FALLBACK {
+        if let Some(path) = find_font_file(family) {
+            push(path, &mut faces);
+        }
+    }
+    // 候选家族都没命中时，交给 fontconfig 按字符集挑一个（覆盖发行版差异）。
+    if faces.is_empty() {
+        if let Some(path) = find_font_by_charset() {
+            push(path, &mut faces);
+        }
+    }
+    if faces.is_empty() {
+        eprintln!("[yl-ui] WARN: 未找到中文字体，中日韩字形将无法显示");
+    }
+    faces
+}
+
+/// 用 fontconfig 按字符集挑一个含「中」的字体文件。
+fn find_font_by_charset() -> Option<PathBuf> {
+    let output = std::process::Command::new("fc-match")
+        .arg(":charset=4e2d")
+        .arg("--format=%{file}")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if path.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(path))
 }
 
 fn find_font_file(family: &str) -> Option<PathBuf> {
@@ -547,19 +662,42 @@ fn find_font_file(family: &str) -> Option<PathBuf> {
             return Some(path);
         }
     }
-    None
+    find_font_via_fcmatch(family)
+}
+
+fn find_font_via_fcmatch(family: &str) -> Option<PathBuf> {
+    let output = std::process::Command::new("fc-match")
+        .arg(family)
+        .arg("--format=%{file}")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if path.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(path))
 }
 
 fn scan_dir(dir: &Path, family: &str, depth: usize) -> Option<PathBuf> {
+    let mut best: Option<(i32, PathBuf)> = None;
+    scan_collect(dir, family, depth, &mut best);
+    best.map(|(_, path)| path)
+}
+
+fn scan_collect(dir: &Path, family: &str, depth: usize, best: &mut Option<(i32, PathBuf)>) {
     if depth > 4 {
-        return None;
+        return;
     }
-    let entries = std::fs::read_dir(dir).ok()?;
-    let mut dirs = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            dirs.push(path);
+            scan_collect(&path, family, depth + 1, best);
             continue;
         }
         let ext = path
@@ -575,16 +713,50 @@ fn scan_dir(dir: &Path, family: &str, depth: usize) -> Option<PathBuf> {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if normalize(&stem).contains(family) {
-            return Some(path);
+        let normalized = normalize(&stem);
+        if !normalized.contains(family) {
+            continue;
+        }
+        let score = weight_score(&normalized);
+        if best.as_ref().map_or(true, |(current, _)| score < *current) {
+            *best = Some((score, path));
         }
     }
-    for dir in dirs {
-        if let Some(path) = scan_dir(&dir, family, depth + 1) {
-            return Some(path);
-        }
+}
+
+/// 同一家族下挑字重的优先级：Regular 最稳，细体/斜体最不适合正文。
+///
+/// 目录里常按字母序排列，`SourceHanSansCN-ExtraLight` 会排在 `-Regular` 前面，
+/// 直接取第一个就会拿到极细的字形，看起来像是没渲染出来。
+fn weight_score(normalized: &str) -> i32 {
+    if normalized.contains("italic") || normalized.contains("oblique") {
+        return 100;
     }
-    None
+    if normalized.contains("extralight") || normalized.contains("ultralight") {
+        return 80;
+    }
+    if normalized.contains("thin") {
+        return 70;
+    }
+    if normalized.contains("light") {
+        return 60;
+    }
+    if normalized.contains("black") || normalized.contains("heavy") {
+        return 50;
+    }
+    if normalized.contains("bold") {
+        return 40;
+    }
+    if normalized.contains("medium") || normalized.contains("semibold") {
+        return 20;
+    }
+    if normalized.contains("book") || normalized.contains("normal") {
+        return 5;
+    }
+    if normalized.contains("regular") {
+        return 0;
+    }
+    10
 }
 
 #[cfg(test)]
@@ -595,6 +767,15 @@ mod tests {
     fn normalize_strips_separators() {
         assert_eq!(normalize("JetBrainsMono Nerd Font"), "jetbrainsmononerdfont");
         assert_eq!(normalize("Noto Sans CJK SC"), "notosanscjksc");
+    }
+
+    #[test]
+    fn regular_beats_extra_light_and_italic() {
+        let regular = weight_score("sourcehansanscnregular");
+        let extra_light = weight_score("sourcehansanscnextralight");
+        let italic = weight_score("sourcehansanscnitalic");
+        assert!(regular < extra_light, "Regular 应优先于 ExtraLight");
+        assert!(regular < italic, "Regular 应优先于 Italic");
     }
 
     #[test]
@@ -682,5 +863,20 @@ mod tests {
         let mut canvas = Canvas::new(64, 32);
         let advanced = engine.draw_layout(&mut canvas, &layout, 2.0, 20.0, 12.0, Color::WHITE, false);
         assert!((advanced - layout.width).abs() < 0.01);
+    }
+
+    #[test]
+    fn cjk_glyph_falls_back_to_chinese_face() {
+        let mut engine = TextEngine::new("Inter", "JetBrains Mono");
+        if engine.fallbacks.is_empty() {
+            // 环境里没有任何中文字体时无从回退，跳过。
+            return;
+        }
+        let glyph = engine.glyph('中', 13.0, false).expect("应能取到字形");
+        assert!(
+            glyph.width > 0 && glyph.height > 0,
+            "回退后应得到非空位图，而不是空的 .notdef"
+        );
+        assert!(glyph.advance > 0.0, "汉字应有正常前进宽度");
     }
 }

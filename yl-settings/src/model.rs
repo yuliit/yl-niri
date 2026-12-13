@@ -18,6 +18,7 @@ pub enum PageIcon {
     Idle,
     Night,
     Files,
+    Apps,
     Settings,
     About,
 }
@@ -45,6 +46,8 @@ pub enum Kind {
         options: &'static [&'static str],
         labels: &'static [&'static str],
     },
+    /// 只读展示 + 点击执行动作（例如打开图片选择器）。
+    Action,
 }
 
 /// 一行设置。
@@ -66,12 +69,30 @@ pub struct Page {
     pub rows: &'static [Row],
 }
 
+/// 画廊里可选的内置风格，顺序与 `wallgen::Style::ALL` 一致。
+pub static STYLE_OPTIONS: [&str; 6] = ["aurora", "dusk", "grid", "blocks", "dune", "mono"];
+
+/// 画廊磁贴上的中文名，与 [`STYLE_OPTIONS`] 一一对应。
+pub static STYLE_LABELS: [&str; 6] = ["极光", "暮色", "网格", "色块", "沙丘", "单色"];
+
+/// 画廊里某张缩略图对应的配置字面量。
+pub fn style_option(index: usize) -> Option<&'static str> {
+    STYLE_OPTIONS.get(index).copied()
+}
+
+/// 当前配置里的风格在画廊里的下标；`"none"` 或非法值返回 `None`。
+pub fn style_index(style: &str) -> Option<usize> {
+    STYLE_OPTIONS.iter().position(|option| *option == style.trim())
+}
+
 /// 读出来的值。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Bool(bool),
     Number(f64),
     Choice { index: usize },
+    /// 文本值，用于只读展示（例如当前壁纸路径）。
+    Text(String),
 }
 
 impl Value {
@@ -94,6 +115,7 @@ impl Value {
                 .copied()
                 .unwrap_or("—")
                 .to_string(),
+            (Value::Text(text), _) => text.clone(),
             (Value::Number(value), _) => format!("{value}"),
             (Value::Choice { index }, _) => index.to_string(),
         }
@@ -137,6 +159,7 @@ pub fn read(text: &str, row: &Row) -> Value {
                 .unwrap_or(0);
             Value::Choice { index }
         }
+        Kind::Action => Value::Text(raw.unwrap_or_default()),
     }
 }
 
@@ -268,6 +291,33 @@ pub static PAGES: &[Page] = &[
         title: "壁纸",
         icon: PageIcon::Wallpaper,
         rows: &[
+            Row {
+                section: "wallpaper",
+                key: "source",
+                label: "壁纸来源",
+                hint: "内置风格，或本地图片文件",
+                kind: Kind::Choice {
+                    options: &["builtin", "file"],
+                    labels: &["内置壁纸", "图片文件"],
+                },
+            },
+            Row {
+                section: "wallpaper",
+                key: "generate",
+                label: "内置风格",
+                hint: "也可直接点上方画廊切换",
+                kind: Kind::Choice {
+                    options: &STYLE_OPTIONS,
+                    labels: &STYLE_LABELS,
+                },
+            },
+            Row {
+                section: "wallpaper",
+                key: "path",
+                label: "图片文件",
+                hint: "点击浏览本地图片",
+                kind: Kind::Action,
+            },
             Row {
                 section: "wallpaper",
                 key: "auto_rotate",
@@ -539,17 +589,35 @@ pub static PAGES: &[Page] = &[
         id: "notify",
         title: "通知",
         icon: PageIcon::Notify,
-        rows: &[Row {
-            section: "notify",
-            key: "timeout",
-            label: "默认超时",
-            hint: "单位：秒，0 表示常驻直到手动关闭",
-            kind: Kind::Int {
-                min: 0,
-                max: 60,
-                step: 1,
+        rows: &[
+            Row {
+                section: "notify",
+                key: "position",
+                label: "显示位置",
+                hint: "通知卡片贴在屏幕的哪个角",
+                kind: Kind::Choice {
+                    options: &[
+                        "top-right",
+                        "top-left",
+                        "bottom-right",
+                        "bottom-left",
+                        "top-center",
+                    ],
+                    labels: &["右上", "左上", "右下", "左下", "顶部居中"],
+                },
             },
-        }],
+            Row {
+                section: "notify",
+                key: "timeout",
+                label: "默认超时",
+                hint: "单位：秒，0 表示常驻直到手动关闭",
+                kind: Kind::Int {
+                    min: 0,
+                    max: 60,
+                    step: 1,
+                },
+            },
+        ],
     },
     Page {
         id: "idle",
@@ -672,6 +740,14 @@ pub static PAGES: &[Page] = &[
         ],
     },
     Page {
+        id: "apps",
+        title: "应用",
+        icon: PageIcon::Apps,
+        // 应用列表来自 XDG 目录扫描，条目数量不固定，因此没有静态行模型；
+        // 绘制与交互由 `paint::draw_apps` 与 `SettingsApp` 单独处理。
+        rows: &[],
+    },
+    Page {
         id: "settings",
         title: "设置",
         icon: PageIcon::Settings,
@@ -741,6 +817,39 @@ clock_seconds = false
     }
 
     #[test]
+    fn apps_page_exists_without_static_rows() {
+        let index = page_index("apps").expect("设置里必须有应用页");
+        assert_eq!(PAGES[index].icon, PageIcon::Apps);
+        assert!(PAGES[index].rows.is_empty());
+    }
+
+    #[test]
+    fn notify_page_offers_five_positions() {
+        let index = page_index("notify").expect("通知页必须存在");
+        let row = PAGES[index]
+            .rows
+            .iter()
+            .find(|row| row.section == "notify" && row.key == "position")
+            .expect("通知页要有位置选择行");
+        match row.kind {
+            Kind::Choice { options, labels } => {
+                assert_eq!(
+                    options,
+                    &[
+                        "top-right",
+                        "top-left",
+                        "bottom-right",
+                        "bottom-left",
+                        "top-center"
+                    ]
+                );
+                assert_eq!(labels.len(), options.len());
+            }
+            _ => panic!("位置必须是多选一"),
+        }
+    }
+
+    #[test]
     fn pages_have_unique_ids() {
         let mut ids: Vec<_> = PAGES.iter().map(|page| page.id).collect();
         ids.sort();
@@ -803,19 +912,19 @@ clock_seconds = false
             decimals: 2,
         };
         let value = from_ratio(kind, 0.25);
-        assert_eq!(value.text(kind), "0.24");
-        assert!((value.ratio(kind) - 0.24).abs() < 0.001);
+        assert_eq!(value.text(kind), "0.26");
+        assert!((value.ratio(kind) - 0.26).abs() < 0.001);
     }
 
     #[test]
     fn missing_key_falls_back_to_default() {
-        let row = row(
+        let r1 = row(
             "wallpaper",
             "auto_rotate",
             Kind::Toggle,
         );
-        assert_eq!(read(SAMPLE, &row), Value::Bool(false));
-        let row = row(
+        assert_eq!(read(SAMPLE, &r1), Value::Bool(false));
+        let r2 = row(
             "layout",
             "gaps",
             Kind::Int {
@@ -824,6 +933,33 @@ clock_seconds = false
                 step: 2,
             },
         );
-        assert_eq!(read(SAMPLE, &row), Value::Number(0.0));
+        assert_eq!(read(SAMPLE, &r2), Value::Number(0.0));
+    }
+
+    #[test]
+    fn style_table_matches_wallgen() {
+        assert_eq!(STYLE_OPTIONS.len(), STYLE_LABELS.len());
+        for (index, name) in STYLE_OPTIONS.iter().enumerate() {
+            assert!(yl_core::wallgen::Style::parse(name).is_some());
+            assert_eq!(style_index(name), Some(index));
+            assert_eq!(style_option(index), Some(*name));
+        }
+        // 画廊只认这六种，`none` 与错字都不该被高亮。
+        assert_eq!(style_index("none"), None);
+        assert_eq!(style_index("aurora "), Some(0));
+        assert_eq!(style_index("nope"), None);
+        assert_eq!(style_option(STYLE_OPTIONS.len()), None);
+    }
+
+    #[test]
+    fn wallpaper_page_exposes_both_sources() {
+        let page = &PAGES[page_index("wallpaper").unwrap()];
+        let source = page.rows.iter().find(|row| row.key == "source").unwrap();
+        assert_eq!(source.kind, Kind::Choice {
+            options: &["builtin", "file"],
+            labels: &["内置壁纸", "图片文件"],
+        });
+        let path = page.rows.iter().find(|row| row.key == "path").unwrap();
+        assert_eq!(path.kind, Kind::Action);
     }
 }

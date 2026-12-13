@@ -170,7 +170,7 @@ impl Header {
             height,
             depth,
             color,
-            stride: (width as usize * bits + 7) / 8,
+            stride: (width as usize * bits).div_ceil(8),
             bpp: (bits / 8).max(1),
         })
     }

@@ -252,9 +252,9 @@ mod tests {
         assert!(p.play());
         assert_eq!(p.state(), PlayState::Playing);
         assert!(!p.play(), "已在播放时不重复起播");
-        assert!(p.toggle());
+        assert!(!p.toggle(), "切换后不在播放（已暂停）");
         assert_eq!(p.state(), PlayState::Paused);
-        assert!(!p.toggle());
+        assert!(p.toggle(), "切换后在播放");
         assert_eq!(p.state(), PlayState::Playing);
     }
 

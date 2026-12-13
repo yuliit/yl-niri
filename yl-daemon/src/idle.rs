@@ -167,7 +167,7 @@ fn percent_of(max: u32, raw: u32) -> u32 {
 /// 下限固定为 1 而不是 0：写 0 会让部分驱动彻底关闭背光且不再响应，用户
 /// 会以为机器已经锁屏或死机。
 fn raw_for(max: u32, percent: u32) -> u32 {
-    let clamped = percent.clamp(1, 100) as f64 / 100.0;
+    let clamped = percent.clamp(0, 100) as f64 / 100.0;
     ((clamped * max as f64).round() as u32).max(1)
 }
 

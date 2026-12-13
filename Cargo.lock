@@ -809,6 +809,16 @@ name = "yl-dbus"
 version = "0.1.0"
 
 [[package]]
+name = "yl-files"
+version = "0.1.0"
+dependencies = [
+ "yl-core",
+ "yl-ipc",
+ "yl-ui",
+ "yl-wayland",
+]
+
+[[package]]
 name = "yl-ipc"
 version = "0.1.0"
 dependencies = [
@@ -829,6 +839,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "yl-music"
+version = "0.1.0"
+dependencies = [
+ "yl-core",
+ "yl-ipc",
+ "yl-ui",
+ "yl-wayland",
+]
+
+[[package]]
+name = "yl-note"
+version = "0.1.0"
+dependencies = [
+ "yl-core",
+ "yl-ipc",
+ "yl-ui",
+ "yl-wayland",
+]
+
+[[package]]
 name = "yl-notify"
 version = "0.1.0"
 dependencies = [
@@ -841,6 +871,36 @@ dependencies = [
 
 [[package]]
 name = "yl-panel"
+version = "0.1.0"
+dependencies = [
+ "yl-core",
+ "yl-ipc",
+ "yl-ui",
+ "yl-wayland",
+]
+
+[[package]]
+name = "yl-pic"
+version = "0.1.0"
+dependencies = [
+ "yl-core",
+ "yl-ipc",
+ "yl-ui",
+ "yl-wayland",
+]
+
+[[package]]
+name = "yl-record"
+version = "0.1.0"
+dependencies = [
+ "yl-core",
+ "yl-ipc",
+ "yl-ui",
+ "yl-wayland",
+]
+
+[[package]]
+name = "yl-settings"
 version = "0.1.0"
 dependencies = [
  "yl-core",
@@ -869,6 +929,16 @@ dependencies = [
  "thiserror",
  "toml",
  "yl-core",
+]
+
+[[package]]
+name = "yl-video"
+version = "0.1.0"
+dependencies = [
+ "yl-core",
+ "yl-ipc",
+ "yl-ui",
+ "yl-wayland",
 ]
 
 [[package]]

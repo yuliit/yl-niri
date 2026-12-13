@@ -20,7 +20,7 @@ use yl_core::generated::NotifyFile;
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
 use yl_ui::{load_notify, text_engine_for, Frame, TextEngine, Tokens};
-use yl_wayland::{App, Event, LayerOptions, SurfaceId};
+use yl_wayland::{Anchors, App, Event, LayerOptions, Margin, SurfaceId};
 
 use crate::paint::CARD_ALPHA;
 use crate::stack::Stack;
@@ -78,8 +78,17 @@ fn run() -> Result<(), String> {
         for request in listener.poll() {
             match request {
                 ComponentRequest::Reload => {
+                    let old_position = file.position.clone();
                     file = load_notify();
                     tokens = Tokens::from_notify(&file.colors, CARD_ALPHA);
+                    // 位置变了，锚点跟着变，旧表面必须重建，否则还停在原来的角。
+                    if file.position != old_position {
+                        if let Some(id) = surface.take() {
+                            app.destroy_surface(id);
+                        }
+                        park_engine(&mut idle_engine, &mut frame);
+                        painted = None;
+                    }
                     dirty = true;
                     eprintln!("[yl-notify] 配置已重载");
                 }
@@ -219,9 +228,39 @@ fn create_layer(
     file: &NotifyFile,
     height: f32,
 ) -> Result<SurfaceId, String> {
-    let mut options = LayerOptions::notification(file.width, file.margin as i32);
-    options.height = height.round() as u32;
+    let options = layer_options(file, height);
     app.create_layer(&options).map_err(|error| error.to_string())
+}
+
+/// 把派生配置里的位置翻成锚点与边距。
+///
+/// 只锚定单个方向时，合成器会在另一个轴上居中，因此 `top-center` 只锚 `TOP`
+/// 就够了，不需要计算屏幕宽度。
+fn layer_options(file: &NotifyFile, height: f32) -> LayerOptions {
+    let margin = file.margin as i32;
+    let mut options = LayerOptions::notification(file.width, margin);
+    options.height = height.round() as u32;
+    match file.position.as_str() {
+        "top-left" => {
+            options.anchors = Anchors::TOP.with(Anchors::LEFT);
+            options.margin = Margin::new(margin, 0, 0, margin);
+        }
+        "bottom-right" => {
+            options.anchors = Anchors::BOTTOM.with(Anchors::RIGHT);
+            options.margin = Margin::new(0, margin, margin, 0);
+        }
+        "bottom-left" => {
+            options.anchors = Anchors::BOTTOM.with(Anchors::LEFT);
+            options.margin = Margin::new(0, 0, margin, margin);
+        }
+        "top-center" => {
+            options.anchors = Anchors::TOP;
+            options.margin = Margin::new(margin, 0, 0, 0);
+        }
+        // 未知值按右上角，保证派生文件被手改坏也不会丢通知。
+        _ => {}
+    }
+    options
 }
 
 /// 现有表面高度是否与内容不符；没有表面时也要建。
@@ -236,7 +275,7 @@ fn needs_layer(app: &App, surface: Option<SurfaceId>, height: f32) -> bool {
 fn needs_layer_for_size(size: Option<(u32, u32)>, height: f32) -> bool {
     match size {
         Some((_, current)) => (current as f32 - height).abs() > 0.5,
-        None => false,
+        None => true,
     }
 }
 
@@ -320,5 +359,61 @@ mod tests {
         assert!(wait_timeout(&stack) >= MIN_WAIT_MS);
         assert!(wait_timeout(&stack) <= TICK_MS);
         assert_eq!(Duration::from_millis(0).as_millis(), 0);
+    }
+
+    fn file(position: &str) -> NotifyFile {
+        NotifyFile {
+            backend: String::from("yl-notify"),
+            timeout: 3,
+            width: 360,
+            margin: 8,
+            radius: 14,
+            gap: 8,
+            position: position.to_string(),
+            font: String::from("sans"),
+            font_size: 12,
+            colors: yl_core::generated::NotifyColors {
+                surface: String::from("#000000"),
+                surface_container: String::from("#111111"),
+                on_surface: String::from("#ffffff"),
+                on_surface_variant: String::from("#cccccc"),
+                primary: String::from("#8888ff"),
+                on_primary: String::from("#000000"),
+                error: String::from("#ff0000"),
+                on_error: String::from("#ffffff"),
+                outline: String::from("#444444"),
+                glass_highlight: String::from("#ffffff"),
+            },
+        }
+    }
+
+    #[test]
+    fn position_selects_corner_anchors() {
+        let cases = [
+            ("top-left", (true, false, true, false)),
+            ("bottom-right", (false, true, false, true)),
+            ("bottom-left", (false, true, true, false)),
+            ("top-center", (true, false, false, false)),
+            // 未知值与缺省值都落在右上角。
+            ("nonsense", (true, false, false, true)),
+        ];
+        for (name, (top, bottom, left, right)) in cases {
+            let options = layer_options(&file(name), 120.0);
+            assert_eq!(options.anchors.top, top, "{name} top");
+            assert_eq!(options.anchors.bottom, bottom, "{name} bottom");
+            assert_eq!(options.anchors.left, left, "{name} left");
+            assert_eq!(options.anchors.right, right, "{name} right");
+            assert_eq!(options.height, 120);
+            assert_eq!(options.width, 360);
+        }
+    }
+
+    #[test]
+    fn margins_follow_the_edge() {
+        let options = layer_options(&file("bottom-left"), 100.0);
+        assert_eq!(options.margin.bottom, 8);
+        assert_eq!(options.margin.left, 8);
+        assert_eq!(options.margin.top, 0);
+        assert_eq!(options.margin.right, 0);
     }
 }

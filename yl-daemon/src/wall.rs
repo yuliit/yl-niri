@@ -9,10 +9,12 @@
 
 use std::path::{Path, PathBuf};
 
+use yl_core::color::Rgb;
 use yl_core::palette;
 use yl_core::png::{self, Image};
 use yl_core::raster;
 use yl_core::wallpaper;
+use yl_core::wallgen::{self, Style};
 use yl_wayland::{App, LayerOptions, SurfaceId};
 
 /// 一张壁纸表面及其已知尺寸。
@@ -27,6 +29,8 @@ struct Surface {
 pub struct Wall {
     surfaces: Vec<Surface>,
     current: Option<PathBuf>,
+    /// 当前画面若是程序化生成的，记下风格；此时 `current` 为 `None`。
+    generated: Option<Style>,
     /// 当前壁纸的解码结果。缓存下来，避免每个 output configure 都重新解码一次
     /// ——一张 4K PNG 解码要几百毫秒，多屏启动时会被放大成好几倍。
     image: Option<Image>,
@@ -38,14 +42,20 @@ impl Wall {
         Self {
             surfaces: Vec::new(),
             current: None,
+            generated: None,
             image: None,
             luma: 0.0,
         }
     }
 
-    /// 当前壁纸文件。
+    /// 当前壁纸文件。程序化生成的画面没有对应文件，返回 `None`。
     pub fn current(&self) -> Option<&Path> {
         self.current.as_deref()
+    }
+
+    /// 当前画面若是程序化生成的，返回其风格。
+    pub fn generated(&self) -> Option<Style> {
+        self.generated
     }
 
     /// 当前壁纸的平均相对亮度，供 `theme.mode = "auto"` 判定。
@@ -71,6 +81,18 @@ impl Wall {
         }
     }
 
+    /// 输出变化时同步表面数量。
+    ///
+    /// 只有输出**数量**变了才推倒重建。分辨率或缩放变化同样会发
+    /// `OutputsChanged`，此时销毁再重建会让壁纸黑一帧；保持表面不动、
+    /// 等合成器下发新的 configure 再重铺即可。
+    pub fn sync(&mut self, app: &mut App) {
+        if self.surfaces.len() == app.outputs().len() {
+            return;
+        }
+        self.rebuild(app);
+    }
+
     /// 表面被销毁后同步移除记录。
     pub fn forget(&mut self, id: SurfaceId) {
         self.surfaces.retain(|surface| surface.id != id);
@@ -84,9 +106,13 @@ impl Wall {
         width: u32,
         height: u32,
     ) -> Result<(), String> {
-        if let Some(surface) = self.surfaces.iter_mut().find(|surface| surface.id == id) {
-            surface.size = Some((width, height));
-        }
+        // 只认自己还活着的表面。输出重建（`rebuild`）会销毁旧表面，而合成器
+        // 可能在这之后才把旧表面的 configure 送达；此时再去提交只会得到
+        // 「未知表面」错误，壁纸本身也画不到任何地方。
+        let Some(surface) = self.surfaces.iter_mut().find(|surface| surface.id == id) else {
+            return Ok(());
+        };
+        surface.size = Some((width, height));
         let Some(image) = self.image.as_ref() else {
             return Ok(());
         };
@@ -98,9 +124,34 @@ impl Wall {
         let image = load(path)?;
         self.luma = average_luma(&image);
         self.current = Some(path.to_path_buf());
+        self.generated = None;
         self.image = Some(image);
         self.commit_cached(app);
         Ok(())
+    }
+
+    /// 用程序化生成的壁纸兜底：不写盘，直接留在内存里铺上。
+    ///
+    /// 之所以不落盘：PNG 编码器是「存储模式」，一张 4K 图要 33 MB，为一个
+    /// 随时能再算一遍的派生图占这么多磁盘并不划算。真要文件就用
+    /// `yl wall generate`，那条路径会把 PNG 写到 `generated/` 目录。
+    ///
+    /// 返回实际生成的像素尺寸，供日志说明。
+    pub fn set_generated(
+        &mut self,
+        app: &mut App,
+        style: Style,
+        seed: u64,
+        base: Rgb,
+    ) -> Result<(u32, u32), String> {
+        let (width, height) = reference_size(app);
+        let image = wallgen::generate(style, width, height, seed, base);
+        self.luma = average_luma(&image);
+        self.current = None;
+        self.generated = Some(style);
+        self.image = Some(image);
+        self.commit_cached(app);
+        Ok((width, height))
     }
 
     /// 重新应用当前壁纸（分辨率或缩放变化后）。
@@ -165,6 +216,24 @@ fn commit(
     }
     app.commit_frame(id, &pixels, width, height)
         .map_err(|error| error.to_string())
+}
+
+/// 生成兜底壁纸时参考的像素尺寸：取所有输出里最大的逻辑尺寸。
+///
+/// 用逻辑尺寸而不是物理尺寸：壁纸表面按逻辑坐标提交缓冲区，按逻辑尺寸
+/// 生成刚好 1:1，只有输出比例不同时 `raster::cover` 才需要缩放。
+fn reference_size(app: &App) -> (u32, u32) {
+    let mut width = 0;
+    let mut height = 0;
+    for output in app.outputs() {
+        width = width.max(output.width);
+        height = height.max(output.height);
+    }
+    if width == 0 || height == 0 {
+        // 极端情况（合成器还没报输出）：给一个够用的常见分辨率。
+        return (2560, 1440);
+    }
+    (width, height)
 }
 
 /// 按固定步长抽样求平均相对亮度。

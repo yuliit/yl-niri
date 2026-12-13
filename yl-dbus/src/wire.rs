@@ -112,7 +112,7 @@ pub fn split_signature(signature: &str) -> Result<Vec<String>, String> {
 fn pad_to(len: usize, n: usize) -> usize {
     match n {
         0 | 1 => len,
-        _ => (len + n - 1) / n * n,
+        _ => len.div_ceil(n) * n,
     }
 }
 

@@ -166,11 +166,11 @@ impl Tokens {
         };
         let overlay = self.primary.with_alpha(opacity);
         // 简单地把 overlay 混进 base，保持 base 的 alpha。
-        let mixed = base.lerp(
+        
+        base.lerp(
             Color::rgba(overlay.r, overlay.g, overlay.b, base.a),
             overlay.a as f32 / 255.0,
-        );
-        mixed
+        )
     }
 
     /// M3 状态层：hover / press 时叠在组件底色上。

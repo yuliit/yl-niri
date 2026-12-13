@@ -102,6 +102,113 @@ fn rotate_order_value(order: &str) -> Option<&'static str> {
     }
 }
 
+/// 生成一张程序化简约壁纸。
+///
+/// 输出固定是 PNG：`png::encode` 用的是存储模式（不压缩），所以文件比常见
+/// 壁纸大不少——换来的是零依赖。要更小的文件，拿别的工具压一下即可，像素
+/// 内容不受影响。
+pub fn wall_generate(
+    style: &str,
+    size: Option<&str>,
+    seed: u64,
+    out: Option<&str>,
+    set: bool,
+) -> anyhow::Result<()> {
+    let style = yl_core::wallgen::Style::parse(style).ok_or_else(|| {
+        let names: Vec<&str> = yl_core::wallgen::Style::ALL
+            .iter()
+            .map(|style| style.name())
+            .collect();
+        anyhow::anyhow!("未知风格 {style}，可选：{}", names.join(" / "))
+    })?;
+    let (width, height) = match size {
+        Some(text) => parse_wall_size(text)?,
+        None => current_output_size()?,
+    };
+
+    let image = yl_core::wallgen::generate(style, width, height, seed, wallpaper_base_color());
+    let path = match out {
+        Some(text) => paths::expand_tilde(text),
+        None => paths::generated_dir().join(format!("wallpaper-{}-{seed}.png", style.name())),
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("创建目录 {} 失败", parent.display()))?;
+    }
+    let bytes = yl_core::png::encode(&image);
+    std::fs::write(&path, &bytes).with_context(|| format!("写入 {} 失败", path.display()))?;
+    println!(
+        "已生成 {}×{} 的 {} 风格壁纸：{}（{:.1} MB）",
+        image.width,
+        image.height,
+        style.name(),
+        path.display(),
+        bytes.len() as f64 / 1_048_576.0
+    );
+
+    if set {
+        wall_set(&path.to_string_lossy())?;
+    }
+    Ok(())
+}
+
+/// 解析 `宽x高`，上限与 `wallgen::MAX_SIDE` 一致，提前拦住手滑的尺寸。
+fn parse_wall_size(text: &str) -> anyhow::Result<(u32, u32)> {
+    let (width, height) = text
+        .split_once(['x', 'X'])
+        .ok_or_else(|| anyhow::anyhow!("尺寸格式应为 宽x高，如 3840x2160"))?;
+    let width: u32 = width
+        .trim()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("宽度不是数字：{width}"))?;
+    let height: u32 = height
+        .trim()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("高度不是数字：{height}"))?;
+    let max = yl_core::wallgen::MAX_SIDE;
+    if width == 0 || height == 0 {
+        anyhow::bail!("尺寸需大于 0");
+    }
+    if width > max || height > max {
+        anyhow::bail!("单边最多 {max} 像素");
+    }
+    Ok((width, height))
+}
+
+/// 当前最大显示器的逻辑分辨率，作为缺省生成尺寸。
+///
+/// 取逻辑而不是物理尺寸：`yld` 按逻辑坐标提交壁纸缓冲区，两者一致时
+/// 生成出来的图和屏幕是 1:1，不用缩放。
+fn current_output_size() -> anyhow::Result<(u32, u32)> {
+    let outputs = query_niri_outputs()?;
+    let mut width = 0;
+    let mut height = 0;
+    for output in &outputs {
+        let Some(mode) = output.current_mode else {
+            continue;
+        };
+        let scale = if output.scale > 0.0 { output.scale } else { 1.0 };
+        width = width.max((mode.width as f64 / scale).round() as u32);
+        height = height.max((mode.height as f64 / scale).round() as u32);
+    }
+    if width == 0 || height == 0 {
+        return Ok((2560, 1440));
+    }
+    Ok((width, height))
+}
+
+/// 生成壁纸的基准色：优先用配置里的主题种子色，和 `yld` 的兜底同一套规则。
+fn wallpaper_base_color() -> yl_core::color::Rgb {
+    let configured = support::load_config().ok().and_then(|config| {
+        config
+            .theme
+            .seeds
+            .into_iter()
+            .find_map(|value| yl_core::color::Rgb::from_hex(&value))
+    });
+    configured.unwrap_or(yl_core::palette::DEFAULT_SEEDS[0])
+}
+
 /// 开关夜间色温。
 pub fn night_enabled(enabled: bool) -> anyhow::Result<()> {
     let response = transport::send_request(&Request::SetNight { enabled })
@@ -694,10 +801,14 @@ pub fn record(action: &str) -> anyhow::Result<()> {
     support::spawn_detached(&binary, &[action.to_string()])
 }
 
-/// 把 `[wallpaper]` 段里的 `path` 替换为新值，保留其余注释与顺序。
+/// 把 `[wallpaper]` 段里的 `path` 替换为新值，并把来源切成 `file`。
+///
+/// 只写 `path` 是不够的：`source` 还是 `builtin` 时守护会继续按内置风格铺图，
+/// 用户刚选的图片就永远看不到。
 pub fn patch_wallpaper_path(text: &str, new_path: &str) -> String {
     let normalized = new_path.replace('\\', "/");
-    yl_core::toml_patch::set_str(text, "wallpaper", "path", &normalized)
+    let patched = yl_core::toml_patch::set_str(text, "wallpaper", "path", &normalized);
+    yl_core::toml_patch::set_str(&patched, "wallpaper", "source", "file")
 }
 
 #[cfg(test)]
@@ -729,6 +840,7 @@ height = 38
         let patched = patch_wallpaper_path(SAMPLE, "/new/a.png");
         let config = yl_core::Config::from_toml_str(&patched).unwrap();
         assert_eq!(config.wallpaper.path, "/new/a.png");
+        assert_eq!(config.wallpaper.source, yl_core::config::WallSource::File);
     }
 
     #[test]

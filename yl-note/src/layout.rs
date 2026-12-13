@@ -115,7 +115,9 @@ mod tests {
     use super::*;
 
     fn layout(rows: usize) -> Layout {
-        compute(900.0, 48.0 + rows as f32 * 14.0 * LINE_HEIGHT + 28.0, 3, 14.0, 8.0)
+        let line_h = 14.0 * LINE_HEIGHT;
+        let body_h = rows as f32 * line_h + 0.5;
+        compute(900.0, TOOLBAR_H + body_h + STATUS_H, 3, 14.0, 8.0)
     }
 
     #[test]

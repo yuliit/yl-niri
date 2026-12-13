@@ -7,7 +7,10 @@ use yl_ui::{radius_all, Canvas, Color, Frame, Shape, TextEngine, Tokens, TypeSca
 use crate::card::{Card, ACCENT_W};
 
 /// 通知卡片的整体不透明度。
-pub const CARD_ALPHA: f64 = 0.94;
+///
+/// 通知是叠在别的窗口上的浮层，必须完全不透明：只要留一点透明度，背后的
+/// 窗口内容（菜单、图标）就会透出来干扰阅读。
+pub const CARD_ALPHA: f64 = 1.0;
 
 /// 画一帧通知区域。
 pub fn draw(frame: &mut Frame, file: &NotifyFile, cards: &[Card]) {
@@ -116,7 +119,7 @@ mod tests {
         draw(&mut frame, &file, &cards);
 
         let pixels = frame.to_argb8888();
-        assert!(pixels.iter().step_by(4).any(|alpha| *alpha > 0));
+        assert!(pixels.iter().skip(3).step_by(4).any(|alpha| *alpha > 0));
     }
 
     #[test]
@@ -124,6 +127,6 @@ mod tests {
         let file = yl_ui::load_notify();
         let mut frame = frame_for(&file, 40);
         draw(&mut frame, &file, &[]);
-        assert!(frame.to_argb8888().iter().step_by(4).all(|a| *a == 0));
+        assert!(frame.to_argb8888().iter().skip(3).step_by(4).all(|a| *a == 0));
     }
 }

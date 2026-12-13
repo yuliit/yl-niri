@@ -31,8 +31,14 @@ seeds = []
 [wallpaper]
 # "yl" 用自研壁纸守护，"swww" 退回外部后端。
 backend = "yl"
+# 壁纸来源："builtin" 用内置风格，"file" 用 path 指向的本地图片。
+# 设置窗口的壁纸页可以直接切换，命令行等价：`yl wall set <图片>`。
+source = "builtin"
 path = "~/Pictures/Wallpapers/default.png"
 dir = "~/Pictures/Wallpapers"
+# 内置壁纸风格，选 "builtin" 时使用；文件模式下图片缺失也拿它兜底。
+# 可选 "aurora" / "dusk" / "grid" / "blocks" / "dune" / "mono"，写 "none" 关闭。
+generate = "aurora"
 auto_rotate = false
 rotate_minutes = 10
 # "name" 按文件名顺序，"random" 打乱且不重复。
@@ -133,6 +139,9 @@ scrollback = 10000
 [notify]
 backend = "yl-notify"
 timeout = 3
+# 通知贴哪个角："top-right" / "top-left" / "bottom-right" / "bottom-left" /
+# "top-center"。设置窗口的通知页也能直接改。
+position = "top-right"
 
 [music]
 # "yl-music" 为自研播放器，"mpd" 退回外部守护进程。
@@ -517,13 +526,25 @@ pub fn doctor() -> anyhow::Result<()> {
 
     if let Some(config) = &config {
         let wall = paths::expand_tilde(&config.wallpaper.path);
-        // 缺壁纸不致命：yld 会退回纯色背景，主题仍能按默认种子取色。
-        checks.push(if wall.is_file() {
-            Check::new("壁纸文件", true, wall.display().to_string())
+        let uses_file = config.wallpaper.uses_file();
+        // 缺壁纸不致命：内置模式本来就靠 generate，文件模式缺图也有它兜底。
+        checks.push(if uses_file && wall.is_file() {
+            Check::new("壁纸", true, wall.display().to_string())
+        } else if let Some(style) = config.wallpaper.generate_style() {
+            let detail = if uses_file {
+                format!("{} 不存在，将显示内置 {} 风格", wall.display(), style.name())
+            } else {
+                format!("内置 {} 风格", style.name())
+            };
+            Check::new("壁纸", true, detail)
         } else {
             Check::warn(
-                "壁纸文件",
-                format!("{} 不存在，桌面退回纯色背景", wall.display()),
+                "壁纸",
+                if uses_file {
+                    format!("{} 不存在，且已关闭自动生成，桌面将无背景", wall.display())
+                } else {
+                    String::from("内置壁纸已关闭（generate = \"none\"），桌面将无背景")
+                },
             )
         });
 

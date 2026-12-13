@@ -135,19 +135,19 @@ pub fn draw(
     let scroll = view.scroll.min(grid.scrollback_len());
 
     for row in 0..rows {
-        let Some(cells) = grid.display_line(row, scroll) else {
-            break;
-        };
-        let line_index = match grid.display_index(row, scroll) {
-            Some(index) => index,
-            None => break,
-        };
-        let y = area.y + row as f32 * renderer.cell_h;
-        let baseline = renderer.baseline(area.y, row);
-        let mut col = 0;
-        while col < cols.min(cells.len()) {
-            let cell = cells[col];
-            let (_, bg) = resolve(palette, &cell, view, line_index, col);
+            let Some(cells) = grid.display_line(row, scroll) else {
+                break;
+            };
+            let line_index = match grid.display_index(row, scroll) {
+                Some(index) => index,
+                None => break,
+            };
+            let y = area.y + row as f32 * renderer.cell_h;
+            let baseline = renderer.baseline(area.y, row);
+            let mut col = 0;
+            while col < cols.min(cells.len()) {
+                let cell = cells[col];
+                let (_, bg) = resolve(palette, &cell, view, line_index, col);
             // 合并同色背景：一行里连续同色的格子只填一次
             let run_start = col;
             let mut run_end = col + 1;
@@ -287,8 +287,8 @@ fn draw_scrollbar(canvas: &mut Canvas, grid: &Grid, palette: &Palette, area: Rec
         0.0
     } else {
         let max_scroll = grid.scrollback_len();
-        let from_top = max_scroll.saturating_sub(scroll) as f32 / max_scroll as f32;
-        from_top
+        
+        max_scroll.saturating_sub(scroll) as f32 / max_scroll as f32
     };
     let y = area.y + (area.h - thumb_h) * progress;
     let thumb = Rect::new(track.x, y, track.w, thumb_h);
@@ -386,7 +386,9 @@ mod tests {
         let mut view = View::default();
         view.selection = Some(Selection::new(Point::new(0, 0), Point::new(0, 1)));
         draw(&mut canvas, &mut text, &grid, &palette, &renderer(), &view, 4.0);
-        let pixel = canvas.pixel(6, 10);
+        // 取单元格上沿：选区背景铺满整格，而字形墨迹只落在基线附近，
+        // 这样断言的是纯背景色而不是「背景 + 抗锯齿文字」的混合色。
+        let pixel = canvas.pixel(6, 5);
         assert_eq!(&pixel[..3], &[0x30, 0x40, 0x60]);
     }
 

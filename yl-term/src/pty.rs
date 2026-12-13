@@ -47,7 +47,7 @@ impl Pty {
         }
         argv.push(std::ptr::null());
 
-        let mut winsize = libc::winsize {
+        let winsize = libc::winsize {
             ws_row: rows.max(1) as u16,
             ws_col: cols.max(1) as u16,
             ws_xpixel: 0,
@@ -62,7 +62,7 @@ impl Pty {
                 &mut slave,
                 std::ptr::null_mut(),
                 std::ptr::null(),
-                &mut winsize,
+                &winsize,
             )
         };
         if ok != 0 {

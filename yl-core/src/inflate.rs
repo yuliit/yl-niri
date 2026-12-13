@@ -79,7 +79,7 @@ impl<'a> Reader<'a> {
 
     /// 对齐到下一个字节边界，存储块的 LEN/NLEN 与 zlib 尾部校验需要。
     fn align(&mut self) {
-        self.bit = (self.bit + 7) / 8 * 8;
+        self.bit = self.bit.div_ceil(8) * 8;
     }
 }
 
@@ -108,8 +108,8 @@ impl Huffman {
 
         // Kraft 检查：从长度 1 开始，每层容量翻倍再减去该层已用的码字。
         let mut left = 1i32;
-        for length in 1..16 {
-            left = left * 2 - counts[length] as i32;
+        for &count in counts.iter().skip(1) {
+            left = left * 2 - count as i32;
             if left < 0 {
                 return Err(Error::Corrupt);
             }

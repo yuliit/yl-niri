@@ -3,6 +3,8 @@
 //! 修改全部委托给 [`Buffer`]，这里只负责把按键翻译成编辑动作，因此绝大多数
 //! 行为可以在没有 Wayland 的环境里单测。
 
+use std::path::Path;
+#[cfg(test)]
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -13,7 +15,9 @@ use yl_ipc::{Component, ComponentRequest};
 use yl_ui::{load_config, palette_from, text_engine_for, Frame, Shape, TextEngine, Tokens};
 use yl_wayland::{App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions};
 
-use crate::buffer::{Buffer, Pos};
+use crate::buffer::Buffer;
+#[cfg(test)]
+use crate::buffer::Pos;
 use crate::highlight::{self, Language};
 use crate::layout::{self, Layout};
 use crate::paint::{self, Scene, FONT_SIZE};
@@ -86,11 +90,11 @@ impl EditorApp {
         )
     }
 
-    fn open(&mut self, path: &PathBuf) {
+    fn open(&mut self, path: &Path) {
         match Buffer::load(path) {
             Ok(buffer) => {
                 self.buffer = buffer;
-                self.language = highlight::language_for(Some(path.as_path()));
+                self.language = highlight::language_for(Some(path));
                 self.message = Some(format!("已打开 {}", self.buffer.title()));
             }
             Err(error) => {

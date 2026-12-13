@@ -568,7 +568,7 @@ mod tests {
         let (panel, entries) = panel_with_hits();
         let mut frame = frame(layout::height(&panel));
         draw(&mut frame, &yl_ui::load_bar(), &panel, &entries, &Quick::default());
-        assert!(frame.to_argb8888().iter().step_by(4).any(|a| *a > 0));
+        assert!(frame.to_argb8888().iter().skip(3).step_by(4).any(|a| *a > 0));
     }
 
     #[test]
@@ -577,7 +577,7 @@ mod tests {
         panel.show(View::Calendar);
         let mut frame = frame(layout::height(&panel));
         draw(&mut frame, &yl_ui::load_bar(), &panel, &entries, &Quick::default());
-        assert!(frame.to_argb8888().iter().step_by(4).any(|a| *a > 0));
+        assert!(frame.to_argb8888().iter().skip(3).step_by(4).any(|a| *a > 0));
     }
 
     #[test]
@@ -586,7 +586,7 @@ mod tests {
         panel.show(View::Quick);
         let mut frame = frame(layout::height(&panel));
         draw(&mut frame, &yl_ui::load_bar(), &panel, &entries, &Quick::default());
-        assert!(frame.to_argb8888().iter().step_by(4).any(|a| *a > 0));
+        assert!(frame.to_argb8888().iter().skip(3).step_by(4).any(|a| *a > 0));
     }
 
     #[test]
@@ -599,7 +599,7 @@ mod tests {
         ]);
         let mut frame = frame(layout::height(&panel));
         draw(&mut frame, &yl_ui::load_bar(), &panel, &entries, &Quick::default());
-        assert!(frame.to_argb8888().iter().step_by(4).any(|a| *a > 0));
+        assert!(frame.to_argb8888().iter().skip(3).step_by(4).any(|a| *a > 0));
     }
 
     fn shape() -> Shape {

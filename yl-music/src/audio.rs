@@ -8,7 +8,7 @@
 //! 进程只在「正在播放」期间存在：暂停、切歌、跳转都直接结束旧进程再起一个，
 //! 这样管道里不会残留旧样本，暂停也能立刻静音。
 
-use std::io::{self, Write};
+use std::io::Write;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 

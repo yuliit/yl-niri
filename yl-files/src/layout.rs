@@ -172,10 +172,10 @@ mod tests {
 
     #[test]
     fn narrow_window_drops_sidebar() {
-        let layout = compute(600.0, 480.0, true);
+        let layout = compute(500.0, 480.0, true);
         assert_eq!(layout.sidebar.w, 0.0);
         assert_eq!(layout.content.x, 0.0);
-        assert_eq!(layout.content.w, 600.0);
+        assert_eq!(layout.content.w, 500.0);
     }
 
     #[test]

@@ -30,6 +30,9 @@ struct NotifyFile {
     margin: u32,
     radius: u32,
     gap: u32,
+    /// 通知贴哪个角：`top-right` / `top-left` / `bottom-right` /
+    /// `bottom-left` / `top-center`。
+    position: &'static str,
     font: String,
     font_size: u32,
     colors: NotifyColors,
@@ -65,6 +68,7 @@ pub fn render(input: &RenderInput<'_>) -> String {
         margin: bar.margin_side,
         radius: bar.chip_radius + 6,
         gap: 8,
+        position: config.notify.position.name(),
         font: bar.font.clone(),
         font_size: bar.font_size,
         colors: colors(input.palette),

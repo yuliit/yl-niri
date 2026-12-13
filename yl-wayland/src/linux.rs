@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd};
 
 use wayland_client::backend::{ObjectId, WaylandError};
@@ -536,11 +536,28 @@ impl App {
 
     /// 派发事件，最多等待 `timeout_ms` 毫秒；返回本轮产生的事件。
     pub fn pump(&mut self, timeout_ms: u32) -> Result<Vec<Event>, Error> {
-        self.queue.flush().map_err(wayland_err)?;
+        // socket 是非阻塞的：发送缓冲满时 flush 会返回 EAGAIN，此时数据仍在
+        // 内部队列里，下一轮继续发送即可，不能当致命错误。
+        match self.queue.flush() {
+            Ok(()) => {}
+            Err(WaylandError::Io(error))
+                if error.kind() == ErrorKind::WouldBlock => {}
+            Err(error) => return Err(wayland_err(error)),
+        }
         let raw = self.queue.as_fd().as_raw_fd();
         if let Some(guard) = self.queue.prepare_read() {
             if poll_readable(raw, timeout_ms) {
-                guard.read().map_err(wayland_err)?;
+                // poll 报可读并不保证 recvmsg 一定拿到数据（可能被别处读走或
+                // 只是错误/挂断标志）。与上游 `blocking_read` 保持一致：EAGAIN
+                // 视为「本轮没有消息」，直接进入 dispatch。
+                match guard.read() {
+                    Ok(_) => {}
+                    Err(WaylandError::Io(error))
+                        if error.kind() == ErrorKind::WouldBlock => {}
+                    Err(error) => {
+                        return Err(Error::Protocol(error.to_string()))
+                    }
+                }
             }
         }
         self.queue
@@ -1115,11 +1132,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 surface,
                 surface_x,
                 surface_y,
-                ..
+                serial,
             } => {
                 if let Some(id) = state.surface_of(&surface) {
                     state.pointer_focus = Some(id);
                     state.pointer_xy = (surface_x, surface_y);
+                    _proxy.set_cursor(serial, None, 0, 0);
                     state.push(Event::Input {
                         id,
                         event: InputEvent::PointerEnter {
