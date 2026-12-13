@@ -11,15 +11,12 @@ use yl_ui::paint::Canvas;
 use yl_ui::style::{Shape, Tokens};
 use yl_ui::text::TextEngine;
 use yl_ui::widget::{self, WidgetState};
-use yl_ui::{radius_all, Rect};
+use yl_ui::{radius_all, Feedback, FeedbackSet, Rect, TypeScale};
 
 use crate::entry::EntryKind;
 use crate::layout::{self, Layout, Place};
 use crate::nav::Nav;
 
-const TITLE_SIZE: f32 = 14.0;
-const BODY_SIZE: f32 = 13.0;
-const CAPTION_SIZE: f32 = 11.5;
 const ICON_SIDE: f32 = 22.0;
 const GRID_ICON: f32 = 40.0;
 
@@ -27,13 +24,16 @@ const GRID_ICON: f32 = 40.0;
 pub struct Scene<'a> {
     pub tokens: &'a Tokens,
     pub shape: &'a Shape,
+    pub scale: TypeScale,
     pub nav: &'a Nav,
     pub layout: Layout,
     pub view: FilesView,
     pub places: &'a [Place],
     pub active_place: Option<usize>,
-    pub hover_row: Option<usize>,
-    pub hover_place: Option<usize>,
+    pub rows: &'a FeedbackSet,
+    pub places_fb: &'a FeedbackSet,
+    pub buttons: &'a FeedbackSet,
+    pub close: Feedback,
     pub focus_search: bool,
     pub now: SystemTime,
 }
@@ -51,25 +51,29 @@ fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let layout = &scene.layout;
     let nav = scene.nav;
 
-    nav_button(canvas, layout.back, nav.can_back(), scene, |canvas, rect| {
+    nav_button(canvas, layout.back, nav.can_back(), Button::Back, scene, |canvas, rect| {
         icon::back(canvas, rect, t.on_surface);
     });
     nav_button(
         canvas,
         layout.forward,
         nav.can_forward(),
+        Button::Forward,
         scene,
         |canvas, rect| {
             icon::chevron_dir(canvas, rect, (1.0, 0.0), t.on_surface);
         },
     );
-    nav_button(canvas, layout.up, nav.dir.parent().is_some(), scene, |canvas, rect| {
+    nav_button(canvas, layout.up, nav.dir.parent().is_some(), Button::Up, scene, |canvas, rect| {
         icon::chevron_dir(canvas, rect, (0.0, -1.0), t.on_surface);
     });
 
     let field = layout.search;
     let radii = radius_all(scene.shape.small);
     canvas.fill_rounded_rect(field, radii, t.surface_high);
+    if let Some(index) = Button::Search.index() {
+        widget::feedback_overlay(canvas, field, radii, t, scene.buttons.get(index));
+    }
     if scene.focus_search {
         canvas.stroke_rounded_rect(field, radii, 1.5, t.primary);
     }
@@ -84,35 +88,40 @@ fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     if nav.filter.is_empty() {
         let placeholder = "搜索当前目录";
         let color = t.on_surface_variant.fade(0.7);
-        text.draw_ellipsized(canvas, placeholder, text_rect, BODY_SIZE, color);
+        text.draw_ellipsized(canvas, placeholder, text_rect, scene.scale.body, color);
     } else {
-        text.draw_ellipsized(canvas, &nav.filter, text_rect, BODY_SIZE, t.on_surface);
+        text.draw_ellipsized(canvas, &nav.filter, text_rect, scene.scale.body, t.on_surface);
     }
     if scene.focus_search {
         let caret_x = text_rect.x
-            + text.measure(&nav.filter, BODY_SIZE)
+            + text.measure(&nav.filter, scene.scale.body)
             + 1.0;
         let caret = Rect::new(caret_x, text_rect.y + 8.0, 1.5, text_rect.h - 16.0);
         canvas.fill_rect(caret, t.primary);
     }
+
+    let content = widget::icon_button_feedback(canvas, layout.close, t, scene.close);
+    icon::close(canvas, content, t.on_surface);
 }
 
 fn nav_button(
     canvas: &mut Canvas,
     rect: Rect,
     enabled: bool,
+    button: Button,
     scene: &Scene,
     draw_icon: impl Fn(&mut Canvas, Rect),
 ) {
-    let state = if enabled {
-        WidgetState::Rest
-    } else {
-        WidgetState::Disabled
-    };
-    let content = widget::icon_button(canvas, rect, state, scene.tokens);
-    if enabled {
-        draw_icon(canvas, content);
+    if !enabled {
+        widget::icon_button(canvas, rect, WidgetState::Disabled, scene.tokens);
+        return;
     }
+    let feedback = button
+        .index()
+        .map(|index| scene.buttons.get(index))
+        .unwrap_or(Feedback::REST);
+    let content = widget::icon_button_feedback(canvas, rect, scene.tokens, feedback);
+    draw_icon(canvas, content);
 }
 
 fn draw_sidebar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
@@ -129,17 +138,10 @@ fn draw_sidebar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             continue;
         };
         let active = scene.active_place == Some(index);
-        let state = if active {
-            WidgetState::Rest
-        } else if scene.hover_place == Some(index) {
-            WidgetState::Hover
-        } else {
-            WidgetState::Rest
-        };
         if active {
             widget::selected_row(canvas, rect, t, scene.shape);
-        } else if state.has_layer() {
-            widget::list_row(canvas, rect, state, t, scene.shape);
+        } else {
+            widget::list_row_feedback(canvas, rect, t, scene.shape, scene.places_fb.get(index));
         }
         let icon_rect = Rect::new(rect.x + 10.0, rect.center_y() - 9.0, 18.0, 18.0);
         let color = if active {
@@ -155,7 +157,7 @@ fn draw_sidebar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             rect.h,
         );
         let label_color = if active { t.on_primary_container } else { t.on_surface };
-        text.draw_ellipsized(canvas, place.label, label_rect, BODY_SIZE, label_color);
+        text.draw_ellipsized(canvas, place.label, label_rect, scene.scale.body, label_color);
     }
 }
 
@@ -177,7 +179,7 @@ fn draw_content(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             layout.content.w,
             24.0,
         );
-        text.draw_centered(canvas, hint, rect, BODY_SIZE, t.on_surface_variant);
+        text.draw_centered(canvas, hint, rect, scene.scale.body, t.on_surface_variant);
         return;
     }
 
@@ -203,8 +205,8 @@ fn draw_list(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene, visible:
         let selected = row == nav.cursor;
         if selected {
             widget::selected_row(canvas, rect, t, scene.shape);
-        } else if scene.hover_row == Some(row) {
-            widget::list_row(canvas, rect, WidgetState::Hover, t, scene.shape);
+        } else {
+            widget::list_row_feedback(canvas, rect, t, scene.shape, scene.rows.get(row));
         }
 
         let icon_rect = Rect::new(rect.x + 12.0, rect.center_y() - ICON_SIDE * 0.5, ICON_SIDE, ICON_SIDE);
@@ -216,14 +218,14 @@ fn draw_list(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene, visible:
         } else {
             t.on_surface_variant
         };
-        let detail_width = text.measure(&detail, CAPTION_SIZE);
+        let detail_width = text.measure(&detail, scene.scale.label_small);
         let detail_rect = Rect::new(
             rect.right() - detail_width - 12.0,
             rect.y,
             detail_width.max(0.0),
             rect.h,
         );
-        text.draw_ellipsized(canvas, &detail, detail_rect, CAPTION_SIZE, detail_color);
+        text.draw_ellipsized(canvas, &detail, detail_rect, scene.scale.label_small, detail_color);
 
         let name_x = icon_rect.right() + 12.0;
         let name_width = (detail_rect.x - name_x - 12.0).max(0.0);
@@ -233,7 +235,7 @@ fn draw_list(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene, visible:
         } else {
             t.on_surface
         };
-        text.draw_ellipsized(canvas, &entry.name, name_rect, BODY_SIZE, name_color);
+        text.draw_ellipsized(canvas, &entry.name, name_rect, scene.scale.body, name_color);
     }
 }
 
@@ -259,8 +261,8 @@ fn draw_grid(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene, visible:
             let selected = index == nav.cursor;
             if selected {
                 widget::selected_row(canvas, rect, t, scene.shape);
-            } else if scene.hover_row == Some(index) {
-                widget::list_row(canvas, rect, WidgetState::Hover, t, scene.shape);
+            } else {
+                widget::list_row_feedback(canvas, rect, t, scene.shape, scene.rows.get(index));
             }
             let icon_rect = Rect::new(
                 rect.center_x() - GRID_ICON * 0.5,
@@ -280,15 +282,15 @@ fn draw_grid(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene, visible:
             } else {
                 t.on_surface
             };
-            let name = text.ellipsize(&entry.name, label_rect.w, CAPTION_SIZE);
-            let baseline = label_rect.y + text.ascent(CAPTION_SIZE) + 2.0;
-            let width = text.measure(&name, CAPTION_SIZE);
+            let name = text.ellipsize(&entry.name, label_rect.w, scene.scale.label_small);
+            let baseline = label_rect.y + text.ascent(scene.scale.label_small) + 2.0;
+            let width = text.measure(&name, scene.scale.label_small);
             text.draw(
                 canvas,
                 &name,
                 label_rect.x + (label_rect.w - width).max(0.0) * 0.5,
                 baseline,
-                CAPTION_SIZE,
+                scene.scale.label_small,
                 name_color,
             );
         }
@@ -339,13 +341,13 @@ fn draw_status(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         (layout.status.w * 0.6).max(0.0),
         layout.status.h,
     );
-    text.draw_ellipsized(canvas, &path, left, CAPTION_SIZE, t.on_surface_variant);
+    text.draw_ellipsized(canvas, &path, left, scene.scale.label_small, t.on_surface_variant);
 
     let right_text = match &nav.message {
         Some(message) => message.clone(),
         None => format!("{} 项", nav.visible_len()),
     };
-    let width = text.measure(&right_text, CAPTION_SIZE);
+    let width = text.measure(&right_text, scene.scale.label_small);
     let right = Rect::new(
         (layout.status.right() - width - 12.0).max(0.0),
         layout.status.y,
@@ -357,7 +359,7 @@ fn draw_status(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     } else {
         t.on_surface_variant
     };
-    text.draw_ellipsized(canvas, &right_text, right, CAPTION_SIZE, color);
+    text.draw_ellipsized(canvas, &right_text, right, scene.scale.label_small, color);
 }
 
 /// 命中测试：返回 `(行号, 位置号)`。行号是「可见条目」下标，与 [`Nav::cursor`] 同一坐标系。
@@ -440,4 +442,14 @@ pub enum Button {
     Forward,
     Up,
     Search,
+}
+
+impl Button {
+    /// 工具栏按钮全集，反馈进度按下标索引。
+    pub const ALL: [Button; 4] = [Button::Back, Button::Forward, Button::Up, Button::Search];
+
+    /// 在 [`Self::ALL`] 中的下标，未收录的按钮返回 `None`。
+    pub fn index(self) -> Option<usize> {
+        Self::ALL.iter().position(|item| *item == self)
+    }
 }

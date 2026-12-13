@@ -16,12 +16,15 @@ mod quick;
 mod view;
 
 use std::process::{Command, ExitCode};
+use std::time::Instant;
 
 use yl_core::generated::BarFile;
 use yl_core::keymap::{self, NamedKey};
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest, Request, Response};
-use yl_ui::{load_bar, text_engine_for, Frame, Shape, TextEngine, Tokens};
+use yl_ui::{
+    load_bar, text_engine_for, FeedbackSet, Frame, MotionSpec, Shape, TextEngine, Tokens,
+};
 use yl_wayland::{App, Event, InputEvent, LayerOptions, PointerButton, SurfaceId};
 
 use crate::desktop::AppEntry;
@@ -33,6 +36,8 @@ use crate::view::{Panel, View};
 const TICK_VISIBLE_MS: u32 = 200;
 /// 隐藏时的唤醒间隔：只需要及时收到 IPC 指令。
 const TICK_HIDDEN_MS: u32 = 500;
+/// 入场动画期间的唤醒间隔，约 60 fps；动画一停立刻回到事件阻塞。
+const TICK_ANIM_MS: u32 = 16;
 /// 一次最多向 `yld` 取多少条剪贴板历史。
 const CLIPBOARD_LIMIT: usize = 200;
 
@@ -56,6 +61,20 @@ struct PanelApp {
     visible: bool,
     /// Shift 是否按下，用来决定字母大小写。
     shift: bool,
+    /// 最近一次呼出的时刻，用来驱动入场淡入。
+    shown_at: Instant,
+    /// 指针当前悬停的结果行，`None` 表示不在任何行上。
+    hover_row: Option<usize>,
+    /// 指针当前悬停的快捷磁贴。
+    hover_tile: Option<usize>,
+    /// 指针按下时落在的结果行，松手清空。
+    press_row: Option<usize>,
+    /// 指针按下时落在的快捷磁贴，松手清空。
+    press_tile: Option<usize>,
+    /// 结果行的悬停 / 按下进度，让高亮平滑过渡而不是瞬间变色。
+    rows: FeedbackSet,
+    /// 快捷磁贴的悬停 / 按下进度。
+    tiles: FeedbackSet,
 }
 
 impl PanelApp {
@@ -65,6 +84,7 @@ impl PanelApp {
         let entries = load_entries();
         let mut panel = Panel::new(today);
         panel.refilter(&entries);
+        let motion = MotionSpec::from_config(&yl_ui::load_config().motion);
         Self {
             bar,
             tokens,
@@ -73,6 +93,13 @@ impl PanelApp {
             quick: Quick::default(),
             visible: false,
             shift: false,
+            shown_at: Instant::now(),
+            hover_row: None,
+            hover_tile: None,
+            press_row: None,
+            press_tile: None,
+            rows: FeedbackSet::new(motion),
+            tiles: FeedbackSet::new(motion),
         }
     }
 
@@ -103,6 +130,97 @@ impl PanelApp {
             self.refresh_status();
         }
         self.visible = true;
+        self.shown_at = Instant::now();
+        self.hover_row = None;
+        self.hover_tile = None;
+        self.press_row = None;
+        self.press_tile = None;
+        self.rows.clear();
+        self.tiles.clear();
+    }
+
+    /// 当前入场进度；面板隐藏或动画结束后为 1。
+    fn enter(&self, now: Instant) -> f32 {
+        match self.visible {
+            true => paint::enter_progress(self.shown_at, now),
+            false => 1.0,
+        }
+    }
+
+    /// 当前视图可悬停的结果行数，与绘制层的行数保持一致。
+    fn row_count(&self) -> usize {
+        match self.panel.view {
+            View::Launcher => layout::result_rows(self.panel.hits.len()).len(),
+            View::Clipboard => layout::result_rows(self.panel.clipboard.hits.len()).len(),
+            _ => 0,
+        }
+    }
+
+    /// 指针移动到 `(x, y)`：更新悬停目标，返回是否变化。
+    fn on_move(&mut self, x: f32, y: f32) -> bool {
+        let shape = Shape::from_bar(self.bar.island_radius, self.bar.chip_radius);
+        let (row, tile) = match paint::hit_test(&self.panel, shape, x, y) {
+            Click::Row(index) => (Some(index), None),
+            Click::Tile(index) => (None, Some(index)),
+            _ => (None, None),
+        };
+        if row == self.hover_row && tile == self.hover_tile {
+            return false;
+        }
+        self.hover_row = row;
+        self.hover_tile = tile;
+        true
+    }
+
+    /// 指针离开表面：清掉悬停目标。
+    fn on_leave(&mut self) -> bool {
+        self.hover_row.take().is_some() | self.hover_tile.take().is_some()
+    }
+
+    /// 指针按下：记录按下的目标，供松手时清除。
+    fn on_press(&mut self, button: PointerButton, x: f32, y: f32) {
+        if button != PointerButton::Left {
+            return;
+        }
+        let shape = Shape::from_bar(self.bar.island_radius, self.bar.chip_radius);
+        match paint::hit_test(&self.panel, shape, x, y) {
+            Click::Row(index) => {
+                self.press_row = Some(index);
+                self.press_tile = None;
+            }
+            Click::Tile(index) => {
+                self.press_tile = Some(index);
+                self.press_row = None;
+            }
+            _ => {
+                self.press_row = None;
+                self.press_tile = None;
+            }
+        }
+    }
+
+    /// 指针松手：清掉按下状态。
+    fn on_release(&mut self) -> bool {
+        self.press_row.take().is_some() | self.press_tile.take().is_some()
+    }
+
+    /// 把悬停 / 按下目标推给两个进度集，返回是否还有过渡在跑。
+    fn sync_feedback(&mut self, now: Instant) -> bool {
+        let rows = self
+            .rows
+            .sync(self.row_count(), self.hover_row, self.press_row, now);
+        let tiles = self
+            .tiles
+            .sync(self.tile_count(), self.hover_tile, self.press_tile, now);
+        rows || tiles
+    }
+
+    /// 当前视图的快捷磁贴数量，只有快捷设置视图有。
+    fn tile_count(&self) -> usize {
+        match self.panel.view {
+            View::Quick => layout::tiles().len(),
+            _ => 0,
+        }
     }
 
     /// 从 `yld` 拉一次状态快照。
@@ -339,9 +457,14 @@ fn run() -> Result<(), String> {
     let mut dirty = true;
 
     loop {
-        let timeout = match state.visible {
-            true => TICK_VISIBLE_MS,
-            false => TICK_HIDDEN_MS,
+        let now = Instant::now();
+        let enter = state.enter(now);
+        let feedback_animating = state.sync_feedback(now);
+        let animating = enter < 1.0 || feedback_animating;
+        let timeout = match (animating, state.visible) {
+            (true, _) => TICK_ANIM_MS,
+            (false, true) => TICK_VISIBLE_MS,
+            (false, false) => TICK_HIDDEN_MS,
         };
         let events = app.pump(timeout).map_err(|error| error.to_string())?;
 
@@ -360,6 +483,12 @@ fn run() -> Result<(), String> {
                 }
                 ComponentRequest::Hide => {
                     state.visible = false;
+                    state.hover_row = None;
+                    state.hover_tile = None;
+                    state.press_row = None;
+                    state.press_tile = None;
+                    state.rows.clear();
+                    state.tiles.clear();
                     dirty = true;
                 }
                 ComponentRequest::Quit => return Ok(()),
@@ -388,15 +517,32 @@ fn run() -> Result<(), String> {
                 }
                 Event::Input {
                     id,
+                    event: InputEvent::PointerMotion { x, y },
+                } if Some(*id) == surface => {
+                    dirty |= state.on_move(*x as f32, *y as f32);
+                }
+                Event::Input {
+                    id,
+                    event: InputEvent::PointerLeave,
+                } if Some(*id) == surface => {
+                    dirty |= state.on_leave();
+                }
+                Event::Input {
+                    id,
                     event:
                         InputEvent::PointerButton {
                             button,
-                            pressed: true,
+                            pressed,
                             x,
                             y,
                         },
                 } if Some(*id) == surface => {
-                    dirty |= state.on_click(*button, *x, *y);
+                    dirty |= if *pressed {
+                        state.on_press(*button, *x as f32, *y as f32);
+                        state.on_click(*button, *x, *y)
+                    } else {
+                        state.on_release()
+                    };
                 }
                 _ => {}
             }
@@ -425,7 +571,7 @@ fn run() -> Result<(), String> {
         let Some(frame) = frame.as_mut() else {
             continue;
         };
-        if !dirty {
+        if !dirty && !animating {
             continue;
         }
         paint::draw(
@@ -434,6 +580,9 @@ fn run() -> Result<(), String> {
             &state.panel,
             &state.entries,
             &state.quick,
+            enter,
+            &state.rows,
+            &state.tiles,
         );
         let pixels = frame.to_argb8888();
         let Some(id) = surface else {
@@ -449,7 +598,7 @@ fn run() -> Result<(), String> {
 
 /// 建一个居中浮层。
 fn create_layer(app: &mut App, height: u32) -> Result<SurfaceId, String> {
-    let options = LayerOptions::panel(layout::WIDTH, height);
+    let options = LayerOptions::panel(layout::surface_width(), height);
     app.create_layer(&options).map_err(|error| error.to_string())
 }
 
@@ -464,7 +613,7 @@ fn needs_layer(app: &App, surface: Option<SurfaceId>, height: u32) -> bool {
 /// 纯尺寸判定：抽出来是为了不连合成器也能单测。
 fn needs_layer_for_size(size: Option<(u32, u32)>, height: u32) -> bool {
     match size {
-        Some((width, current)) => width != layout::WIDTH || current != height,
+        Some((width, current)) => width != layout::surface_width() || current != height,
         None => true,
     }
 }
@@ -680,14 +829,140 @@ mod tests {
     }
 
     #[test]
+    fn hover_moves_across_rows() {
+        let mut state = state();
+        let rows = layout::result_rows(state.panel.hits.len());
+        if rows.len() < 2 {
+            return;
+        }
+        assert_eq!(state.hover_row, None);
+        assert!(state.on_move(rows[0].center_x(), rows[0].center_y()));
+        assert_eq!(state.hover_row, Some(0));
+        // 同一行再移动不算变化，避免每帧都标脏
+        assert!(!state.on_move(rows[0].center_x() + 2.0, rows[0].center_y()));
+        assert!(state.on_move(rows[1].center_x(), rows[1].center_y()));
+        assert_eq!(state.hover_row, Some(1));
+        // 移到空白处应清空悬停
+        assert!(state.on_move(4.0, 4.0));
+        assert_eq!(state.hover_row, None);
+    }
+
+    #[test]
+    fn pointer_leave_clears_hover() {
+        let mut state = state();
+        let rows = layout::result_rows(state.panel.hits.len());
+        if rows.is_empty() {
+            return;
+        }
+        state.on_move(rows[0].center_x(), rows[0].center_y());
+        assert_eq!(state.hover_row, Some(0));
+        assert!(state.on_leave());
+        assert_eq!(state.hover_row, None);
+        // 已经离开后再离开不该重复标脏
+        assert!(!state.on_leave());
+    }
+
+    #[test]
+    fn row_count_tracks_view() {
+        let mut state = state();
+        assert_eq!(
+            state.row_count(),
+            layout::result_rows(state.panel.hits.len()).len()
+        );
+        state.panel.show(View::Calendar);
+        assert_eq!(state.row_count(), 0, "日历没有可悬停的行");
+        state.panel.show(View::Clipboard);
+        assert_eq!(state.row_count(), 0, "剪贴板为空时没有行");
+    }
+
+    #[test]
+    fn show_resets_hover_state() {
+        let mut state = state();
+        let rows = layout::result_rows(state.panel.hits.len());
+        if rows.is_empty() {
+            return;
+        }
+        state.on_move(rows[0].center_x(), rows[0].center_y());
+        state.on_press(PointerButton::Left, rows[0].center_x(), rows[0].center_y());
+        state.show(View::Launcher);
+        assert_eq!(state.hover_row, None, "呼出时应清掉残留悬停");
+        assert_eq!(state.press_row, None, "呼出时应清掉残留按下");
+    }
+
+    #[test]
+    fn press_and_release_track_pointer_target() {
+        let mut state = state();
+        let rows = layout::result_rows(state.panel.hits.len());
+        if rows.is_empty() {
+            return;
+        }
+        let row = rows[0];
+        state.on_press(PointerButton::Left, row.center_x(), row.center_y());
+        assert_eq!(state.press_row, Some(0));
+        assert!(state.on_release(), "松手应清掉按下状态");
+        assert_eq!(state.press_row, None);
+        assert!(!state.on_release(), "重复松手不该重复标脏");
+    }
+
+    #[test]
+    fn right_press_does_not_mark_pressed() {
+        let mut state = state();
+        let rows = layout::result_rows(state.panel.hits.len());
+        if rows.is_empty() {
+            return;
+        }
+        let row = rows[0];
+        state.on_press(PointerButton::Right, row.center_x(), row.center_y());
+        assert_eq!(state.press_row, None, "右键不参与按下反馈");
+    }
+
+    #[test]
+    fn tile_hover_and_press_are_tracked() {
+        let mut state = state();
+        state.panel.show(View::Quick);
+        let tiles = layout::tiles();
+        let first = tiles[0];
+        assert!(state.on_move(first.center_x(), first.center_y()));
+        assert_eq!(state.hover_tile, Some(0));
+        assert_eq!(state.hover_row, None, "磁贴悬停不该串到结果行");
+        state.on_press(PointerButton::Left, first.center_x(), first.center_y());
+        assert_eq!(state.press_tile, Some(0));
+        assert_eq!(state.tile_count(), tiles.len());
+    }
+
+    #[test]
+    fn feedback_settles_and_stops_requesting_frames() {
+        let mut state = state();
+        let rows = layout::result_rows(state.panel.hits.len());
+        if rows.is_empty() {
+            return;
+        }
+        let row = rows[0];
+        state.on_move(row.center_x(), row.center_y());
+        let mut now = Instant::now();
+        // 悬停刚建立时应请求下一帧
+        assert!(state.sync_feedback(now));
+        // 按动画帧率推进，进度收敛后应立刻停止请求帧
+        let mut animating = true;
+        let mut frames = 0;
+        while animating && frames < 120 {
+            now += std::time::Duration::from_millis(16);
+            animating = state.sync_feedback(now);
+            frames += 1;
+        }
+        assert!(!animating, "{frames} 帧后仍未收敛");
+        assert_eq!(state.rows.get(0).hover, 1.0);
+    }
+
+    #[test]
     fn needs_layer_without_surface() {
         assert!(needs_layer_for_size(None, 100));
         // 尺寸没变就不必重建 layer
-        assert!(!needs_layer_for_size(Some((layout::WIDTH, 100)), 100));
+        assert!(!needs_layer_for_size(Some((layout::surface_width(), 100)), 100));
         // 高度变了要重建
-        assert!(needs_layer_for_size(Some((layout::WIDTH, 100)), 200));
+        assert!(needs_layer_for_size(Some((layout::surface_width(), 100)), 200));
         // 宽度对不上也要重建
-        assert!(needs_layer_for_size(Some((layout::WIDTH - 1, 100)), 100));
+        assert!(needs_layer_for_size(Some((layout::surface_width() - 1, 100)), 100));
     }
 
     #[test]

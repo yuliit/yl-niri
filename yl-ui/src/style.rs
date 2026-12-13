@@ -197,6 +197,26 @@ impl Tokens {
         }
     }
 
+    /// 按悬停 / 按下进度混合出一层状态覆盖色。
+    ///
+    /// 悬停走满时是 `Hover` 的浓度，再叠满按下时补到 `Press` 的浓度，
+    /// 因此中间进度也是连续变化的，不会出现「悬停 8% 忽然跳到 12%」的台阶。
+    pub fn feedback_overlay(&self, hover: f32, press: f32) -> Color {
+        self.feedback_layer(self.on_surface, hover, press)
+    }
+
+    /// 以指定颜色为基的反馈覆盖色。
+    ///
+    /// 主色实心控件（磁贴、填充按钮）需要白色系的状态层，否则覆盖层会把
+    /// 主色压暗成脏色；其余控件用默认的表面色即可。
+    pub fn feedback_layer(&self, base: Color, hover: f32, press: f32) -> Color {
+        let hover = hover.clamp(0.0, 1.0) as f64;
+        let press = press.clamp(0.0, 1.0) as f64;
+        let layer = layer_opacity(InteractionState::Hover).unwrap_or(0.0);
+        let extra = (layer_opacity(InteractionState::Press).unwrap_or(0.0) - layer).max(0.0);
+        base.with_alpha(layer * hover + extra * press)
+    }
+
     /// 分隔线。
     pub fn divider(&self) -> Color {
         self.outline_variant.with_alpha(0.6)
@@ -257,6 +277,9 @@ impl Shape {
 }
 
 /// 字号阶梯，以状态栏字号为基准推导。
+///
+/// 新增字段在末尾，`from_base` 是唯一构造入口，外部组件只读不建，因此扩展
+/// 不会破坏现有调用方。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TypeScale {
     pub label_small: f32,
@@ -264,6 +287,12 @@ pub struct TypeScale {
     pub body: f32,
     pub title: f32,
     pub headline: f32,
+    /// 窗口级大标题（设置页、播放器标题栏）。
+    pub display: f32,
+    /// 标题下方的副标题。
+    pub subtitle: f32,
+    /// 注释级最小字号。
+    pub caption: f32,
 }
 
 impl TypeScale {
@@ -275,7 +304,123 @@ impl TypeScale {
             body: base,
             title: (base * 1.15).round(),
             headline: (base * 1.35).round(),
+            display: (base * 1.7).round(),
+            subtitle: (base * 0.92).round().max(9.0),
+            caption: (base * 0.75).round().max(8.0),
         }
+    }
+
+    /// 单行文本的建议行高：正文 1.45 倍，标题 1.2 倍。
+    pub fn line_height(&self, size: f32, heading: bool) -> f32 {
+        size * if heading { 1.2 } else { 1.45 }
+    }
+}
+
+/// 间距刻度：4 的倍数，所有内边距与间隔都应取自这里。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spacing {
+    pub xxs: f32,
+    pub xs: f32,
+    pub sm: f32,
+    pub md: f32,
+    pub lg: f32,
+    pub xl: f32,
+    pub xxl: f32,
+}
+
+impl Spacing {
+    /// 标准 4 点刻度。
+    pub const fn standard() -> Self {
+        Self {
+            xxs: 4.0,
+            xs: 8.0,
+            sm: 12.0,
+            md: 16.0,
+            lg: 24.0,
+            xl: 32.0,
+            xxl: 48.0,
+        }
+    }
+
+    /// 以某个基准步长推导整套刻度（基准最小 2）。
+    pub fn from_step(step: f32) -> Self {
+        let s = step.max(2.0);
+        Self {
+            xxs: s,
+            xs: s * 2.0,
+            sm: s * 3.0,
+            md: s * 4.0,
+            lg: s * 6.0,
+            xl: s * 8.0,
+            xxl: s * 12.0,
+        }
+    }
+}
+
+/// 单层投影参数。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shadow {
+    /// 模糊半径（向外扩散的像素）。
+    pub blur: f32,
+    /// 向下偏移。
+    pub offset_y: f32,
+    /// 阴影最大不透明度。
+    pub alpha: f64,
+}
+
+/// 层级令牌：把 M3 elevation 映射成可绘制的投影参数。
+///
+/// M3 本身用「色调叠加」表达层级，但那在深色主题上几乎看不出层次。
+/// 这里保留 `Tokens::elevated` 的色调叠加，同时补一层真实投影，让浮层与
+/// 背景能拉开距离。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Elevation {
+    pub level0: Shadow,
+    pub level1: Shadow,
+    pub level2: Shadow,
+    pub level3: Shadow,
+    pub level4: Shadow,
+    pub level5: Shadow,
+}
+
+impl Elevation {
+    /// 标准投影刻度。
+    pub const fn standard() -> Self {
+        Self {
+            level0: Shadow { blur: 0.0, offset_y: 0.0, alpha: 0.0 },
+            level1: Shadow { blur: 4.0, offset_y: 2.0, alpha: 0.28 },
+            level2: Shadow { blur: 8.0, offset_y: 3.0, alpha: 0.30 },
+            level3: Shadow { blur: 16.0, offset_y: 6.0, alpha: 0.32 },
+            level4: Shadow { blur: 24.0, offset_y: 8.0, alpha: 0.34 },
+            level5: Shadow { blur: 32.0, offset_y: 12.0, alpha: 0.36 },
+        }
+    }
+
+    /// 按层级取投影；越界按最近档。
+    pub fn level(&self, level: u8) -> Shadow {
+        match level {
+            0 => self.level0,
+            1 => self.level1,
+            2 => self.level2,
+            3 => self.level3,
+            4 => self.level4,
+            _ => self.level5,
+        }
+    }
+}
+
+impl Tokens {
+    /// 某一层级的投影颜色：深色主题用纯黑，浅色主题用深灰。
+    pub fn shadow_color(&self, shadow: Shadow) -> Color {
+        let dark = self.surface_luminance() < 0.5;
+        let base = if dark { Color::BLACK } else { Color::rgb(40, 40, 48) };
+        base.with_alpha(shadow.alpha)
+    }
+
+    /// 粗略判断当前主题明暗：用表面色的加权亮度。
+    pub fn surface_luminance(&self) -> f32 {
+        let c = self.surface;
+        0.299 * c.r as f32 / 255.0 + 0.587 * c.g as f32 / 255.0 + 0.114 * c.b as f32 / 255.0
     }
 }
 

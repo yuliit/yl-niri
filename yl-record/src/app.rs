@@ -13,7 +13,9 @@ use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
-use yl_ui::{load_config, palette_from, text_engine_for, Frame, Shape, TextEngine, Tokens};
+use yl_ui::{
+    load_config, palette_from, text_engine_for, Frame, Shape, TextEngine, Tokens, TypeScale,
+};
 use yl_wayland::{App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions};
 
 use crate::capture::{self, Capture};
@@ -32,12 +34,14 @@ struct RecordApp {
     config: Config,
     tokens: Tokens,
     shape: Shape,
+    scale: TypeScale,
     font: String,
     size: (u32, u32),
     session: Session,
     capture: Capture,
     path: Option<PathBuf>,
     message: Option<String>,
+    hover_close: bool,
     quit: bool,
 }
 
@@ -49,6 +53,7 @@ impl RecordApp {
         let mut app = Self {
             session: Session::new(config.record.fps),
             shape: Shape::from_bar(config.bar.island_radius, config.bar.chip_radius),
+            scale: TypeScale::from_base(config.bar.font_size),
             font: config.bar.font.clone(),
             config,
             tokens,
@@ -56,6 +61,7 @@ impl RecordApp {
             capture: Capture::new(),
             path: None,
             message: None,
+            hover_close: false,
             quit: false,
         };
         if let Some(arg) = std::env::args().nth(1) {
@@ -73,6 +79,7 @@ impl RecordApp {
         let palette = palette_from(&self.config);
         self.tokens = Tokens::from_palette(&palette);
         self.shape = Shape::from_bar(self.config.bar.island_radius, self.config.bar.chip_radius);
+        self.scale = TypeScale::from_base(self.config.bar.font_size);
         self.font = self.config.bar.font.clone();
         self.session.set_fps(self.config.record.fps);
     }
@@ -255,16 +262,29 @@ impl RecordApp {
         }
         let (x, y) = (x as f32, y as f32);
         let layout = self.layout();
+        if layout::close_at(&layout, x, y) {
+            self.quit = true;
+            return true;
+        }
         match layout::button_at(&layout, x, y) {
             Some(button) => self.activate(button),
             None => false,
         }
     }
 
+    fn on_motion(&mut self, x: f64, y: f64) -> bool {
+        let (x, y) = (x as f32, y as f32);
+        let hover = layout::close_at(&self.layout(), x, y);
+        let changed = hover != self.hover_close;
+        self.hover_close = hover;
+        changed
+    }
+
     fn scene<'a>(&'a self) -> Scene<'a> {
         Scene {
             tokens: &self.tokens,
             shape: &self.shape,
+            scale: self.scale,
             layout: self.layout(),
             state: self.session.state(),
             elapsed: self.session.elapsed(),
@@ -272,6 +292,7 @@ impl RecordApp {
             pulse: self.session.pulse(),
             format: self.config.record.format,
             message: self.message.as_deref(),
+            hover_close: self.hover_close,
         }
     }
 }
@@ -372,6 +393,12 @@ fn main_loop() -> Result<(), String> {
                         false
                     };
                 }
+                Event::Input {
+                    id,
+                    event: InputEvent::PointerMotion { x, y },
+                } if Some(*id) == surface => {
+                    dirty |= state.on_motion(*x, *y);
+                }
                 _ => {}
             }
         }
@@ -429,6 +456,7 @@ mod tests {
         RecordApp {
             session: Session::new(config.record.fps),
             shape: Shape::from_bar(config.bar.island_radius, config.bar.chip_radius),
+            scale: TypeScale::from_base(config.bar.font_size),
             font: config.bar.font.clone(),
             config,
             tokens,
@@ -436,6 +464,7 @@ mod tests {
             capture: Capture::new(),
             path: None,
             message: None,
+            hover_close: false,
             quit: false,
         }
     }

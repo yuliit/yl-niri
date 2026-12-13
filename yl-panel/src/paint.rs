@@ -8,8 +8,8 @@ use yl_core::civil::YearMonth;
 use yl_core::generated::BarFile;
 use yl_ui::geom::Rect;
 use yl_ui::{
-    hit, icon, radius_all, widget, Canvas, Color, Frame, Shape, TextEngine, Tokens, TypeScale,
-    WidgetState,
+    hit, icon, radius_all, widget, Canvas, Color, Elevation, FeedbackSet, Frame, Shape,
+    TextEngine, Tokens, TypeScale, WidgetState,
 };
 
 use crate::desktop::AppEntry;
@@ -20,13 +20,28 @@ use crate::view::{Panel, View};
 /// 底板不透明度。
 pub const PANEL_ALPHA: f64 = 0.97;
 
-/// 画一帧面板。
+/// 入场动画时长（毫秒）。
+pub const ENTER_MS: u64 = 180;
+
+/// 入场进度：`ease-out-cubic`，`now` 距 `shown_at` 满 [`ENTER_MS`] 后恒为 1。
+pub fn enter_progress(shown_at: std::time::Instant, now: std::time::Instant) -> f32 {
+    let elapsed = now.saturating_duration_since(shown_at).as_millis() as f32;
+    yl_ui::Easing::EaseOutCubic.apply(elapsed / ENTER_MS as f32)
+}
+
+/// 画一帧面板；`enter` 是入场进度（0..1），整块面板按它淡入。
+///
+/// `rows` / `tiles` 是结果行与快捷磁贴的反馈进度，按下标对应位置；
+/// 两个进度集都为空时绘制结果与静止态一致。
 pub fn draw(
     frame: &mut Frame,
     bar: &BarFile,
     panel: &Panel,
     entries: &[AppEntry],
     quick: &Quick,
+    enter: f32,
+    rows: &FeedbackSet,
+    tiles: &FeedbackSet,
 ) {
     let Frame {
         canvas,
@@ -36,23 +51,34 @@ pub fn draw(
     } = frame;
     let tokens: &Tokens = tokens;
     canvas.clear(Color::TRANSPARENT);
+    canvas.set_opacity(enter.clamp(0.0, 1.0));
 
     let shape = Shape::from_bar(bar.island_radius, bar.chip_radius);
     let scale = TypeScale::from_base(bar.font_size);
 
     let bounds = Rect::new(
-        0.0,
-        0.0,
+        layout::SHADOW,
+        layout::SHADOW,
         layout::WIDTH as f32,
-        layout::height(panel) as f32,
+        (layout::height(panel) as f32) - layout::SHADOW * 2.0,
+    );
+    let shadow = Elevation::standard().level(3);
+    canvas.soft_shadow(
+        bounds,
+        radius_all(shape.extra_large),
+        shadow.blur,
+        shadow.offset_y,
+        tokens.shadow_color(shadow),
     );
     draw_surface(canvas, tokens, shape, bounds);
 
     match panel.view {
-        View::Launcher => draw_launcher(canvas, text, tokens, shape, scale, panel, entries),
+        View::Launcher => {
+            draw_launcher(canvas, text, tokens, shape, scale, panel, entries, rows)
+        }
         View::Calendar => draw_calendar(canvas, text, tokens, shape, scale, panel),
-        View::Quick => draw_quick(canvas, text, tokens, shape, scale, quick),
-        View::Clipboard => draw_clipboard(canvas, text, tokens, shape, scale, panel),
+        View::Quick => draw_quick(canvas, text, tokens, shape, scale, quick, tiles),
+        View::Clipboard => draw_clipboard(canvas, text, tokens, shape, scale, panel, rows),
     }
 }
 
@@ -70,6 +96,7 @@ fn draw_surface(canvas: &mut Canvas, tokens: &Tokens, shape: Shape, rect: Rect) 
 
 // ---------------------------------------------------------------- 启动器
 
+#[allow(clippy::too_many_arguments)]
 fn draw_launcher(
     canvas: &mut Canvas,
     text: &mut TextEngine,
@@ -78,6 +105,7 @@ fn draw_launcher(
     scale: TypeScale,
     panel: &Panel,
     entries: &[AppEntry],
+    rows: &FeedbackSet,
 ) {
     draw_search(
         canvas,
@@ -89,8 +117,8 @@ fn draw_launcher(
         "搜索应用…",
     );
 
-    let rows = layout::result_rows(panel.hits.len());
-    for (position, row) in rows.iter().enumerate() {
+    let row_rects = layout::result_rows(panel.hits.len());
+    for (position, row) in row_rects.iter().enumerate() {
         let Some(hit) = panel.hits.get(position) else {
             break;
         };
@@ -99,7 +127,7 @@ fn draw_launcher(
         // 行内边距由控件层给出，和搜索框、按钮共用同一套规范
         let content = match selected {
             true => widget::selected_row(canvas, *row, tokens, &shape),
-            false => widget::list_row(canvas, *row, WidgetState::Rest, tokens, &shape),
+            false => widget::list_row_feedback(canvas, *row, tokens, &shape, rows.get(position)),
         };
         draw_row(canvas, text, tokens, shape, scale, content, entry, hit, selected);
     }
@@ -169,6 +197,7 @@ fn draw_clipboard(
     shape: Shape,
     scale: TypeScale,
     panel: &Panel,
+    rows: &FeedbackSet,
 ) {
     let clipboard = &panel.clipboard;
     draw_search(
@@ -181,8 +210,8 @@ fn draw_clipboard(
         "搜索剪贴板…",
     );
 
-    let rows = layout::result_rows(clipboard.hits.len());
-    for (position, row) in rows.iter().enumerate() {
+    let row_rects = layout::result_rows(clipboard.hits.len());
+    for (position, row) in row_rects.iter().enumerate() {
         let Some(index) = clipboard.hits.get(position).copied() else {
             break;
         };
@@ -196,7 +225,7 @@ fn draw_clipboard(
         };
         let inner = match selected {
             true => widget::selected_row(canvas, *row, tokens, &shape),
-            false => widget::list_row(canvas, *row, WidgetState::Rest, tokens, &shape),
+            false => widget::list_row_feedback(canvas, *row, tokens, &shape, rows.get(position)),
         };
         text.draw_ellipsized(canvas, &single_line(entry), inner, scale.label, color);
     }
@@ -405,17 +434,18 @@ fn draw_quick(
     shape: Shape,
     scale: TypeScale,
     quick: &Quick,
+    tiles: &FeedbackSet,
 ) {
-    let tiles = quick.tiles();
-    for (rect, tile) in layout::tiles().into_iter().zip(tiles) {
+    let items = quick.tiles();
+    for (index, (rect, tile)) in layout::tiles().into_iter().zip(items).enumerate() {
         // 磁贴的底色与前景色由控件层成对给出，启用/未启用都保证内容区一致
-        let (content, fg) = widget::tile(
+        let (content, fg) = widget::tile_feedback(
             canvas,
             rect,
             tile.active,
-            WidgetState::Rest,
             tokens,
             &shape,
+            tiles.get(index),
         );
         let label_rect = Rect::new(content.x, content.y, content.w, content.h * 0.48);
         text.draw_ellipsized(canvas, &tile.label, label_rect, scale.label, fg);
@@ -521,12 +551,18 @@ mod tests {
     use std::path::PathBuf;
 
     use crate::view::{filter, Hit};
+    use yl_ui::MotionSpec;
+
+    /// 静止态反馈集：所有控件都不悬停、不按下。
+    fn rest() -> FeedbackSet {
+        FeedbackSet::new(MotionSpec::still())
+    }
 
     fn frame(height: u32) -> Frame {
         let bar = yl_ui::load_bar();
         let tokens = Tokens::from_bar(&bar.colors, PANEL_ALPHA, 1.0);
         Frame::new(
-            layout::WIDTH,
+            layout::surface_width(),
             height,
             tokens,
             yl_ui::text_engine_for(&bar.font),
@@ -567,7 +603,16 @@ mod tests {
     fn launcher_paints_pixels() {
         let (panel, entries) = panel_with_hits();
         let mut frame = frame(layout::height(&panel));
-        draw(&mut frame, &yl_ui::load_bar(), &panel, &entries, &Quick::default());
+        draw(
+            &mut frame,
+            &yl_ui::load_bar(),
+            &panel,
+            &entries,
+            &Quick::default(),
+            1.0,
+            &rest(),
+            &rest(),
+        );
         assert!(frame.to_argb8888().iter().skip(3).step_by(4).any(|a| *a > 0));
     }
 
@@ -576,7 +621,16 @@ mod tests {
         let (mut panel, entries) = panel_with_hits();
         panel.show(View::Calendar);
         let mut frame = frame(layout::height(&panel));
-        draw(&mut frame, &yl_ui::load_bar(), &panel, &entries, &Quick::default());
+        draw(
+            &mut frame,
+            &yl_ui::load_bar(),
+            &panel,
+            &entries,
+            &Quick::default(),
+            1.0,
+            &rest(),
+            &rest(),
+        );
         assert!(frame.to_argb8888().iter().skip(3).step_by(4).any(|a| *a > 0));
     }
 
@@ -585,7 +639,16 @@ mod tests {
         let (mut panel, entries) = panel_with_hits();
         panel.show(View::Quick);
         let mut frame = frame(layout::height(&panel));
-        draw(&mut frame, &yl_ui::load_bar(), &panel, &entries, &Quick::default());
+        draw(
+            &mut frame,
+            &yl_ui::load_bar(),
+            &panel,
+            &entries,
+            &Quick::default(),
+            1.0,
+            &rest(),
+            &rest(),
+        );
         assert!(frame.to_argb8888().iter().skip(3).step_by(4).any(|a| *a > 0));
     }
 
@@ -598,13 +661,90 @@ mod tests {
             "第二条".into(),
         ]);
         let mut frame = frame(layout::height(&panel));
-        draw(&mut frame, &yl_ui::load_bar(), &panel, &entries, &Quick::default());
+        draw(
+            &mut frame,
+            &yl_ui::load_bar(),
+            &panel,
+            &entries,
+            &Quick::default(),
+            1.0,
+            &rest(),
+            &rest(),
+        );
         assert!(frame.to_argb8888().iter().skip(3).step_by(4).any(|a| *a > 0));
     }
 
     fn shape() -> Shape {
         let bar = yl_ui::load_bar();
         Shape::from_bar(bar.island_radius, bar.chip_radius)
+    }
+
+    #[test]
+    fn enter_progress_fades_from_zero_to_one() {
+        let shown = std::time::Instant::now();
+        assert_eq!(enter_progress(shown, shown), 0.0);
+        let done = shown + std::time::Duration::from_millis(ENTER_MS);
+        assert_eq!(enter_progress(shown, done), 1.0);
+        // 中途应严格介于两端之间
+        let mid = shown + std::time::Duration::from_millis(ENTER_MS / 2);
+        let value = enter_progress(shown, mid);
+        assert!(value > 0.0 && value < 1.0, "实际：{value}");
+    }
+
+    #[test]
+    fn zero_enter_paints_nothing_visible() {
+        let (panel, entries) = panel_with_hits();
+        let mut frame = frame(layout::height(&panel));
+        draw(
+            &mut frame,
+            &yl_ui::load_bar(),
+            &panel,
+            &entries,
+            &Quick::default(),
+            0.0,
+            &rest(),
+            &rest(),
+        );
+        assert!(frame
+            .to_argb8888()
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .all(|a| *a == 0));
+    }
+
+    #[test]
+    fn hover_progress_changes_row_pixels() {
+        let (panel, entries) = panel_with_hits();
+        let height = layout::height(&panel);
+        let rows = layout::result_rows(panel.hits.len());
+        assert!(rows.len() >= 2, "需要至少两行才能避开选中行");
+
+        let mut cold = frame(height);
+        draw(&mut cold, &yl_ui::load_bar(), &panel, &entries, &Quick::default(), 1.0, &rest(), &rest());
+
+        // 悬停第二行：首行是选中态，不参与悬停淡入
+        let mut hovered = frame(height);
+        let mut rows_fb = FeedbackSet::new(MotionSpec::still());
+        rows_fb.sync(rows.len(), Some(1), None, std::time::Instant::now());
+        draw(
+            &mut hovered,
+            &yl_ui::load_bar(),
+            &panel,
+            &entries,
+            &Quick::default(),
+            1.0,
+            &rows_fb,
+            &rest(),
+        );
+
+        let changed = cold
+            .to_argb8888()
+            .iter()
+            .zip(hovered.to_argb8888().iter())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(changed > 0, "悬停进度应改变未选中行的像素");
     }
 
     #[test]

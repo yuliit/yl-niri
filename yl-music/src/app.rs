@@ -17,7 +17,8 @@ use yl_core::png::{self, Image};
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
 use yl_ui::{
-    load_config, palette_from, text_engine_for, Color, Frame, Shape, TextEngine, Tokens,
+    load_config, palette_from, text_engine_for, Color, Feedback, FeedbackSet, Frame, HoverSet,
+    MotionSpec, Shape, TextEngine, Tokens, TypeScale,
 };
 use yl_wayland::{App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions};
 
@@ -48,6 +49,7 @@ struct MusicApp {
     config: yl_core::config::Config,
     tokens: Tokens,
     shape: Shape,
+    scale: TypeScale,
     font: String,
     size: (u32, u32),
     player: Player,
@@ -61,6 +63,15 @@ struct MusicApp {
     pcm: Option<wav::Pcm>,
     fed: usize,
     drag_progress: bool,
+    hover_close: bool,
+    hover_tab: Option<Tab>,
+    hover_control: Option<Control>,
+    hover_row: Option<usize>,
+    pressed_control: Option<Control>,
+    pressed_row: Option<usize>,
+    top_hover: HoverSet,
+    bar_fb: FeedbackSet,
+    row_fb: FeedbackSet,
     file_mode: bool,
     audio_ok: bool,
     quit: bool,
@@ -71,6 +82,7 @@ impl MusicApp {
         let config = load_config();
         let palette = palette_from(&config);
         let tokens = Tokens::from_palette(&palette);
+        let motion = MotionSpec::from_config(&config.motion);
         let mut app = Self {
             tab: tab_from_view(config.music.view),
             spectrum: Spectrum::new(
@@ -80,6 +92,7 @@ impl MusicApp {
             accent: tokens.primary,
             tokens,
             shape: Shape::from_bar(config.bar.island_radius, config.bar.chip_radius),
+            scale: TypeScale::from_base(config.bar.font_size),
             font: config.bar.font.clone(),
             config,
             size: (WIDTH, HEIGHT),
@@ -91,6 +104,15 @@ impl MusicApp {
             pcm: None,
             fed: 0,
             drag_progress: false,
+            hover_close: false,
+            hover_tab: None,
+            hover_control: None,
+            hover_row: None,
+            pressed_control: None,
+            pressed_row: None,
+            top_hover: HoverSet::new(motion),
+            bar_fb: FeedbackSet::new(motion),
+            row_fb: FeedbackSet::new(motion),
             file_mode: false,
             audio_ok: false,
             quit: false,
@@ -117,6 +139,10 @@ impl MusicApp {
             self.config.music.spectrum_bars as usize,
             self.config.music.spectrum_decay as f32,
         );
+        let motion = MotionSpec::from_config(&self.config.motion);
+        self.top_hover = HoverSet::new(motion);
+        self.bar_fb = FeedbackSet::new(motion);
+        self.row_fb = FeedbackSet::new(motion);
         let root = paths::expand_tilde(&self.config.music.library);
         self.rescan(&root);
     }
@@ -494,7 +520,17 @@ impl MusicApp {
         }
         let (x, y) = (x as f32, y as f32);
         let layout = self.layout();
+        self.pressed_control = layout::control_at(&layout, x, y);
+        self.pressed_row = if self.tab == Tab::List {
+            layout::row_at(&layout, x, y)
+        } else {
+            None
+        };
 
+        if layout::close_at(&layout, x, y) {
+            self.quit = true;
+            return true;
+        }
         if let Some(tab) = layout::tab_at(&layout, x, y) {
             if tab == self.tab {
                 return false;
@@ -522,18 +558,39 @@ impl MusicApp {
         false
     }
 
-    fn on_motion(&mut self, x: f64, _y: f64) -> bool {
-        if !self.drag_progress {
-            return false;
-        }
+    fn on_motion(&mut self, x: f64, y: f64) -> bool {
         let layout = self.layout();
-        self.seek_to(layout::progress_at(&layout, x as f32));
-        true
+        let (x, y) = (x as f32, y as f32);
+        let close = layout::close_at(&layout, x, y);
+        let tab = layout::tab_at(&layout, x, y);
+        let control = layout::control_at(&layout, x, y);
+        let row = if self.tab == Tab::List {
+            layout::row_at(&layout, x, y)
+        } else {
+            None
+        };
+        let changed = close != self.hover_close
+            || tab != self.hover_tab
+            || control != self.hover_control
+            || row != self.hover_row;
+        self.hover_close = close;
+        self.hover_tab = tab;
+        self.hover_control = control;
+        self.hover_row = row;
+        if self.drag_progress {
+            self.seek_to(layout::progress_at(&layout, x));
+            return true;
+        }
+        changed
     }
 
     fn on_release(&mut self) -> bool {
-        let was = self.drag_progress;
+        let was = self.drag_progress
+            || self.pressed_control.is_some()
+            || self.pressed_row.is_some();
         self.drag_progress = false;
+        self.pressed_control = None;
+        self.pressed_row = None;
         was
     }
 
@@ -598,6 +655,7 @@ impl MusicApp {
         Scene {
             tokens: &self.tokens,
             shape: &self.shape,
+            scale: self.scale,
             layout: self.layout(),
             tab: self.tab,
             title,
@@ -617,7 +675,46 @@ impl MusicApp {
             accent: self.accent,
             cover: self.cover.as_ref(),
             message: self.message.as_deref(),
+            close: Feedback {
+                hover: self.top_hover.value(0),
+                press: 0.0,
+            },
+            tabs: self.top_hover.values().get(1..).unwrap_or(&[]),
+            controls: &self.bar_fb,
+            row_feedback: &self.row_fb,
         }
+    }
+
+    /// 把指针落点推给各进度集，返回是否还有过渡在跑。
+    fn sync_feedback(&mut self, now: Instant) -> bool {
+        let hovered = if self.hover_close {
+            Some(0)
+        } else {
+            self.hover_tab
+                .and_then(|tab| Tab::ALL.iter().position(|item| *item == tab))
+                .map(|index| index + 1)
+        };
+        let top = self.top_hover.sync(Tab::ALL.len() + 1, hovered, now);
+
+        let hovered_control = self
+            .hover_control
+            .and_then(|control| Control::ALL.iter().position(|item| *item == control));
+        let pressed_control = self
+            .pressed_control
+            .and_then(|control| Control::ALL.iter().position(|item| *item == control));
+        let bar = self
+            .bar_fb
+            .sync(Control::ALL.len(), hovered_control, pressed_control, now);
+
+        let rows = if self.tab == Tab::List {
+            layout::visible_rows(&self.layout())
+        } else {
+            0
+        };
+        let row = self
+            .row_fb
+            .sync(rows, self.hover_row, self.pressed_row, now);
+        top || bar || row
     }
 }
 
@@ -743,7 +840,8 @@ fn main_loop() -> Result<(), String> {
         let now = Instant::now();
         let dt = now.saturating_duration_since(last).as_secs_f64();
         last = now;
-        let animating = state.tick(dt);
+        let mut animating = state.tick(dt);
+        animating |= state.sync_feedback(now);
 
         let Some(frame) = frame.as_mut() else {
             continue;
@@ -800,6 +898,7 @@ mod tests {
             config,
             tokens,
             shape: Shape::from_bar(16, 12),
+            scale: TypeScale::from_base(13),
             font: String::from("sans"),
             size: (WIDTH, HEIGHT),
             player: Player::new(Queue::new(vec![track])),
@@ -813,6 +912,15 @@ mod tests {
             pcm: None,
             fed: 0,
             drag_progress: false,
+            hover_close: false,
+            hover_tab: None,
+            hover_control: None,
+            hover_row: None,
+            pressed_control: None,
+            pressed_row: None,
+            top_hover: HoverSet::new(MotionSpec::still()),
+            bar_fb: FeedbackSet::new(MotionSpec::still()),
+            row_fb: FeedbackSet::new(MotionSpec::still()),
             file_mode: false,
             audio_ok: false,
             quit: false,
@@ -885,6 +993,35 @@ mod tests {
             rect.center_y() as f64
         ));
         assert_eq!(app.player.queue.index(), 1);
+    }
+
+    #[test]
+    fn hover_moves_top_bar_progress() {
+        let mut app = test_app();
+        let rects = layout::tab_rects(&app.layout());
+        let (_, rect) = rects[2];
+        assert!(app.on_motion(rect.center_x() as f64, rect.center_y() as f64));
+        app.sync_feedback(Instant::now());
+        assert_eq!(app.top_hover.value(3), 1.0, "第三个标签应完全悬停");
+        assert_eq!(app.top_hover.value(0), 0.0, "关闭按钮不应被点亮");
+    }
+
+    #[test]
+    fn press_marks_control_until_release() {
+        let mut app = test_app();
+        let (_, rect) = layout::control_rects(&app.layout())[1];
+        assert!(app.on_click(
+            PointerButton::Left,
+            rect.center_x() as f64,
+            rect.center_y() as f64
+        ));
+        assert_eq!(app.pressed_control, Some(Control::Play));
+        app.sync_feedback(Instant::now());
+        assert_eq!(app.bar_fb.get(1).press, 1.0);
+        assert!(app.on_release());
+        assert_eq!(app.pressed_control, None);
+        app.sync_feedback(Instant::now());
+        assert_eq!(app.bar_fb.get(1).press, 0.0);
     }
 
     #[test]

@@ -22,6 +22,10 @@ pub const CELL_H: f32 = 104.0;
 pub const PAD: f32 = 12.0;
 /// 元素间距。
 pub const GAP: f32 = 8.0;
+/// 关闭按钮边长。
+pub const CLOSE_SIZE: f32 = 32.0;
+/// 关闭按钮外扩命中区。
+pub const CLOSE_HIT: f32 = 44.0;
 
 /// 一屏的矩形切分。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,6 +35,8 @@ pub struct Layout {
     pub back: Rect,
     pub forward: Rect,
     pub up: Rect,
+    /// 右上角关闭按钮。
+    pub close: Rect,
     /// 搜索框。
     pub search: Rect,
     /// 侧栏；侧栏关闭时宽高为 0。
@@ -62,17 +68,30 @@ pub fn compute(width: f32, height: f32, sidebar: bool) -> Layout {
     let search_x = up.right() + GAP * 2.0;
     let search_w = (width - search_x - PAD - 120.0).max(80.0);
     let search = Rect::new(search_x, cy - 18.0, search_w, 36.0);
+    let close = Rect::new(
+        (width - PAD - CLOSE_SIZE).max(0.0),
+        (cy - CLOSE_SIZE * 0.5).max(0.0),
+        CLOSE_SIZE,
+        CLOSE_SIZE,
+    );
 
     Layout {
         toolbar,
         back,
         forward,
         up,
+        close,
         search,
         sidebar: sidebar_rect,
         content,
         status,
     }
+}
+
+/// 命中右上角关闭按钮（含外扩命中区）。
+pub fn close_at(layout: &Layout, x: f32, y: f32) -> bool {
+    let grow = ((CLOSE_HIT - layout.close.w) * 0.5).max(0.0);
+    layout.close.expand(grow).contains(x, y)
 }
 
 /// 侧栏里的一个位置。
@@ -168,6 +187,18 @@ mod tests {
         assert!(layout.content.y >= layout.toolbar.bottom());
         assert_eq!(layout.sidebar.right(), layout.content.x);
         assert!(layout.search.right() <= 1000.0);
+    }
+
+    #[test]
+    fn close_button_sits_in_the_toolbar() {
+        let layout = compute(1000.0, 640.0, true);
+        let close = layout.close;
+        assert!(layout.toolbar.contains(close.center_x(), close.center_y()));
+        assert!((close.right() - (1000.0 - PAD)).abs() < 1e-6);
+        assert!(close.x > layout.search.right(), "关闭按钮不能压住搜索框");
+        let (cx, cy) = close.center();
+        assert!(close_at(&layout, cx, cy));
+        assert!(!close_at(&layout, layout.toolbar.center_x(), cy));
     }
 
     #[test]

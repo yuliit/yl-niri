@@ -12,7 +12,9 @@ use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
-use yl_ui::{load_config, palette_from, text_engine_for, Frame, Shape, TextEngine, Tokens};
+use yl_ui::{
+    load_config, palette_from, text_engine_for, Frame, Shape, TextEngine, Tokens, TypeScale,
+};
 use yl_wayland::{App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions};
 
 use crate::buffer::Buffer;
@@ -38,13 +40,16 @@ struct EditorApp {
     language: Language,
     tokens: Tokens,
     shape: Shape,
+    scale: TypeScale,
     font: String,
     size: (u32, u32),
     advance: f32,
     shift: bool,
     ctrl: bool,
     dragging: bool,
+    hover_close: bool,
     message: Option<String>,
+    quit: bool,
 }
 
 impl EditorApp {
@@ -58,13 +63,16 @@ impl EditorApp {
             language: Language::Plain,
             tokens,
             shape,
+            scale: TypeScale::from_base(config.bar.font_size),
             font: config.bar.font.clone(),
             size: (WIDTH, HEIGHT),
             advance: 8.4,
             shift: false,
             ctrl: false,
             dragging: false,
+            hover_close: false,
             message: None,
+            quit: false,
         };
         if let Some(path) = std::env::args().nth(1) {
             app.open(&paths::expand_tilde(&path));
@@ -77,6 +85,7 @@ impl EditorApp {
         let palette = palette_from(&config);
         self.tokens = Tokens::from_palette(&palette);
         self.shape = Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
+        self.scale = TypeScale::from_base(config.bar.font_size);
         self.font = config.bar.font.clone();
     }
 
@@ -120,11 +129,13 @@ impl EditorApp {
         Scene {
             tokens: &self.tokens,
             shape: &self.shape,
+            scale: self.scale,
             layout: self.layout(),
             buffer: &self.buffer,
             language: self.language,
             status: "编辑中",
             message: self.message.as_deref(),
+            hover_close: self.hover_close,
         }
     }
 
@@ -209,6 +220,7 @@ impl EditorApp {
                     self.message = Some(String::from("有未保存修改，Ctrl+S 保存后再关闭"));
                     return true;
                 }
+                self.quit = true;
                 return false;
             }
             _ => false,
@@ -248,6 +260,14 @@ impl EditorApp {
         if button != PointerButton::Left {
             return false;
         }
+        if layout::close_at(&self.layout(), x as f32, y as f32) {
+            if self.buffer.dirty {
+                self.message = Some(String::from("有未保存修改，Ctrl+S 保存后再关闭"));
+                return true;
+            }
+            self.quit = true;
+            return true;
+        }
         let pos = layout::pos_at(&self.layout(), &self.buffer, x as f32, y as f32);
         self.buffer.set_cursor(pos, self.shift);
         self.dragging = true;
@@ -260,8 +280,11 @@ impl EditorApp {
     }
 
     fn on_motion(&mut self, x: f64, y: f64) -> bool {
+        let hover = layout::close_at(&self.layout(), x as f32, y as f32);
+        let changed = hover != self.hover_close;
+        self.hover_close = hover;
         if !self.dragging {
-            return false;
+            return changed;
         }
         let pos = layout::pos_at(&self.layout(), &self.buffer, x as f32, y as f32);
         self.buffer.set_cursor(pos, true);
@@ -386,6 +409,10 @@ fn main_loop() -> Result<(), String> {
             }
         }
 
+        if state.quit {
+            return Ok(());
+        }
+
         if !dirty {
             continue;
         }
@@ -424,13 +451,16 @@ mod tests {
             language: Language::Rust,
             tokens: Tokens::from_palette(&palette),
             shape: Shape::from_bar(20, 14),
+            scale: TypeScale::from_base(config.bar.font_size),
             font: config.bar.font.clone(),
             size: (WIDTH, HEIGHT),
             advance: 8.4,
             shift: false,
             ctrl: false,
             dragging: false,
+            hover_close: false,
             message: None,
+            quit: false,
         }
     }
 

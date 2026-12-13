@@ -3,22 +3,21 @@
 //! 绘制只读场景快照，不改播放状态；所有颜色来自主题令牌，强调色来自封面。
 
 use yl_core::png::Image;
+use yl_ui::chrome::{self, Chrome, ChromeScene, ChromeSpec};
 use yl_ui::paint::Canvas;
-use yl_ui::style::{Shape, Tokens};
+use yl_ui::style::{Shape, Spacing, Tokens, TypeScale};
 use yl_ui::text::TextEngine;
-use yl_ui::{Color, Rect};
+use yl_ui::widget;
+use yl_ui::{radius_all, Color, Feedback, FeedbackSet, Rect};
 
 use crate::layout::{self, Control, Layout, Tab};
 use crate::library::Repeat;
 use crate::player::{clock, PlayState};
 
-pub const FONT_SIZE: f32 = 15.0;
-pub const SMALL_SIZE: f32 = 11.0;
-pub const TINY_SIZE: f32 = 10.0;
-
 pub struct Scene<'a> {
     pub tokens: &'a Tokens,
     pub shape: &'a Shape,
+    pub scale: TypeScale,
     pub layout: Layout,
     pub tab: Tab,
     pub title: &'a str,
@@ -38,6 +37,10 @@ pub struct Scene<'a> {
     pub accent: Color,
     pub cover: Option<&'a Image>,
     pub message: Option<&'a str>,
+    pub close: Feedback,
+    pub tabs: &'a [f32],
+    pub controls: &'a FeedbackSet,
+    pub row_feedback: &'a FeedbackSet,
 }
 
 pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
@@ -66,35 +69,34 @@ fn on_accent(tokens: &Tokens, accent: Color) -> Color {
 fn draw_top(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let tokens = scene.tokens;
     let top = scene.layout.top;
-    canvas.fill_rect(top, tokens.surface_low);
-    canvas.hline(top.x, top.bottom() - 1.0, top.w, 1.0, tokens.outline_variant);
-
     let tabs = layout::tab_rects(&scene.layout);
     let tabs_left = tabs.first().map(|(_, rect)| rect.x).unwrap_or(top.right());
-    let info = Rect::new(
-        layout::PAD,
-        top.y,
-        (tabs_left - layout::PAD - 12.0).max(0.0),
-        top.h,
+    let close_x = top.right() - layout::PAD - layout::CLOSE_SIZE;
+    let right_inset = (close_x - layout::PAD - tabs_left + 12.0).max(0.0);
+    let chrome = Chrome::compute(
+        top,
+        ChromeSpec::new(&Spacing::standard(), &scene.scale)
+            .with_height(top.h)
+            .with_right_inset(right_inset),
     );
-    let title = Rect::new(info.x, info.y + 5.0, info.w, 20.0);
-    text.draw_ellipsized(canvas, scene.title, title, FONT_SIZE, tokens.on_surface);
-    let sub = Rect::new(
-        info.x,
-        title.bottom(),
-        info.w,
-        (top.h - title.h - 5.0).max(0.0),
-    );
-    text.draw_ellipsized(
+    let subtitle = format!("{} · {}", scene.state.label(), scene.subtitle);
+    chrome::draw(
         canvas,
-        &format!("{} · {}", scene.state.label(), scene.subtitle),
-        sub,
-        SMALL_SIZE,
-        tokens.on_surface_variant,
+        text,
+        &chrome,
+        &ChromeScene {
+            title: scene.title,
+            subtitle: Some(&subtitle),
+            close: scene.close,
+            tokens,
+            shape: scene.shape,
+            scale: &scene.scale,
+        },
     );
 
-    for (tab, rect) in tabs {
-        let active = tab == scene.tab;
+    for (index, (tab, rect)) in tabs.iter().enumerate() {
+        let active = *tab == scene.tab;
+        let hover = scene.tabs.get(index).copied().unwrap_or(0.0);
         let bg = if active {
             tokens.primary_container
         } else {
@@ -105,8 +107,9 @@ fn draw_top(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         } else {
             tokens.on_surface_variant
         };
-        canvas.fill_rounded_rect(rect, [scene.shape.small; 4], bg);
-        text.draw_centered(canvas, tab.label(), rect, SMALL_SIZE, fg);
+        canvas.fill_rounded_rect(*rect, [scene.shape.small; 4], bg);
+        widget::hover_overlay(canvas, *rect, radius_all(scene.shape.small), tokens, hover);
+        text.draw_centered(canvas, tab.label(), *rect, scene.scale.label_small, fg);
     }
 }
 
@@ -131,9 +134,9 @@ fn draw_vinyl(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     canvas.fill_circle(cx, cy, radius * 0.14, scene.accent);
 
     let label = Rect::new(body.x, disc.bottom() + 8.0, body.w, 22.0);
-    text.draw_centered(canvas, scene.title, label, FONT_SIZE, tokens.on_surface);
+    text.draw_centered(canvas, scene.title, label, scene.scale.title, tokens.on_surface);
     let sub = Rect::new(body.x, label.bottom() + 2.0, body.w, 18.0);
-    text.draw_centered(canvas, scene.subtitle, sub, SMALL_SIZE, tokens.on_surface_variant);
+    text.draw_centered(canvas, scene.subtitle, sub, scene.scale.label_small, tokens.on_surface_variant);
 }
 
 fn draw_cover(canvas: &mut Canvas, image: &Image, dst: Rect, radius: f32) {
@@ -200,7 +203,7 @@ fn draw_spectrum(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         &format!("{} 根柱 · 对数频率分桶", scene.bars.len()),
         area.x,
         area.y - 6.0,
-        TINY_SIZE,
+        scene.scale.caption,
         tokens.on_surface_variant,
     );
 }
@@ -227,8 +230,17 @@ fn draw_list(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
                 [scene.shape.small; 4],
                 tokens.primary_container,
             );
-        } else if row % 2 == 1 {
-            canvas.fill_rect(rect, tokens.surface_low.fade(0.5));
+        } else {
+            if row % 2 == 1 {
+                canvas.fill_rect(rect, tokens.surface_low.fade(0.5));
+            }
+            widget::feedback_overlay(
+                canvas,
+                rect,
+                radius_all(scene.shape.small),
+                tokens,
+                scene.row_feedback.get(row),
+            );
         }
 
         let fg = if selected {
@@ -247,15 +259,15 @@ fn draw_list(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             canvas,
             &format!("{}", index + 1),
             number,
-            TINY_SIZE,
+            scene.scale.caption,
             dim,
         );
 
         let main = Rect::new(rect.x + 40.0, rect.y + 6.0, (rect.w - 52.0).max(0.0), 20.0);
-        text.draw_ellipsized(canvas, title, main, FONT_SIZE - 1.0, fg);
+        text.draw_ellipsized(canvas, title, main, scene.scale.body, fg);
 
         let sub = Rect::new(rect.x + 40.0, rect.bottom() - 22.0, (rect.w - 52.0).max(0.0), 16.0);
-        text.draw_ellipsized(canvas, subtitle, sub, TINY_SIZE, dim);
+        text.draw_ellipsized(canvas, subtitle, sub, scene.scale.caption, dim);
     }
 }
 
@@ -278,21 +290,21 @@ fn draw_bar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         canvas,
         &format!("{} / {}", clock(scene.position), clock(scene.duration)),
         left,
-        SMALL_SIZE,
+        scene.scale.label_small,
         tokens.on_surface_variant,
     );
     let volume = format!("音量 {:.0}%", scene.volume * 100.0);
-    let width = text.measure(&volume, SMALL_SIZE);
+    let width = text.measure(&volume, scene.scale.label_small);
     text.draw(
         canvas,
         &volume,
         right.right() - width,
-        right.y + (right.h + text.ascent(SMALL_SIZE) - text.descent(SMALL_SIZE)) * 0.5,
-        SMALL_SIZE,
+        right.y + (right.h + text.ascent(scene.scale.label_small) - text.descent(scene.scale.label_small)) * 0.5,
+        scene.scale.label_small,
         tokens.on_surface_variant,
     );
 
-    for (control, rect) in layout::control_rects(&scene.layout) {
+    for (index, (control, rect)) in layout::control_rects(&scene.layout).into_iter().enumerate() {
         let active = control.active(scene.shuffle, scene.repeat);
         let primary = matches!(control, Control::Play);
         let (bg, fg) = if primary {
@@ -303,11 +315,18 @@ fn draw_bar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             (tokens.surface_high, tokens.on_surface)
         };
         canvas.fill_rounded_rect(rect, [scene.shape.small; 4], bg);
+        widget::feedback_overlay(
+            canvas,
+            rect,
+            radius_all(scene.shape.small),
+            tokens,
+            scene.controls.get(index),
+        );
         text.draw_centered(
             canvas,
             control.label(scene.state == PlayState::Playing),
             rect,
-            TINY_SIZE,
+            scene.scale.caption,
             fg,
         );
     }
@@ -322,7 +341,7 @@ fn draw_bar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         &hint,
         layout::PAD,
         bar.bottom() - 8.0,
-        TINY_SIZE,
+        scene.scale.caption,
         tokens.on_surface_variant,
     );
 }
@@ -330,7 +349,7 @@ fn draw_bar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 fn draw_message(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene, message: &str) {
     let tokens = scene.tokens;
     let body = scene.layout.body;
-    let width = (text.measure(message, SMALL_SIZE) + 28.0).min(body.w - 2.0 * layout::PAD);
+    let width = (text.measure(message, scene.scale.label_small) + 28.0).min(body.w - 2.0 * layout::PAD);
     if width <= 20.0 || body.h < 60.0 {
         return;
     }
@@ -341,20 +360,23 @@ fn draw_message(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene, messa
         30.0,
     );
     canvas.fill_rounded_rect(rect, [scene.shape.small; 4], tokens.surface_highest);
-    text.draw_centered(canvas, message, rect, SMALL_SIZE, tokens.on_surface);
+    text.draw_centered(canvas, message, rect, scene.scale.label_small, tokens.on_surface);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
     use yl_core::config::Config;
+    use yl_ui::MotionSpec;
 
-    fn scene_parts() -> (Tokens, Shape, Layout) {
+    fn scene_parts() -> (Tokens, Shape, TypeScale, Layout) {
         let config = Config::default();
         let palette = yl_ui::palette_from(&config);
         (
             Tokens::from_palette(&palette),
             Shape::from_bar(config.bar.island_radius, config.bar.chip_radius),
+            TypeScale::from_base(config.bar.font_size),
             layout::compute(900.0, 640.0),
         )
     }
@@ -373,13 +395,15 @@ mod tests {
 
     #[test]
     fn every_tab_draws_something() {
-        let (tokens, shape, layout) = scene_parts();
+        let (tokens, shape, scale, layout) = scene_parts();
         let mut text = TextEngine::new("sans", "monospace");
+        let empty = FeedbackSet::new(MotionSpec::still());
         for tab in Tab::ALL {
             let mut canvas = Canvas::new(900, 640);
             let scene = Scene {
                 tokens: &tokens,
                 shape: &shape,
+                scale,
                 layout,
                 tab,
                 title: "晴天",
@@ -399,6 +423,10 @@ mod tests {
                 accent: tokens.primary,
                 cover: None,
                 message: Some("已切到下一首"),
+                close: Feedback::REST,
+                tabs: &[],
+                controls: &empty,
+                row_feedback: &empty,
             };
             draw(&mut canvas, &mut text, &scene);
             assert!(
@@ -411,11 +439,13 @@ mod tests {
 
     #[test]
     fn play_control_uses_accent_and_others_use_containers() {
-        let (tokens, shape, layout) = scene_parts();
+        let (tokens, shape, scale, layout) = scene_parts();
         let mut canvas = Canvas::new(900, 640);
+        let empty = FeedbackSet::new(MotionSpec::still());
         let scene = Scene {
             tokens: &tokens,
             shape: &shape,
+            scale,
             layout,
             tab: Tab::Vinyl,
             title: "t",
@@ -435,6 +465,10 @@ mod tests {
             accent: tokens.primary,
             cover: None,
             message: None,
+            close: Feedback::REST,
+            tabs: &[],
+            controls: &empty,
+            row_feedback: &empty,
         };
         let mut text = TextEngine::new("sans", "monospace");
         draw(&mut canvas, &mut text, &scene);
@@ -449,13 +483,66 @@ mod tests {
     }
 
     #[test]
+    fn press_feedback_darkens_controls() {
+        let (tokens, shape, scale, layout) = scene_parts();
+        let mut text = TextEngine::new("sans", "monospace");
+        let mut feedback = FeedbackSet::new(MotionSpec::still());
+        feedback.sync(Control::ALL.len(), Some(0), Some(0), Instant::now());
+        let rest = FeedbackSet::new(MotionSpec::still());
+
+        let mut base = Scene {
+            tokens: &tokens,
+            shape: &shape,
+            scale,
+            layout,
+            tab: Tab::Vinyl,
+            title: "t",
+            subtitle: "a",
+            state: PlayState::Paused,
+            progress: 0.0,
+            position: 0.0,
+            duration: 0.0,
+            volume: 0.0,
+            bars: &[],
+            peaks: &[],
+            rows: &[],
+            selected: 0,
+            scroll: 0,
+            shuffle: false,
+            repeat: Repeat::Off,
+            accent: tokens.primary,
+            cover: None,
+            message: None,
+            close: Feedback::REST,
+            tabs: &[],
+            controls: &rest,
+            row_feedback: &rest,
+        };
+        let mut a = Canvas::new(900, 640);
+        draw(&mut a, &mut text, &base);
+        base.controls = &feedback;
+        let mut b = Canvas::new(900, 640);
+        draw(&mut b, &mut text, &base);
+
+        let (_, rect) = layout::control_rects(&layout)[0];
+        let (px, py) = ((rect.x + 5.0) as u32, (rect.bottom() - 6.0) as u32);
+        assert_ne!(
+            a.pixel(px, py),
+            b.pixel(px, py),
+            "按下状态层应改变控件像素"
+        );
+    }
+
+    #[test]
     fn empty_scene_does_not_panic() {
-        let (tokens, shape, layout) = scene_parts();
+        let (tokens, shape, scale, layout) = scene_parts();
         let mut canvas = Canvas::new(120, 100);
         let mut text = TextEngine::new("sans", "monospace");
+        let empty = FeedbackSet::new(MotionSpec::still());
         let scene = Scene {
             tokens: &tokens,
             shape: &shape,
+            scale,
             layout,
             tab: Tab::List,
             title: "",
@@ -475,6 +562,10 @@ mod tests {
             accent: tokens.primary,
             cover: None,
             message: None,
+            close: Feedback::REST,
+            tabs: &[],
+            controls: &empty,
+            row_feedback: &empty,
         };
         draw(&mut canvas, &mut text, &scene);
     }

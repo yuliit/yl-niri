@@ -309,6 +309,14 @@ impl MotionSpec {
         }
     }
 
+    /// 同一条曲线但响应更快。按下需要比悬停更即时的反馈，但不应另立一套配置。
+    pub fn snappier(&self, factor: f32) -> Self {
+        Self {
+            list_lerp: (self.list_lerp * factor).clamp(0.02, 1.0),
+            ..*self
+        }
+    }
+
     /// 从 `from` 弹到 `to`；动画关闭时直接停在 `to`。
     pub fn spring(&self, from: f32, to: f32) -> Spring {
         if self.animated {
@@ -351,6 +359,205 @@ impl MotionSpec {
     /// 单帧时间片上限，用来把 `dt` 钳到合理范围。
     pub fn max_step(&self) -> f32 {
         MAX_STEP
+    }
+}
+
+/// 一组控件的悬停进度。
+///
+/// 组件每帧把「指针落在第几个控件上」告诉它，它把该控件推向 1、其余推向 0。
+/// 进度按时间做指数平滑，与帧率无关；全部收敛后 [`HoverSet::is_animating`]
+/// 返回 `false`，组件即可回到事件阻塞，不会为一次悬停常驻重绘。
+pub struct HoverSet {
+    values: Vec<f32>,
+    targets: Vec<f32>,
+    spec: MotionSpec,
+    /// 上一帧时间；`None` 表示还没画过，首帧不推进。
+    last: Option<Instant>,
+}
+
+impl HoverSet {
+    pub fn new(spec: MotionSpec) -> Self {
+        Self {
+            values: Vec::new(),
+            targets: Vec::new(),
+            spec,
+            last: None,
+        }
+    }
+
+    /// 悬停进度，`0` 为未悬停、`1` 为完全悬停。
+    pub fn value(&self, index: usize) -> f32 {
+        self.values.get(index).copied().unwrap_or(0.0)
+    }
+
+    /// 全部进度，按下标索引；绘制层直接按它着色。
+    pub fn values(&self) -> &[f32] {
+        &self.values
+    }
+
+    /// 同步目标并推进一帧，返回是否还有动画在跑。
+    ///
+    /// `count` 是当前控件总数（结果条数变化时自动伸缩），`hovered` 是指针
+    /// 命中的下标，`None` 表示指针不在任何控件上。
+    pub fn sync(&mut self, count: usize, hovered: Option<usize>, now: Instant) -> bool {
+        self.values.resize(count, 0.0);
+        self.targets.resize(count, 0.0);
+        let dt = match self.last {
+            Some(last) => now.saturating_duration_since(last).as_secs_f32(),
+            None => 0.0,
+        };
+        self.last = Some(now);
+        for (index, (value, target)) in self.values.iter_mut().zip(&mut self.targets).enumerate() {
+            *target = match hovered {
+                Some(hit) if hit == index => 1.0,
+                _ => 0.0,
+            };
+            self.spec.follow(value, *target, dt);
+        }
+        self.is_animating()
+    }
+
+    /// 有没有控件还没收敛到目标值。
+    pub fn is_animating(&self) -> bool {
+        self.values
+            .iter()
+            .zip(&self.targets)
+            .any(|(value, target)| *value != *target)
+    }
+
+    /// 立刻收敛到目标值，用于面板隐藏这类「不等动画」的场合。
+    pub fn settle(&mut self) {
+        self.values.copy_from_slice(&self.targets);
+    }
+
+    /// 清空全部控件（视图切换、面板隐藏时调用）。
+    pub fn clear(&mut self) {
+        self.values.clear();
+        self.targets.clear();
+        self.last = None;
+    }
+}
+
+impl std::fmt::Debug for HoverSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HoverSet")
+            .field("slots", &self.values.len())
+            .field("animating", &self.is_animating())
+            .finish()
+    }
+}
+
+/// 单个控件的交互反馈进度：悬停与按下各一条曲线。
+///
+/// 只描述「进度」而不描述「画什么」，绘制层据此决定状态层的浓度：
+/// 悬停满进度等价于 `WidgetState::Hover`，再叠满按下进度等价于 `Press`。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Feedback {
+    pub hover: f32,
+    pub press: f32,
+}
+
+impl Feedback {
+    /// 静止：既没悬停也没按下。
+    pub const REST: Self = Self {
+        hover: 0.0,
+        press: 0.0,
+    };
+    /// 完全悬停、未按下。
+    pub const HOVER: Self = Self {
+        hover: 1.0,
+        press: 0.0,
+    };
+    /// 悬停且完全按下。
+    pub const PRESS: Self = Self {
+        hover: 1.0,
+        press: 1.0,
+    };
+
+    /// 由布尔悬停构造：给还没接入平滑驱动的组件兜底，像素结果与旧接口一致。
+    pub fn from_hover(hovered: bool) -> Self {
+        if hovered {
+            Self::HOVER
+        } else {
+            Self::REST
+        }
+    }
+}
+
+/// 按下曲线的加速倍率：按下比悬停更快贴合指针。
+const PRESS_RATE: f32 = 2.5;
+
+/// 多控件的反馈进度集：悬停与按下各自平滑，全部收敛后不再请求帧。
+///
+/// 与 [`HoverSet`] 的区别是它能同时表达「悬停中」和「按下中」两种状态，
+/// 从而让按钮在点击瞬间也有连续过渡，而不是从悬停直接跳到按下。
+pub struct FeedbackSet {
+    hover: HoverSet,
+    press: HoverSet,
+}
+
+impl FeedbackSet {
+    pub fn new(spec: MotionSpec) -> Self {
+        Self {
+            hover: HoverSet::new(spec),
+            press: HoverSet::new(spec.snappier(PRESS_RATE)),
+        }
+    }
+
+    /// 第 `index` 个控件的反馈进度。
+    pub fn get(&self, index: usize) -> Feedback {
+        Feedback {
+            hover: self.hover.value(index),
+            press: self.press.value(index),
+        }
+    }
+
+    /// 全部悬停进度，按控件下标索引。
+    pub fn hover(&self) -> &[f32] {
+        self.hover.values()
+    }
+
+    /// 全部按下进度，按控件下标索引。
+    pub fn press(&self) -> &[f32] {
+        self.press.values()
+    }
+
+    /// 同步目标并推进一帧，返回是否还有动画在跑。
+    pub fn sync(
+        &mut self,
+        count: usize,
+        hovered: Option<usize>,
+        pressed: Option<usize>,
+        now: Instant,
+    ) -> bool {
+        let hover = self.hover.sync(count, hovered, now);
+        let press = self.press.sync(count, pressed, now);
+        hover || press
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.hover.is_animating() || self.press.is_animating()
+    }
+
+    /// 立刻收敛到目标值。
+    pub fn settle(&mut self) {
+        self.hover.settle();
+        self.press.settle();
+    }
+
+    /// 清空全部控件。
+    pub fn clear(&mut self) {
+        self.hover.clear();
+        self.press.clear();
+    }
+}
+
+impl std::fmt::Debug for FeedbackSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FeedbackSet")
+            .field("slots", &self.hover.values().len())
+            .field("animating", &self.is_animating())
+            .finish()
     }
 }
 
@@ -588,6 +795,138 @@ mod tests {
         }
         assert!((at_60 - at_120).abs() < 0.01, "帧率不同结果应接近");
         assert!((at_60 - 1.0).abs() < 0.05, "一秒后应接近目标");
+    }
+
+    #[test]
+    fn hover_set_rises_toward_target() {
+        let spec = MotionSpec::from_config(&MotionConfig::default());
+        let mut set = HoverSet::new(spec);
+        let start = Instant::now();
+        set.sync(3, Some(1), start);
+        assert_eq!(set.value(1), 0.0, "首帧只立目标，还没推进");
+
+        let mut now = start;
+        for _ in 0..5 {
+            now += Duration::from_millis(16);
+            set.sync(3, Some(1), now);
+        }
+        assert!(set.value(1) > 0.5, "约 80ms 后应过半，实际 {}", set.value(1));
+        assert!(set.value(1) < 1.0, "此时还不该收敛");
+        assert_eq!(set.value(0), 0.0);
+        assert!(set.is_animating());
+    }
+
+    #[test]
+    fn hover_set_settles_and_reports_idle() {
+        let spec = MotionSpec::from_config(&MotionConfig::default());
+        let mut set = HoverSet::new(spec);
+        let start = Instant::now();
+        let mut now = start;
+        for _ in 0..120 {
+            now += Duration::from_millis(16);
+            set.sync(2, Some(0), now);
+        }
+        assert_eq!(set.value(0), 1.0, "两秒足够收敛");
+        assert!(!set.is_animating(), "收敛后不应再请求帧");
+
+        // 指针移开，目标归零后同样会收敛
+        for _ in 0..120 {
+            now += Duration::from_millis(16);
+            set.sync(2, None, now);
+        }
+        assert_eq!(set.value(0), 0.0);
+        assert!(!set.is_animating());
+    }
+
+    #[test]
+    fn hover_set_shrinks_with_fewer_controls() {
+        let spec = MotionSpec::from_config(&MotionConfig::default());
+        let mut set = HoverSet::new(spec);
+        let now = Instant::now();
+        set.sync(5, Some(4), now);
+        set.sync(2, None, now + Duration::from_millis(16));
+        assert_eq!(set.values().len(), 2);
+        assert_eq!(set.value(4), 0.0, "越界下标应回落到 0");
+    }
+
+    #[test]
+    fn hover_set_jumps_when_motion_is_off() {
+        let mut set = HoverSet::new(MotionSpec::still());
+        let now = Instant::now();
+        set.sync(2, Some(0), now);
+        set.sync(2, Some(0), now + Duration::from_millis(16));
+        assert_eq!(set.value(0), 1.0, "关掉动画后应立刻到位");
+        assert!(!set.is_animating());
+    }
+
+    #[test]
+    fn hover_set_clear_releases_slots() {
+        let spec = MotionSpec::from_config(&MotionConfig::default());
+        let mut set = HoverSet::new(spec);
+        set.sync(4, Some(2), Instant::now());
+        assert_eq!(set.values().len(), 4);
+        set.clear();
+        assert!(set.values().is_empty());
+        assert!(!set.is_animating());
+    }
+
+    #[test]
+    fn feedback_set_tracks_hover_and_press_separately() {
+        let spec = MotionSpec::from_config(&MotionConfig::default());
+        let mut set = FeedbackSet::new(spec);
+        let start = Instant::now();
+        set.sync(2, Some(0), Some(1), start);
+        assert_eq!(set.get(0), Feedback::REST, "首帧只立目标");
+        assert_eq!(set.get(1), Feedback::REST);
+
+        let mut now = start;
+        for _ in 0..120 {
+            now += Duration::from_millis(16);
+            set.sync(2, Some(0), Some(1), now);
+        }
+        let hovered = set.get(0);
+        let pressed = set.get(1);
+        assert_eq!(hovered.hover, 1.0, "悬停项应完全悬停");
+        assert_eq!(hovered.press, 0.0, "悬停项不应有按下进度");
+        assert_eq!(pressed.press, 1.0, "按下项应完全按下");
+        assert!(!set.is_animating(), "收敛后不应再请求帧");
+    }
+
+    #[test]
+    fn feedback_set_press_is_faster_than_hover() {
+        let spec = MotionSpec::from_config(&MotionConfig::default());
+        let mut set = FeedbackSet::new(spec);
+        let start = Instant::now();
+        set.sync(1, Some(0), Some(0), start);
+        let mut now = start;
+        for _ in 0..3 {
+            now += Duration::from_millis(16);
+            set.sync(1, Some(0), Some(0), now);
+        }
+        let feedback = set.get(0);
+        assert!(
+            feedback.press > feedback.hover,
+            "同样时间按下应比悬停走得更远：press={} hover={}",
+            feedback.press,
+            feedback.hover
+        );
+    }
+
+    #[test]
+    fn feedback_set_jumps_when_motion_is_off() {
+        let mut set = FeedbackSet::new(MotionSpec::still());
+        let now = Instant::now();
+        set.sync(1, Some(0), Some(0), now);
+        set.sync(1, Some(0), Some(0), now + Duration::from_millis(16));
+        assert_eq!(set.get(0), Feedback::PRESS, "关掉动画后应立刻到位");
+        assert!(!set.is_animating());
+    }
+
+    #[test]
+    fn feedback_from_hover_matches_legacy_states() {
+        assert_eq!(Feedback::from_hover(false), Feedback::REST);
+        assert_eq!(Feedback::from_hover(true), Feedback::HOVER);
+        assert_eq!(Feedback::PRESS.hover, Feedback::HOVER.hover);
     }
 
     #[test]

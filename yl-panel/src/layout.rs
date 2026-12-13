@@ -11,6 +11,11 @@ use crate::view::{Panel, View};
 
 /// 面板宽度。
 pub const WIDTH: u32 = 620;
+/// 面板四周留给投影的透明边距。
+///
+/// 面板是居中浮层，没有投影就会「贴」在背景上；投影要画在面板轮廓之外，
+/// 所以表面尺寸比面板本体大出两圈边距。
+pub const SHADOW: f32 = 12.0;
 /// 外内边距。
 pub const PAD: f32 = 18.0;
 /// 搜索框高度。
@@ -36,9 +41,19 @@ pub const CAL_CELL_H: f32 = 38.0;
 /// 日历固定显示 6 行，避免翻月时高度跳动。
 pub const CAL_ROWS: usize = 6;
 
+/// 内容区左上角在表面里的位置：投影边距 + 外内边距。
+pub const ORIGIN: f32 = SHADOW + PAD;
+/// 内容区宽度。
+pub const INNER: f32 = (WIDTH as f32) - PAD * 2.0;
+
 /// 搜索框。
 pub const fn search_rect() -> Rect {
-    Rect::new(PAD, PAD, (WIDTH as f32) - PAD * 2.0, SEARCH_H)
+    Rect::new(ORIGIN, ORIGIN, INNER, SEARCH_H)
+}
+
+/// 表面宽度：面板本体 + 两侧投影边距。
+pub const fn surface_width() -> u32 {
+    WIDTH + (SHADOW * 2.0) as u32
 }
 
 /// 面板总高度（取整后给 layer 用）。
@@ -51,7 +66,7 @@ pub fn height(panel: &Panel) -> u32 {
         View::Calendar => cal_height(),
         View::Quick => quick_height(),
     };
-    (PAD * 2.0 + content).ceil() as u32
+    (SHADOW * 2.0 + PAD * 2.0 + content).ceil() as u32
 }
 
 fn list_height() -> f32 {
@@ -70,40 +85,27 @@ fn quick_height() -> f32 {
 /// 结果行的矩形，按可见条数截断。
 pub fn result_rows(count: usize) -> Vec<Rect> {
     let shown = count.min(VISIBLE_ROWS);
-    let top = PAD + SEARCH_H + GAP;
+    let top = ORIGIN + SEARCH_H + GAP;
     (0..shown)
-        .map(|index| {
-            Rect::new(
-                PAD,
-                top + index as f32 * ROW_H,
-                (WIDTH as f32) - PAD * 2.0,
-                ROW_H,
-            )
-        })
+        .map(|index| Rect::new(ORIGIN, top + index as f32 * ROW_H, INNER, ROW_H))
         .collect()
 }
 
 /// 底部提示条，固定在面板底端。
 pub fn footer_rect() -> Rect {
     let h = list_height();
-    Rect::new(
-        PAD,
-        PAD + h - FOOTER_H,
-        (WIDTH as f32) - PAD * 2.0,
-        FOOTER_H,
-    )
+    Rect::new(ORIGIN, ORIGIN + h - FOOTER_H, INNER, FOOTER_H)
 }
 
 /// 快捷设置磁贴。
 pub fn tiles() -> Vec<Rect> {
-    let inner = (WIDTH as f32) - PAD * 2.0;
-    let tile_w = (inner - (TILE_COLS as f32 - 1.0) * GAP) / TILE_COLS as f32;
-    let top = PAD;
+    let tile_w = (INNER - (TILE_COLS as f32 - 1.0) * GAP) / TILE_COLS as f32;
+    let top = ORIGIN;
     let mut out = Vec::with_capacity(TILE_COLS * 2);
     for row in 0..2 {
         for col in 0..TILE_COLS {
             out.push(Rect::new(
-                PAD + col as f32 * (tile_w + GAP),
+                ORIGIN + col as f32 * (tile_w + GAP),
                 top + row as f32 * (TILE_H + GAP),
                 tile_w,
                 TILE_H,
@@ -115,7 +117,7 @@ pub fn tiles() -> Vec<Rect> {
 
 /// 日历标题区（含左右翻页按钮）。
 pub fn cal_head() -> Rect {
-    Rect::new(PAD, PAD, (WIDTH as f32) - PAD * 2.0, CAL_HEAD_H)
+    Rect::new(ORIGIN, ORIGIN, INNER, CAL_HEAD_H)
 }
 
 /// 翻页按钮：标题区右端的两个小方块。
@@ -129,15 +131,14 @@ pub fn cal_buttons() -> (Rect, Rect) {
 
 /// 星期标题行的七个单元。
 pub fn cal_weekdays() -> Vec<(Rect, &'static str)> {
-    let inner = (WIDTH as f32) - PAD * 2.0;
-    let cell = inner / 7.0;
-    let top = PAD + CAL_HEAD_H;
+    let cell = INNER / 7.0;
+    let top = ORIGIN + CAL_HEAD_H;
     WEEKDAYS
         .iter()
         .enumerate()
         .map(|(index, name)| {
             (
-                Rect::new(PAD + index as f32 * cell, top, cell, CAL_WEEK_H),
+                Rect::new(ORIGIN + index as f32 * cell, top, cell, CAL_WEEK_H),
                 *name,
             )
         })
@@ -148,9 +149,8 @@ pub fn cal_weekdays() -> Vec<(Rect, &'static str)> {
 ///
 /// 返回 `(矩形, 日号)`，日号从 1 起。
 pub fn cal_cells(month: YearMonth) -> Vec<(Rect, u32)> {
-    let inner = (WIDTH as f32) - PAD * 2.0;
-    let cell_w = inner / 7.0;
-    let top = PAD + CAL_HEAD_H + CAL_WEEK_H;
+    let cell_w = INNER / 7.0;
+    let top = ORIGIN + CAL_HEAD_H + CAL_WEEK_H;
     let first = month.first_weekday() as usize;
     let days = month.days();
     let mut out = Vec::with_capacity(CAL_ROWS * 7);
@@ -158,7 +158,7 @@ pub fn cal_cells(month: YearMonth) -> Vec<(Rect, u32)> {
         let row = index / 7;
         let col = index % 7;
         let rect = Rect::new(
-            PAD + col as f32 * cell_w,
+            ORIGIN + col as f32 * cell_w,
             top + row as f32 * CAL_CELL_H,
             cell_w,
             CAL_CELL_H,
@@ -224,8 +224,8 @@ mod tests {
     #[test]
     fn tiles_fit_inside_panel() {
         for tile in tiles() {
-            assert!(tile.x >= PAD - 0.01);
-            assert!(tile.right() <= WIDTH as f32 - PAD + 0.01);
+            assert!(tile.x >= ORIGIN - 0.01);
+            assert!(tile.right() <= SHADOW + WIDTH as f32 - PAD + 0.01);
         }
     }
 

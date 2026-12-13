@@ -87,6 +87,7 @@ pub struct Canvas {
     data: Vec<u8>,
     clip: Option<Rect>,
     damage: Option<Rect>,
+    opacity: f32,
 }
 
 impl Canvas {
@@ -98,6 +99,7 @@ impl Canvas {
             data: vec![0; (width as usize * height as usize) * 4],
             clip: None,
             damage: None,
+            opacity: 1.0,
         }
     }
 
@@ -126,6 +128,20 @@ impl Canvas {
     /// 当前生效的裁剪区。
     pub fn clip(&self) -> Rect {
         self.clip.unwrap_or_else(|| self.bounds())
+    }
+
+    /// 设置整块画布的不透明度（0..1），之后画的每一个像素都按这个系数衰减。
+    ///
+    /// 入场淡入这类「整体透明度动画」只需要改这一个值再重画一帧，不必把
+    /// 每个颜色逐一乘一遍；文字、投影、底板都走 [`Canvas::blend_pixel`]，
+    /// 所以会一起淡入，不会出现「底板淡入、文字先出现」的割裂感。
+    pub fn set_opacity(&mut self, opacity: f32) {
+        self.opacity = opacity.clamp(0.0, 1.0);
+    }
+
+    /// 当前整块画布的不透明度。
+    pub fn opacity(&self) -> f32 {
+        self.opacity
     }
 
     /// 累计脏区（已裁到画布内、已取整到像素）。`None` 表示还没画过东西。
@@ -188,7 +204,7 @@ impl Canvas {
             }
         }
 
-        let src_a = (color.a as f32 / 255.0) * coverage.clamp(0.0, 1.0);
+        let src_a = (color.a as f32 / 255.0) * coverage.clamp(0.0, 1.0) * self.opacity;
         if src_a <= 0.0 {
             return;
         }
@@ -303,6 +319,36 @@ impl Canvas {
                 let dist = (dx * dx + dy * dy).sqrt();
                 let coverage = (0.5 - (dist - outer)).min(inner + 0.5 - dist);
                 self.blend_pixel(x, y, color, coverage.clamp(0.0, 1.0));
+            }
+        }
+    }
+
+    /// 柔和投影：以圆角矩形为内轮廓，向外按二次衰减铺开。
+    ///
+    /// 真正的着色器会做高斯卷积，这里用「到圆角矩形的有符号距离 + 二次衰减」
+    /// 近似，单遍即可，成本随投影面积线性增长。投影只画在轮廓之外，不会盖住
+    /// 主体本身，所以调用顺序是「先投影、后主体」。
+    ///
+    /// - `blur`：向外扩散的像素半径，0 表示不画；
+    /// - `offset_y`：整体向下偏移，模拟光源在上方；
+    /// - `color`：投影颜色，其 alpha 作为最大不透明度。
+    pub fn soft_shadow(&mut self, rect: Rect, radii: Radii, blur: f32, offset_y: f32, color: Color) {
+        if blur <= 0.0 || color.a == 0 || rect.w <= 0.0 || rect.h <= 0.0 {
+            return;
+        }
+        let shadow = Rect::new(rect.x, rect.y + offset_y, rect.w, rect.h);
+        let bounds = shadow.expand(blur + 1.0);
+        let (x0, y0, x1, y1) = self.pixel_bounds(bounds);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let d = rounded_rect_distance(x as f32 + 0.5, y as f32 + 0.5, shadow, radii);
+                let coverage = if d <= 0.0 {
+                    0.0
+                } else {
+                    let t = (d / blur).clamp(0.0, 1.0);
+                    (1.0 - t) * (1.0 - t)
+                };
+                self.blend_pixel(x, y, color, coverage);
             }
         }
     }
@@ -565,6 +611,29 @@ mod tests {
         canvas.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::WHITE);
         assert_eq!(canvas.pixel(4, 5)[3], 255);
         assert_eq!(canvas.pixel(6, 5)[3], 0);
+    }
+
+    #[test]
+    fn opacity_fades_every_drawn_pixel() {
+        let mut canvas = Canvas::new(10, 10);
+        canvas.set_opacity(0.5);
+        canvas.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::WHITE);
+        assert_eq!(canvas.pixel(5, 5)[3], 128);
+        assert_eq!(canvas.opacity(), 0.5);
+
+        // 改回 1.0 后恢复正常不透明
+        canvas.set_opacity(1.0);
+        canvas.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::WHITE);
+        assert_eq!(canvas.pixel(5, 5)[3], 255);
+    }
+
+    #[test]
+    fn opacity_clamps_to_unit_range() {
+        let mut canvas = Canvas::new(4, 4);
+        canvas.set_opacity(2.0);
+        assert_eq!(canvas.opacity(), 1.0);
+        canvas.set_opacity(-1.0);
+        assert_eq!(canvas.opacity(), 0.0);
     }
 
     #[test]

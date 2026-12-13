@@ -12,6 +12,10 @@ pub const BUTTON: f32 = 36.0;
 pub const DOT: f32 = 10.0;
 /// 第一行高度。
 pub const ROW: f32 = 20.0;
+/// 关闭按钮边长。
+pub const CLOSE: f32 = 20.0;
+/// 关闭按钮外扩命中区。
+pub const CLOSE_HIT: f32 = 32.0;
 
 /// 命中到的按钮。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +41,8 @@ pub struct Layout {
     pub timer: Rect,
     pub pause: Rect,
     pub stop: Rect,
+    /// 右上角关闭按钮。
+    pub close: Rect,
 }
 
 pub fn compute(width: f32, height: f32) -> Layout {
@@ -51,8 +57,16 @@ pub fn compute(width: f32, height: f32) -> Layout {
 
     let first = Rect::new(pad, pad, (w - pad * 2.0).max(1.0), row);
     let dot = Rect::new(pad, first.y + (row - DOT) * 0.5, DOT, DOT);
+    let close_side = CLOSE.min(row).max(12.0);
+    let close = Rect::new(
+        (w - pad - close_side).max(pad),
+        first.y + (row - close_side) * 0.5,
+        close_side,
+        close_side,
+    );
+    let format_right = (close.x - 8.0).max(dot.right() + 8.0);
     let format = Rect::new(
-        (w - pad - 96.0).max(dot.right() + 8.0),
+        (format_right - 96.0).max(dot.right() + 8.0),
         first.y,
         96.0_f32.min((w - pad * 2.0) * 0.4),
         row,
@@ -83,7 +97,14 @@ pub fn compute(width: f32, height: f32) -> Layout {
         timer,
         pause,
         stop,
+        close,
     }
+}
+
+/// 命中右上角关闭按钮（含外扩命中区）。
+pub fn close_at(layout: &Layout, x: f32, y: f32) -> bool {
+    let grow = ((CLOSE_HIT - layout.close.w) * 0.5).max(0.0);
+    layout.close.expand(grow).contains(x, y)
 }
 
 /// 命中的按钮；没有命中返回 `None`。

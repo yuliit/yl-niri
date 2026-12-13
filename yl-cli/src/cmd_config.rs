@@ -91,7 +91,7 @@ island_radius = 20
 chip_radius = 14
 bar_alpha = 0.78
 chip_alpha = 0.86
-font = "Inter"
+font = "Adwaita Sans"
 font_size = 13
 clock_seconds = false
 # "always" / "autohide" / "hidden"
@@ -130,7 +130,7 @@ natural_scroll = true
 [term]
 # "yl-term" 为自研终端，"alacritty" 退回外部后端。
 backend = "yl-term"
-font = "JetBrainsMono Nerd Font"
+font = "Adwaita Mono"
 font_size = 11
 opacity = 0.92
 padding = 12
@@ -590,6 +590,9 @@ pub fn doctor() -> anyhow::Result<()> {
     checks.push(power_check());
     checks.push(display_check());
     checks.push(cursor_check());
+    if let Some(config) = &config {
+        checks.push(font_check(config));
+    }
 
     println!("yl-niri 自检");
     let mut failed = 0;
@@ -693,6 +696,36 @@ fn cursor_check() -> Check {
     }
 }
 
+/// 字体自检：报告配置家族实际解析到的文件，并检查中日韩覆盖。
+///
+/// 字体缺失不会让界面报错，只会静默回退到别的家族；把「实际用的是哪个文件」
+/// 打出来，用户才能发现「配置写 Inter、实际渲染 Nimbus」这类偏差。
+fn font_check(config: &yl_core::config::Config) -> Check {
+    let engine = yl_ui::TextEngine::new(&config.bar.font, &config.term.font);
+    let Some(path) = engine.loaded_path() else {
+        return Check::new("字体", false, format!("{} 未解析到任何字体文件", config.bar.font));
+    };
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("?");
+    if engine.fallback_count() == 0 {
+        return Check::warn(
+            "字体",
+            format!("{} → {name}，但未找到中文字体，中日韩字形将缺失", config.bar.font),
+        );
+    }
+    Check::new(
+        "字体",
+        true,
+        format!(
+            "{} → {name}（中文回退 {} 个）",
+            config.bar.font,
+            engine.fallback_count()
+        ),
+    )
+}
+
 /// 供测试使用：把模板解析成配置。
 #[cfg(test)]
 mod tests {
@@ -747,6 +780,14 @@ mod tests {
         assert_eq!(config.display, yl_core::config::Display::default());
         assert_eq!(config.cursor, yl_core::config::Cursor::default());
         assert_eq!(config.wallpaper, yl_core::config::Wallpaper::default());
+    }
+
+    #[test]
+    fn template_fonts_match_defaults() {
+        // 模板与默认值漂移会让新装用户拿到一套字体、`yl init --force` 拿到另一套。
+        let config = Config::from_toml_str(TEMPLATE).expect("模板必须是合法配置");
+        assert_eq!(config.bar.font, yl_core::config::Bar::default().font);
+        assert_eq!(config.term.font, yl_core::config::Term::default().font);
     }
 
     #[test]

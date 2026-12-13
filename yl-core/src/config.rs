@@ -507,7 +507,7 @@ impl Default for Bar {
             chip_radius: 14,
             bar_alpha: 0.78,
             chip_alpha: 0.86,
-            font: "Inter".into(),
+            font: "Adwaita Sans".into(),
             font_size: 13,
             clock_seconds: false,
             dock: DockMode::Always,
@@ -614,7 +614,7 @@ impl Default for Term {
     fn default() -> Self {
         Self {
             backend: TermBackend::YlTerm,
-            font: "JetBrainsMono Nerd Font".into(),
+            font: "Adwaita Mono".into(),
             font_size: 11,
             opacity: 0.92,
             padding: 12,

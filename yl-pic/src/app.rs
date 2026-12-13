@@ -9,7 +9,9 @@ use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
-use yl_ui::{load_config, palette_from, text_engine_for, Frame, Rect, Shape, TextEngine, Tokens};
+use yl_ui::{
+    load_config, palette_from, text_engine_for, Frame, Rect, Shape, TextEngine, Tokens, TypeScale,
+};
 use yl_wayland::{App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions};
 
 use crate::adjust::Adjust;
@@ -39,6 +41,7 @@ struct PicApp {
     doc: Document,
     tokens: Tokens,
     shape: Shape,
+    scale: TypeScale,
     font: String,
     size: (u32, u32),
     zoom: f32,
@@ -53,7 +56,9 @@ struct PicApp {
     drag_slider: Option<Slider>,
     shift: bool,
     ctrl: bool,
+    hover_close: bool,
     message: Option<String>,
+    quit: bool,
 }
 
 impl PicApp {
@@ -64,6 +69,7 @@ impl PicApp {
             doc: Document::blank(),
             tokens: Tokens::from_palette(&palette),
             shape: Shape::from_bar(config.bar.island_radius, config.bar.chip_radius),
+            scale: TypeScale::from_base(config.bar.font_size),
             font: config.bar.font.clone(),
             size: (WIDTH, HEIGHT),
             zoom: 1.0,
@@ -78,7 +84,9 @@ impl PicApp {
             drag_slider: None,
             shift: false,
             ctrl: false,
+            hover_close: false,
             message: None,
+            quit: false,
         };
         if let Some(path) = std::env::args().nth(1) {
             app.open(&paths::expand_tilde(&path));
@@ -91,6 +99,7 @@ impl PicApp {
         let palette = palette_from(&config);
         self.tokens = Tokens::from_palette(&palette);
         self.shape = Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
+        self.scale = TypeScale::from_base(config.bar.font_size);
         self.font = config.bar.font.clone();
     }
 
@@ -149,6 +158,7 @@ impl PicApp {
         Scene {
             tokens: &self.tokens,
             shape: &self.shape,
+            scale: self.scale,
             layout: self.layout(),
             doc: &self.doc,
             zoom: self.zoom,
@@ -156,6 +166,7 @@ impl PicApp {
             crop_mode: self.crop_mode,
             crop_drag: self.crop_drag,
             message: self.message.as_deref(),
+            hover_close: self.hover_close,
         }
     }
 
@@ -335,6 +346,11 @@ impl PicApp {
         let (px, py) = (x as f32, y as f32);
         let layout = self.layout();
 
+        if layout::close_at(&layout, px, py) {
+            self.quit = true;
+            return true;
+        }
+
         if let Some(hit) = layout::button_at(&layout, px, py) {
             return self.press_button(hit);
         }
@@ -429,12 +445,16 @@ impl PicApp {
         let (px, py) = (x as f32, y as f32);
         let layout = self.layout();
 
+        let hover = layout::close_at(&layout, px, py);
+        let hover_changed = hover != self.hover_close;
+        self.hover_close = hover;
+
         if let Some(slider) = self.drag_slider {
             if let Some((_, value)) = layout::slider_at(&layout, px, py) {
                 self.apply_slider(slider, value);
                 return true;
             }
-            return false;
+            return hover_changed;
         }
 
         if let Some(anchor) = self.crop_anchor {
@@ -462,7 +482,7 @@ impl PicApp {
                 return true;
             }
         }
-        false
+        hover_changed
     }
 
     fn on_release(&mut self) -> bool {
@@ -588,6 +608,10 @@ fn main_loop() -> Result<(), String> {
             }
         }
 
+        if state.quit {
+            return Ok(());
+        }
+
         if !dirty {
             continue;
         }
@@ -626,6 +650,7 @@ mod tests {
             doc,
             tokens: Tokens::from_palette(&palette),
             shape: Shape::from_bar(config.bar.island_radius, config.bar.chip_radius),
+            scale: TypeScale::from_base(config.bar.font_size),
             font: config.bar.font.clone(),
             size: (WIDTH, HEIGHT),
             zoom: 1.0,
@@ -640,7 +665,9 @@ mod tests {
             drag_slider: None,
             shift: false,
             ctrl: false,
+            hover_close: false,
             message: None,
+            quit: false,
         }
     }
 

@@ -13,7 +13,9 @@ use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
-use yl_ui::{load_config, palette_from, text_engine_for, Frame, Shape, TextEngine, Tokens};
+use yl_ui::{
+    load_config, palette_from, text_engine_for, Frame, Shape, TextEngine, Tokens, TypeScale,
+};
 use yl_wayland::{App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions};
 
 use crate::audio::{self, Output};
@@ -38,6 +40,7 @@ struct VideoApp {
     config: Config,
     tokens: Tokens,
     shape: Shape,
+    scale: TypeScale,
     font: String,
     size: (u32, u32),
     timeline: Timeline,
@@ -54,6 +57,7 @@ struct VideoApp {
     unmute: f64,
     bar_alpha: f32,
     hover: f64,
+    hover_close: bool,
     drag_progress: bool,
     message: Option<String>,
     quit: bool,
@@ -68,6 +72,7 @@ impl VideoApp {
             fit: config.video.fit,
             timeline: Timeline::new(0.0, config.video.volume),
             shape: Shape::from_bar(config.bar.island_radius, config.bar.chip_radius),
+            scale: TypeScale::from_base(config.bar.font_size),
             font: config.bar.font.clone(),
             unmute: config.video.volume,
             config,
@@ -84,6 +89,7 @@ impl VideoApp {
             origin: 0.0,
             bar_alpha: 1.0,
             hover: HIDE_DELAY,
+            hover_close: false,
             drag_progress: false,
             message: None,
             quit: false,
@@ -103,6 +109,7 @@ impl VideoApp {
         let palette = palette_from(&self.config);
         self.tokens = Tokens::from_palette(&palette);
         self.shape = Shape::from_bar(self.config.bar.island_radius, self.config.bar.chip_radius);
+        self.scale = TypeScale::from_base(self.config.bar.font_size);
         self.font = self.config.bar.font.clone();
         self.fit = self.config.video.fit;
         self.timeline.set_volume(self.config.video.volume);
@@ -364,6 +371,10 @@ impl VideoApp {
         }
         let (x, y) = (x as f32, y as f32);
         let layout = self.layout();
+        if layout::close_at(&layout, x, y) {
+            self.quit = true;
+            return true;
+        }
         if let Some(control) = layout::control_at(&layout, x, y) {
             return self.activate(control);
         }
@@ -378,13 +389,17 @@ impl VideoApp {
         false
     }
 
-    fn on_motion(&mut self, x: f64, _y: f64) -> bool {
+    fn on_motion(&mut self, x: f64, y: f64) -> bool {
         self.hover = HIDE_DELAY;
-        if !self.drag_progress {
-            return false;
+        let layout = self.layout();
+        let hover = layout::close_at(&layout, x as f32, y as f32);
+        let hover_changed = hover != self.hover_close;
+        self.hover_close = hover;
+        if self.drag_progress {
+            self.seek_to(layout::progress_at(&layout, x as f32));
+            return true;
         }
-        self.seek_to(layout::progress_at(&self.layout(), x as f32));
-        true
+        hover_changed
     }
 
     fn on_release(&mut self) -> bool {
@@ -423,6 +438,7 @@ impl VideoApp {
         Scene {
             tokens: &self.tokens,
             shape: &self.shape,
+            scale: self.scale,
             layout: self.layout(),
             timeline: &self.timeline,
             frame: self.current.as_ref(),
@@ -432,6 +448,7 @@ impl VideoApp {
             message: self.message.as_deref(),
             bar_alpha: self.bar_alpha,
             subtitle_size: self.subtitle_size(),
+            hover_close: self.hover_close,
         }
     }
 }
@@ -598,6 +615,7 @@ mod tests {
             fit: config.video.fit,
             timeline: Timeline::new(100.0, config.video.volume),
             shape: Shape::from_bar(config.bar.island_radius, config.bar.chip_radius),
+            scale: TypeScale::from_base(config.bar.font_size),
             font: config.bar.font.clone(),
             unmute: config.video.volume,
             config,
@@ -614,6 +632,7 @@ mod tests {
             origin: 0.0,
             bar_alpha: 1.0,
             hover: HIDE_DELAY,
+            hover_close: false,
             drag_progress: false,
             message: None,
             quit: false,

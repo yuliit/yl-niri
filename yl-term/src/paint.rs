@@ -125,10 +125,9 @@ pub fn draw(
     palette: &Palette,
     renderer: &Renderer,
     view: &View,
-    padding: f32,
+    area: Rect,
 ) -> Rect {
     canvas.clear(palette.background);
-    let area = canvas.bounds().inset(yl_ui::Insets::all(padding));
     let (cols, rows) = renderer.grid_size(area);
     let cols = cols.min(grid.cols());
     let rows = rows.min(grid.rows());
@@ -371,7 +370,15 @@ mod tests {
         let grid = Grid::new(4, 2, 10);
         let mut view = View::default();
         view.block_cursor = false;
-        draw(&mut canvas, &mut text, &grid, &palette, &renderer(), &view, 4.0);
+        draw(
+            &mut canvas,
+            &mut text,
+            &grid,
+            &palette,
+            &renderer(),
+            &view,
+            Rect::new(4.0, 4.0, 32.0, 32.0),
+        );
         let pixel = canvas.pixel(0, 0);
         assert_eq!(pixel[3], 128);
     }
@@ -385,7 +392,15 @@ mod tests {
         grid.put_char('a');
         let mut view = View::default();
         view.selection = Some(Selection::new(Point::new(0, 0), Point::new(0, 1)));
-        draw(&mut canvas, &mut text, &grid, &palette, &renderer(), &view, 4.0);
+        draw(
+            &mut canvas,
+            &mut text,
+            &grid,
+            &palette,
+            &renderer(),
+            &view,
+            Rect::new(4.0, 4.0, 32.0, 32.0),
+        );
         // 取单元格上沿：选区背景铺满整格，而字形墨迹只落在基线附近，
         // 这样断言的是纯背景色而不是「背景 + 抗锯齿文字」的混合色。
         let pixel = canvas.pixel(6, 5);

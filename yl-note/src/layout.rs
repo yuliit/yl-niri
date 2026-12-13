@@ -17,6 +17,10 @@ pub const GUTTER_GAP: f32 = 14.0;
 pub const TEXT_PAD: f32 = 12.0;
 /// 行高相对字号的倍数。
 pub const LINE_HEIGHT: f32 = 1.45;
+/// 关闭按钮边长。
+pub const CLOSE_SIZE: f32 = 28.0;
+/// 关闭按钮外扩命中区。
+pub const CLOSE_HIT: f32 = 40.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
@@ -24,6 +28,8 @@ pub struct Layout {
     pub gutter: Rect,
     pub text_area: Rect,
     pub status: Rect,
+    /// 工具栏右上角关闭按钮。
+    pub close: Rect,
     /// 单行字符前进宽度。
     pub advance: f32,
     /// 行高。
@@ -61,17 +67,30 @@ pub fn compute(
     );
     let rows = (body_h / line_h).floor().max(0.0) as usize;
     let cols = (text_area.w / advance).floor().max(0.0) as usize;
+    let close = Rect::new(
+        (width - TEXT_PAD - CLOSE_SIZE).max(0.0),
+        (toolbar.center_y() - CLOSE_SIZE * 0.5).max(0.0),
+        CLOSE_SIZE,
+        CLOSE_SIZE,
+    );
 
     Layout {
         toolbar,
         gutter,
         text_area,
         status,
+        close,
         advance,
         line_h,
         rows,
         cols,
     }
+}
+
+/// 命中工具栏关闭按钮（含外扩命中区）。
+pub fn close_at(layout: &Layout, x: f32, y: f32) -> bool {
+    let grow = ((CLOSE_HIT - layout.close.w) * 0.5).max(0.0);
+    layout.close.expand(grow).contains(x, y)
 }
 
 /// 视口内第 `row` 行的矩形（`row` 从 0 起，不含滚动偏移）。

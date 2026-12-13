@@ -783,6 +783,7 @@ dependencies = [
  "serde_json",
  "yl-core",
  "yl-ipc",
+ "yl-ui",
 ]
 
 [[package]]

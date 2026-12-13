@@ -11,7 +11,8 @@
 //! 所有函数只调用 `Canvas` 的图元方法，不碰它的任何字段。GPU 后端只要提供
 //! 同名同签名的图元，这一层可以原样复用，不需要改任何一个控件函数。
 
-use crate::geom::{Insets, Rect, radius_all};
+use crate::geom::{Insets, Radii, Rect, radius_all};
+use crate::motion::Feedback;
 use crate::paint::{Canvas, Color};
 use crate::style::{InteractionState, Shape, Tokens};
 
@@ -515,6 +516,99 @@ pub fn list_row(
     content_inset(rect, rect.h * 0.30)
 }
 
+/// 按悬停进度画列表行：`t = 0` 与未悬停一致，`t = 1` 与 [`list_row`] 的悬停态一致。
+///
+/// 进度由 [`crate::motion::HoverSet`] 给出，中间值让状态层平滑淡入淡出，
+/// 不会出现「指针一进就整块变色」的生硬切换。
+pub fn list_row_fade(
+    canvas: &mut Canvas,
+    rect: Rect,
+    tokens: &Tokens,
+    shape: &Shape,
+    t: f32,
+) -> Rect {
+    hover_overlay(canvas, rect, radius_all(shape.small), tokens, t);
+    content_inset(rect, rect.h * 0.30)
+}
+
+/// 按进度铺一层悬停状态层，是 [`list_row_fade`] 与其它控件的共用底座。
+pub fn hover_overlay(
+    canvas: &mut Canvas,
+    rect: Rect,
+    radii: Radii,
+    tokens: &Tokens,
+    t: f32,
+) {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return;
+    }
+    let overlay = tokens
+        .state_overlay(InteractionState::Hover)
+        .fade(f64::from(t));
+    canvas.fill_rounded_rect(rect, radii, overlay);
+}
+
+/// 按反馈进度铺一层状态覆盖：悬停走满等价于 `Hover`，再叠满按下等价于 `Press`。
+///
+/// 这是所有可交互控件的共用底座。控件先用静止态画出底色与内容，再把这一层
+/// 盖上去，就能得到连续的悬停 → 按下过渡，不需要为每个控件各写一套插值。
+pub fn feedback_overlay(
+    canvas: &mut Canvas,
+    rect: Rect,
+    radii: Radii,
+    tokens: &Tokens,
+    feedback: Feedback,
+) {
+    let overlay = tokens.feedback_overlay(feedback.hover, feedback.press);
+    if overlay.a == 0 {
+        return;
+    }
+    canvas.fill_rounded_rect(rect, radii, overlay);
+}
+
+/// 按反馈进度画圆形图标按钮，几何与 [`icon_button`] 完全一致。
+pub fn icon_button_feedback(
+    canvas: &mut Canvas,
+    rect: Rect,
+    tokens: &Tokens,
+    feedback: Feedback,
+) -> Rect {
+    let side = rect.w.min(rect.h);
+    let center = rect.centered(side, side);
+    let overlay = tokens.feedback_overlay(feedback.hover, feedback.press);
+    if overlay.a > 0 {
+        canvas.fill_circle(center.center_x(), center.center_y(), side * 0.5, overlay);
+    }
+    center.shrink(side * 0.14)
+}
+
+/// 按反馈进度画按钮：底色用静止态，悬停 / 按下由一层状态覆盖表达。
+pub fn button_feedback(
+    canvas: &mut Canvas,
+    rect: Rect,
+    tokens: &Tokens,
+    shape: &Shape,
+    variant: ButtonVariant,
+    feedback: Feedback,
+) -> Rect {
+    let content = button(canvas, rect, WidgetState::Rest, tokens, shape, variant);
+    feedback_overlay(canvas, rect, radius_all(shape.pill(rect.h)), tokens, feedback);
+    content
+}
+
+/// 按反馈进度画列表行，与 [`list_row_fade`] 的区别是同时支持按下进度。
+pub fn list_row_feedback(
+    canvas: &mut Canvas,
+    rect: Rect,
+    tokens: &Tokens,
+    shape: &Shape,
+    feedback: Feedback,
+) -> Rect {
+    feedback_overlay(canvas, rect, radius_all(shape.small), tokens, feedback);
+    content_inset(rect, rect.h * 0.30)
+}
+
 /// 画选中态的列表行：主色容器铺底，内容区与 [`list_row`] 完全一致。
 ///
 /// 选中不是交互态，所以不叠状态层——高亮本身就是选中反馈。
@@ -554,6 +648,34 @@ pub fn tile(
             tokens.on_surface,
         ),
     }
+}
+
+/// 按反馈进度画磁贴，几何与 [`tile`] 完全一致。
+///
+/// 启用态是主色实心，状态层必须用 `on_primary` 这类浅色叠加；未启用态是
+/// 描边卡片，沿用默认的表面色覆盖层。两者共用同一个反馈进度。
+pub fn tile_feedback(
+    canvas: &mut Canvas,
+    rect: Rect,
+    active: bool,
+    tokens: &Tokens,
+    shape: &Shape,
+    feedback: Feedback,
+) -> (Rect, Color) {
+    let (content, fg) = tile(canvas, rect, active, WidgetState::Rest, tokens, shape);
+    let radii = match active {
+        true => radius_all(shape.small),
+        false => radius_all(shape.medium),
+    };
+    let base = match active {
+        true => tokens.on_primary,
+        false => tokens.on_surface,
+    };
+    let overlay = tokens.feedback_layer(base, feedback.hover, feedback.press);
+    if overlay.a > 0 {
+        canvas.fill_rounded_rect(rect, radii, overlay);
+    }
+    (content, fg)
 }
 
 /// 日历日期格：选中（今天）时在格子中心画一个圆形高亮。
@@ -723,6 +845,7 @@ mod tests {
         segmented(&mut canvas, Rect::new(10.0, 95.0, 120.0, 24.0), 3, 1, &tokens, &shape);
         card(&mut canvas, rect, &tokens, &shape, 2, true, 8.0);
         list_row(&mut canvas, box_, WidgetState::Hover, &tokens, &shape);
+        list_row_fade(&mut canvas, box_, &tokens, &shape, 0.6);
         scrollbar(
             &mut canvas,
             Rect::new(180.0, 10.0, 6.0, 100.0),
@@ -746,6 +869,137 @@ mod tests {
         let thumb = scrollbar(&mut canvas, track, 0.0, 1.0, WidgetState::Rest, &tokens);
         assert_eq!(thumb.h, 0.0);
         assert_eq!(painted(&canvas), 0);
+    }
+
+    #[test]
+    fn list_row_fade_scales_with_progress() {
+        let tokens = tokens();
+        let shape = shape();
+        let rect = Rect::new(4.0, 4.0, 100.0, 36.0);
+
+        let mut none = Canvas::new(120, 48);
+        list_row_fade(&mut none, rect, &tokens, &shape, 0.0);
+        assert_eq!(painted(&none), 0, "进度为 0 时不铺状态层");
+
+        let mut half = Canvas::new(120, 48);
+        list_row_fade(&mut half, rect, &tokens, &shape, 0.5);
+
+        let mut full = Canvas::new(120, 48);
+        list_row_fade(&mut full, rect, &tokens, &shape, 1.0);
+
+        let half_alpha: u64 = half.data().chunks_exact(4).map(|px| px[3] as u64).sum();
+        let full_alpha: u64 = full.data().chunks_exact(4).map(|px| px[3] as u64).sum();
+        assert!(half_alpha > 0, "半程应已可见");
+        assert!(half_alpha < full_alpha, "半程应比全程淡");
+    }
+
+    #[test]
+    fn list_row_fade_matches_hover_row_at_full_progress() {
+        let tokens = tokens();
+        let shape = shape();
+        let rect = Rect::new(4.0, 4.0, 100.0, 36.0);
+
+        let mut hover = Canvas::new(120, 48);
+        let hover_content = list_row(&mut hover, rect, WidgetState::Hover, &tokens, &shape);
+
+        let mut fade = Canvas::new(120, 48);
+        let fade_content = list_row_fade(&mut fade, rect, &tokens, &shape, 1.0);
+
+        assert_eq!(hover_content, fade_content, "内容区应与悬停态完全一致");
+        assert_eq!(hover.data(), fade.data(), "满进度像素应与悬停态一致");
+    }
+
+    fn alpha_sum(canvas: &Canvas) -> u64 {
+        canvas.data().chunks_exact(4).map(|px| px[3] as u64).sum()
+    }
+
+    #[test]
+    fn feedback_overlay_is_continuous_from_rest_to_press() {
+        let tokens = tokens();
+        let rect = Rect::new(4.0, 4.0, 100.0, 36.0);
+        let radii = radius_all(8.0);
+
+        let mut rest = Canvas::new(120, 48);
+        feedback_overlay(&mut rest, rect, radii, &tokens, Feedback::REST);
+        assert_eq!(painted(&rest), 0, "静止态不应铺任何覆盖");
+
+        let mut hover = Canvas::new(120, 48);
+        feedback_overlay(&mut hover, rect, radii, &tokens, Feedback::HOVER);
+
+        let mut press = Canvas::new(120, 48);
+        feedback_overlay(&mut press, rect, radii, &tokens, Feedback::PRESS);
+
+        let mut half = Canvas::new(120, 48);
+        feedback_overlay(
+            &mut half,
+            rect,
+            radii,
+            &tokens,
+            Feedback {
+                hover: 0.5,
+                press: 0.0,
+            },
+        );
+
+        assert!(alpha_sum(&half) > 0, "半程悬停应已可见");
+        assert!(alpha_sum(&half) < alpha_sum(&hover), "半程应比满悬停淡");
+        assert!(
+            alpha_sum(&hover) < alpha_sum(&press),
+            "按下应比悬停更重"
+        );
+    }
+
+    #[test]
+    fn icon_button_feedback_matches_icon_button_at_hover() {
+        let tokens = tokens();
+        let rect = Rect::new(10.0, 10.0, 32.0, 32.0);
+
+        let mut legacy = Canvas::new(60, 60);
+        let legacy_content = icon_button(&mut legacy, rect, WidgetState::Hover, &tokens);
+
+        let mut feedback = Canvas::new(60, 60);
+        let feedback_content =
+            icon_button_feedback(&mut feedback, rect, &tokens, Feedback::HOVER);
+
+        assert_eq!(legacy_content, feedback_content, "内容区应一致");
+        assert_eq!(legacy.data(), feedback.data(), "满悬停像素应与旧接口一致");
+    }
+
+    #[test]
+    fn list_row_feedback_adds_press_layer() {
+        let tokens = tokens();
+        let shape = shape();
+        let rect = Rect::new(4.0, 4.0, 100.0, 36.0);
+
+        let mut hover = Canvas::new(120, 48);
+        list_row_feedback(&mut hover, rect, &tokens, &shape, Feedback::HOVER);
+
+        let mut press = Canvas::new(120, 48);
+        list_row_feedback(&mut press, rect, &tokens, &shape, Feedback::PRESS);
+
+        assert!(
+            alpha_sum(&press) > alpha_sum(&hover),
+            "按下行应比悬停行更重"
+        );
+    }
+
+    #[test]
+    fn tile_feedback_matches_tile_geometry_and_darkens_on_press() {
+        let tokens = tokens();
+        let shape = shape();
+        let rect = Rect::new(8.0, 8.0, 140.0, 64.0);
+
+        let mut rest = Canvas::new(160, 80);
+        let rest_content = tile(&mut rest, rect, true, WidgetState::Rest, &tokens, &shape);
+
+        let mut press = Canvas::new(160, 80);
+        let press_content = tile_feedback(&mut press, rect, true, &tokens, &shape, Feedback::PRESS);
+
+        assert_eq!(rest_content, press_content, "内容区应与旧接口一致");
+        assert!(
+            alpha_sum(&press) > alpha_sum(&rest),
+            "按下应叠一层更亮的状态层"
+        );
     }
 
     #[test]

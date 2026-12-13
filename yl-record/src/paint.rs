@@ -4,7 +4,7 @@
 //! 因此可以在没有图形环境的机器上逐像素断言结果。
 
 use yl_core::config::RecordFormat;
-use yl_ui::{Canvas, Color, Rect, Shape, TextEngine, Tokens};
+use yl_ui::{icon, Canvas, Color, Rect, Shape, TextEngine, Tokens, TypeScale};
 
 use crate::layout::Layout;
 use crate::session::{clock, State};
@@ -15,6 +15,7 @@ const PANEL_ALPHA: f64 = 0.96;
 pub struct Scene<'a> {
     pub tokens: &'a Tokens,
     pub shape: &'a Shape,
+    pub scale: TypeScale,
     pub layout: Layout,
     pub state: State,
     pub elapsed: f64,
@@ -23,6 +24,7 @@ pub struct Scene<'a> {
     pub pulse: f32,
     pub format: RecordFormat,
     pub message: Option<&'a str>,
+    pub hover_close: bool,
 }
 
 pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
@@ -31,6 +33,19 @@ pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     draw_format(canvas, text, scene);
     draw_timer(canvas, text, scene);
     draw_buttons(canvas, scene);
+    draw_close(canvas, scene);
+}
+
+fn draw_close(canvas: &mut Canvas, scene: &Scene) {
+    let tokens = scene.tokens;
+    let rect = scene.layout.close;
+    let color = if scene.hover_close {
+        tokens.surface_highest
+    } else {
+        tokens.surface_container
+    };
+    canvas.fill_circle(rect.center_x(), rect.center_y(), rect.w * 0.5, color);
+    icon::close(canvas, rect.shrink(rect.w * 0.26), tokens.on_surface_variant);
 }
 
 fn dot_color(tokens: &Tokens, state: State) -> Color {
@@ -71,7 +86,7 @@ fn draw_state(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         canvas,
         &label,
         scene.layout.state,
-        12.0,
+        scene.scale.label,
         tokens.on_surface,
     );
 }
@@ -84,7 +99,7 @@ fn draw_format(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         canvas,
         scene.format.label(),
         rect,
-        10.0,
+        scene.scale.caption,
         tokens.on_surface_variant,
     );
 }
@@ -98,14 +113,20 @@ fn draw_timer(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             [scene.shape.small.min(rect.h * 0.5); 4],
             tokens.surface_high,
         );
-        text.draw_ellipsized(canvas, message, rect.shrink(6.0), 11.0, tokens.on_surface_variant);
+        text.draw_ellipsized(
+            canvas,
+            message,
+            rect.shrink(6.0),
+            scene.scale.label_small,
+            tokens.on_surface_variant,
+        );
         return;
     }
     text.draw_ellipsized(
         canvas,
         &clock(scene.elapsed),
         scene.layout.timer,
-        15.0,
+        scene.scale.headline,
         tokens.on_surface,
     );
 }
@@ -190,6 +211,7 @@ mod tests {
         Scene {
             tokens,
             shape,
+            scale: TypeScale::from_base(13),
             layout: crate::layout::compute(360.0, 96.0),
             state,
             elapsed,
@@ -197,6 +219,7 @@ mod tests {
             pulse,
             format: RecordFormat::Mp4,
             message,
+            hover_close: false,
         }
     }
 

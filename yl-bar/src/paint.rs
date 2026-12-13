@@ -5,7 +5,7 @@ use yl_ui::geom::Rect;
 use yl_ui::icon;
 use yl_ui::widget;
 use yl_ui::TypeScale;
-use yl_ui::{Canvas, Color, Frame, Shape, TextEngine, Tokens};
+use yl_ui::{radius_all, Canvas, Color, Elevation, Frame, Shape, TextEngine, Tokens};
 
 use crate::layout::{island_rect, BarLayout};
 use crate::power::Battery;
@@ -64,6 +64,12 @@ pub fn draw(frame: &mut Frame, bar: &BarFile, state: &BarState) {
 
     match bar.is_islands() {
         true => {
+            // 岛屿是浮在壁纸上的，先铺投影再铺玻璃，才有「浮起」的层次。
+            draw_shadow(canvas, tokens, left_bg, shape.large);
+            draw_shadow(canvas, tokens, center_bg, shape.large);
+            if battery_w > 0.0 {
+                draw_shadow(canvas, tokens, right_bg, shape.large);
+            }
             draw_island(canvas, tokens, left_bg, shape.large);
             draw_island(canvas, tokens, center_bg, shape.large);
             if battery_w > 0.0 {
@@ -104,6 +110,18 @@ pub fn draw(frame: &mut Frame, bar: &BarFile, state: &BarState) {
 /// 一块玻璃岛屿：自上而下的高光渐变加一圈描边。
 fn draw_island(canvas: &mut Canvas, tokens: &Tokens, rect: Rect, radius: f32) {
     widget::glass(canvas, rect, tokens, radius, tokens.surface, 0.08);
+}
+
+/// 岛屿投影：只画在轮廓之外，不会盖住玻璃本体。
+fn draw_shadow(canvas: &mut Canvas, tokens: &Tokens, rect: Rect, radius: f32) {
+    let shadow = Elevation::standard().level(2);
+    canvas.soft_shadow(
+        rect,
+        radius_all(radius),
+        shadow.blur,
+        shadow.offset_y,
+        tokens.shadow_color(shadow),
+    );
 }
 
 /// 右岛：电池图标 + 百分比。

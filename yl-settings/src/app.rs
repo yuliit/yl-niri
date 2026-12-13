@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
+use std::time::Instant;
 
 use yl_core::desktop::AppEntry;
 use yl_core::keymap::{self, NamedKey};
@@ -14,7 +15,8 @@ use yl_ipc::transport::{self, Listener};
 use yl_ipc::{Component, ComponentRequest, Request, Response};
 use yl_ui::paint::Canvas;
 use yl_ui::{
-    load_config, palette_from, text_engine_for, Frame, Shape, TextEngine, Tokens,
+    load_config, palette_from, text_engine_for, FeedbackSet, Frame, MotionSpec, Shape, TextEngine,
+    Tokens, TypeScale,
 };
 use yl_wayland::{App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions};
 
@@ -26,6 +28,8 @@ pub const WIDTH: u32 = 940;
 pub const HEIGHT: u32 = 660;
 
 const IDLE_WAIT_MS: u32 = 500;
+/// 反馈过渡期间的唤醒间隔，约 60 fps；过渡一结束立刻回到阻塞等待。
+const ANIM_WAIT_MS: u32 = 16;
 const WHEEL_ROWS: f32 = 2.0;
 /// 缩略图角半径，与磁贴描边的圆角一致。
 const THUMB_RADIUS: f32 = 8.0;
@@ -45,6 +49,16 @@ struct SettingsApp {
     focus_row: Option<usize>,
     hover_tile: Option<usize>,
     hover_close: bool,
+    /// 指针按下时落在的页面项 / 设置行 / 磁贴 / 关闭按钮，松手清空。
+    press_page: Option<usize>,
+    press_row: Option<usize>,
+    press_tile: Option<usize>,
+    press_close: bool,
+    /// 四组控件的悬停 / 按下进度，驱动平滑过渡。
+    pages: FeedbackSet,
+    rows: FeedbackSet,
+    tiles: FeedbackSet,
+    close: FeedbackSet,
     thumbs: Vec<Canvas>,
     thumb_size: (u32, u32),
     active_tile: Option<usize>,
@@ -57,6 +71,7 @@ struct SettingsApp {
     sidebar_right: bool,
     tokens: Tokens,
     shape: Shape,
+    scale: TypeScale,
     font: String,
     size: (u32, u32),
 }
@@ -67,6 +82,7 @@ impl SettingsApp {
         let palette = palette_from(&config);
         let tokens = Tokens::from_palette(&palette);
         let shape = Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
+        let scale = TypeScale::from_base(config.bar.font_size);
         let sidebar_right = matches!(config.settings.sidebar, yl_core::config::SidebarSide::Right);
         let mut app = Self {
             page: 0,
@@ -77,6 +93,14 @@ impl SettingsApp {
             focus_row: None,
             hover_tile: None,
             hover_close: false,
+            press_page: None,
+            press_row: None,
+            press_tile: None,
+            press_close: false,
+            pages: FeedbackSet::new(MotionSpec::from_config(&config.motion)),
+            rows: FeedbackSet::new(MotionSpec::from_config(&config.motion)),
+            tiles: FeedbackSet::new(MotionSpec::from_config(&config.motion)),
+            close: FeedbackSet::new(MotionSpec::from_config(&config.motion)),
             thumbs: Vec::new(),
             thumb_size: (0, 0),
             active_tile: None,
@@ -87,6 +111,7 @@ impl SettingsApp {
             sidebar_right,
             tokens,
             shape,
+            scale,
             font: config.bar.font.clone(),
             size: (WIDTH, HEIGHT),
         };
@@ -194,6 +219,7 @@ impl SettingsApp {
         let palette = palette_from(&config);
         self.tokens = Tokens::from_palette(&palette);
         self.shape = Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
+        self.scale = TypeScale::from_base(config.bar.font_size);
         self.font = config.bar.font.clone();
         self.sidebar_right = matches!(config.settings.sidebar, yl_core::config::SidebarSide::Right);
         // 主题色可能变了，缩略图得按新底色重画。
@@ -211,6 +237,10 @@ impl SettingsApp {
         self.focus_row = None;
         self.hover_row = None;
         self.hover_tile = None;
+        self.press_row = None;
+        self.press_tile = None;
+        self.rows.clear();
+        self.tiles.clear();
         self.refresh();
         self.status = format!("已切换到「{}」", PAGES[index].title);
     }
@@ -272,17 +302,18 @@ impl SettingsApp {
         Scene {
             tokens: &self.tokens,
             shape: &self.shape,
+            scale: &self.scale,
             layout: self.layout(),
             page_index: self.page,
             values: &self.values,
-            hover_page: self.hover_page,
-            hover_row: self.hover_row,
+            pages: &self.pages,
+            rows: &self.rows,
             focus_row: self.focus_row,
-            hover_close: self.hover_close,
+            close: self.close.get(0),
             scroll: self.scroll,
             status: &self.status,
             thumbs: &self.thumbs,
-            hover_tile: self.hover_tile,
+            tiles: &self.tiles,
             active_tile: self.active_tile,
             apps: &self.apps,
             picker: self.picker.as_ref().map(|picker| PickerView {
@@ -452,6 +483,68 @@ impl SettingsApp {
         self.hover_tile = hit.tile;
         self.hover_close = hit.close;
         changed
+    }
+
+    /// 指针按下：记录落点，供松手清空；反馈进度由 [`Self::sync_feedback`] 驱动。
+    fn on_press(&mut self, button: PointerButton, x: f64, y: f64) {
+        if button != PointerButton::Left || self.picker.is_some() {
+            return;
+        }
+        let hit = self.hit(x, y);
+        self.press_page = hit.page;
+        self.press_row = hit.row;
+        self.press_tile = hit.tile;
+        self.press_close = hit.close;
+    }
+
+    /// 指针松手：清掉按下落点，返回是否有状态变化。
+    fn on_release(&mut self) -> bool {
+        self.press_page.take().is_some()
+            | self.press_row.take().is_some()
+            | self.press_tile.take().is_some()
+            | std::mem::take(&mut self.press_close)
+    }
+
+    /// 把悬停 / 按下落点推给四组进度集，返回是否还有过渡在跑。
+    fn sync_feedback(&mut self, now: Instant) -> bool {
+        let pages = self.pages.sync(PAGES.len(), self.hover_page, self.press_page, now);
+        let rows = self
+            .rows
+            .sync(self.row_count(), self.hover_row, self.press_row, now);
+        let tiles = self
+            .tiles
+            .sync(self.tile_count(), self.hover_tile, self.press_tile, now);
+        let close = self.close.sync(1, self.hover_close.then_some(0), self.press_close.then_some(0), now);
+        pages || rows || tiles || close
+    }
+
+    /// 当前页可悬停的行数：应用页取扫描结果，其余页取当前页配置行数。
+    fn row_count(&self) -> usize {
+        match self.is_apps() {
+            true => self.apps.len(),
+            false => PAGES[self.page].rows.len(),
+        }
+    }
+
+    /// 壁纸画廊的磁贴数量，其它页没有画廊。
+    fn tile_count(&self) -> usize {
+        self.layout().gallery.map(|gallery| gallery.tiles).unwrap_or(0)
+    }
+
+    /// 清空所有悬停 / 按下状态与进度，用于切页与指针离开。
+    fn reset_feedback(&mut self) {
+        self.hover_page = None;
+        self.hover_row = None;
+        self.hover_tile = None;
+        self.hover_close = false;
+        self.press_page = None;
+        self.press_row = None;
+        self.press_tile = None;
+        self.press_close = false;
+        self.pages.clear();
+        self.rows.clear();
+        self.tiles.clear();
+        self.close.clear();
     }
 
     fn on_click(&mut self, button: PointerButton, x: f64, y: f64) -> bool {
@@ -748,6 +841,8 @@ impl SettingsApp {
                 self.status = format!("已卸载 {name}");
                 self.apps = yl_core::desktop::installed();
                 self.hover_row = None;
+                self.press_row = None;
+                self.rows.clear();
                 let last = self.apps.len().saturating_sub(1);
                 self.focus_row = if self.apps.is_empty() {
                     None
@@ -792,7 +887,12 @@ fn main_loop() -> Result<(), String> {
             surface = Some(open_surface(&mut app)?);
         }
 
-        let wait = if dirty && frame.is_some() { 0 } else { IDLE_WAIT_MS };
+        let feedback_animating = state.sync_feedback(Instant::now());
+        let wait = match (dirty, feedback_animating) {
+            (true, _) => 0,
+            (false, true) => ANIM_WAIT_MS,
+            (false, false) => IDLE_WAIT_MS,
+        };
         let events = app.pump(wait).map_err(|error| error.to_string())?;
 
         for request in listener.poll() {
@@ -845,10 +945,7 @@ fn main_loop() -> Result<(), String> {
                     id,
                     event: InputEvent::PointerLeave,
                 } if Some(*id) == surface => {
-                    state.hover_page = None;
-                    state.hover_row = None;
-                    state.hover_tile = None;
-                    state.hover_close = false;
+                    state.reset_feedback();
                     dirty = true;
                 }
                 Event::Input {
@@ -856,12 +953,17 @@ fn main_loop() -> Result<(), String> {
                     event:
                         InputEvent::PointerButton {
                             button,
-                            pressed: true,
+                            pressed,
                             x,
                             y,
                         },
                 } if Some(*id) == surface => {
-                    dirty |= state.on_click(*button, *x, *y);
+                    dirty |= if *pressed {
+                        state.on_press(*button, *x, *y);
+                        state.on_click(*button, *x, *y)
+                    } else {
+                        state.on_release()
+                    };
                 }
                 Event::Input {
                     id,
@@ -877,7 +979,7 @@ fn main_loop() -> Result<(), String> {
             return Ok(());
         }
 
-        if !dirty {
+        if !dirty && !feedback_animating {
             continue;
         }
         let Some(frame) = frame.as_mut() else {
@@ -1195,5 +1297,69 @@ mod tests {
         let row = layout::row_rect(&layout, 0, 0.0);
         let hit = app.hit(row.center_x() as f64, row.center_y() as f64);
         assert_eq!(hit.row, if app.apps.is_empty() { None } else { Some(0) });
+    }
+
+    #[test]
+    fn press_and_release_track_sidebar_target() {
+        let mut app = app();
+        app.size = (WIDTH, HEIGHT);
+        let nav = layout::nav_rects(&app.layout(), PAGES.len())[2];
+        app.on_press(PointerButton::Left, nav.center_x() as f64, nav.center_y() as f64);
+        assert_eq!(app.press_page, Some(2));
+        assert!(app.on_release(), "松手应清掉按下落点");
+        assert_eq!(app.press_page, None);
+        assert!(!app.on_release(), "重复松手不该重复标脏");
+    }
+
+    #[test]
+    fn right_press_does_not_mark_pressed() {
+        let mut app = app();
+        app.size = (WIDTH, HEIGHT);
+        let nav = layout::nav_rects(&app.layout(), PAGES.len())[1];
+        app.on_press(PointerButton::Right, nav.center_x() as f64, nav.center_y() as f64);
+        assert_eq!(app.press_page, None, "右键不参与按下反馈");
+    }
+
+    #[test]
+    fn press_on_close_button_is_tracked() {
+        let mut app = app();
+        app.size = (WIDTH, HEIGHT);
+        let close = app.layout().close;
+        app.on_press(PointerButton::Left, close.center_x() as f64, close.center_y() as f64);
+        assert!(app.press_close);
+        assert!(app.on_release());
+        assert!(!app.press_close);
+    }
+
+    #[test]
+    fn feedback_settles_and_stops_requesting_frames() {
+        let mut app = app();
+        app.size = (WIDTH, HEIGHT);
+        let nav = layout::nav_rects(&app.layout(), PAGES.len())[1];
+        assert!(app.on_motion(nav.center_x() as f64, nav.center_y() as f64));
+        let mut now = Instant::now();
+        assert!(app.sync_feedback(now));
+        let mut animating = true;
+        let mut frames = 0;
+        while animating && frames < 120 {
+            now += std::time::Duration::from_millis(16);
+            animating = app.sync_feedback(now);
+            frames += 1;
+        }
+        assert!(!animating, "{frames} 帧后仍未收敛");
+        assert_eq!(app.pages.get(1).hover, 1.0);
+    }
+
+    #[test]
+    fn reset_feedback_clears_every_slot() {
+        let mut app = app();
+        app.size = (WIDTH, HEIGHT);
+        let nav = layout::nav_rects(&app.layout(), PAGES.len())[1];
+        app.on_motion(nav.center_x() as f64, nav.center_y() as f64);
+        app.sync_feedback(Instant::now());
+        app.reset_feedback();
+        assert_eq!(app.hover_page, None);
+        assert_eq!(app.press_page, None);
+        assert!(app.pages.hover().is_empty(), "进度集应被清空");
     }
 }

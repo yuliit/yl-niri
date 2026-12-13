@@ -24,6 +24,10 @@ pub const TAB_W: f32 = 76.0;
 pub const TAB_GAP: f32 = 6.0;
 /// 主体内边距。
 pub const PAD: f32 = 24.0;
+/// 顶栏关闭按钮的视觉边长。
+pub const CLOSE_SIZE: f32 = 32.0;
+/// 关闭按钮最小命中边长。
+pub const CLOSE_HIT: f32 = 44.0;
 
 /// 主体视图。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,12 +132,32 @@ pub fn compute(width: f32, height: f32) -> Layout {
     }
 }
 
+/// 顶栏右侧的关闭按钮。
+pub fn close_rect(layout: &Layout) -> Rect {
+    let size = CLOSE_SIZE.min(layout.top.h);
+    Rect::new(
+        (layout.top.right() - PAD - size).max(layout.top.x),
+        layout.top.y + (layout.top.h - size) * 0.5,
+        size,
+        size,
+    )
+}
+
+/// 关闭按钮的命中区（比视觉尺寸大一圈，便于点击）。
+pub fn close_at(layout: &Layout, x: f32, y: f32) -> bool {
+    let rect = close_rect(layout);
+    let grow = ((CLOSE_HIT - rect.w) * 0.5).max(0.0);
+    Rect::new(rect.x - grow, rect.y - grow, rect.w + grow * 2.0, rect.h + grow * 2.0)
+        .contains(x, y)
+}
+
 /// 顶栏右侧的视图标签。
 pub fn tab_rects(layout: &Layout) -> Vec<(Tab, Rect)> {
     let count = Tab::ALL.len() as f32;
     let total = count * TAB_W + (count - 1.0) * TAB_GAP;
     let y = layout.top.y + (layout.top.h - 28.0) * 0.5;
-    let x0 = (layout.top.right() - PAD - total).max(PAD);
+    let right = layout.top.right() - PAD - CLOSE_SIZE - TAB_GAP;
+    let x0 = (right - total).max(PAD);
     Tab::ALL
         .iter()
         .enumerate()
@@ -276,7 +300,8 @@ mod tests {
         let l = layout();
         let rects = tab_rects(&l);
         assert_eq!(rects.len(), 3);
-        assert!((rects[2].1.right() - (l.top.right() - PAD)).abs() < 0.01);
+        let right = l.top.right() - PAD - CLOSE_SIZE - TAB_GAP;
+        assert!((rects[2].1.right() - right).abs() < 0.01);
         for window in rects.windows(2) {
             assert!(window[0].1.right() <= window[1].1.x + 0.01, "标签不应重叠");
         }
@@ -284,6 +309,21 @@ mod tests {
         let center = rects[1].1.center();
         assert_eq!(tab_at(&l, center.0, center.1), Some(tab));
         assert_eq!(tab_at(&l, 10.0, 10.0), None);
+        // 关闭按钮不能压在标签上。
+        assert!(close_rect(&l).x >= rects[2].1.right());
+    }
+
+    #[test]
+    fn close_button_sits_in_header_and_hits_wide() {
+        let l = layout();
+        let close = close_rect(&l);
+        assert!(l.top.contains(close.center_x(), close.center_y()));
+        assert!((close.right() - (l.top.right() - PAD)).abs() < 0.01);
+        let (cx, cy) = close.center();
+        assert!(close_at(&l, cx, cy));
+        // 命中区比视觉尺寸大，按钮边缘外侧仍可点中。
+        assert!(close_at(&l, close.x - 4.0, cy));
+        assert!(!close_at(&l, l.top.center_x(), l.top.center_y()));
     }
 
     #[test]

@@ -11,6 +11,7 @@
 //! 组件（`yl-bar` / `yl-notify` / `yl-panel`）只需组合这几块，再把画布交给
 //! `yl-wayland` 上传到 `wl_shm`。
 
+pub mod chrome;
 pub mod config;
 pub mod geom;
 pub mod hit;
@@ -22,12 +23,15 @@ pub mod style;
 pub mod text;
 pub mod widget;
 
+pub use chrome::{Chrome, ChromeScene, ChromeSpec};
 pub use config::{load_bar, load_config, load_notify, load_term, palette_from};
 pub use geom::{Align, Insets, Radii, Rect, radius_all, radius_pill};
 pub use layer::{Layer, LayerCache};
-pub use motion::{Easing, FrameDriver, Interpolate, MotionSpec, Spring, Tween};
+pub use motion::{
+    Easing, Feedback, FeedbackSet, FrameDriver, HoverSet, Interpolate, MotionSpec, Spring, Tween,
+};
 pub use paint::{Canvas, Color};
-pub use style::{InteractionState, Shape, Tokens, TypeScale};
+pub use style::{Elevation, InteractionState, Shadow, Shape, Spacing, Tokens, TypeScale};
 pub use text::{Layout, LayoutItem, TextEngine};
 pub use widget::{ButtonVariant, WidgetState};
 

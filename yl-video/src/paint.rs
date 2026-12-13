@@ -4,7 +4,7 @@
 //! 因此可以在没有图形环境的机器上逐像素断言结果。
 
 use yl_core::config::VideoFit;
-use yl_ui::{Canvas, Color, Rect, Shape, TextEngine, Tokens};
+use yl_ui::{icon, Canvas, Color, Rect, Shape, TextEngine, Tokens, TypeScale};
 
 use crate::frame::{self, VideoFrame};
 use crate::layout::Layout;
@@ -16,6 +16,7 @@ const BAR_ALPHA: f32 = 0.94;
 pub struct Scene<'a> {
     pub tokens: &'a Tokens,
     pub shape: &'a Shape,
+    pub scale: TypeScale,
     pub layout: Layout,
     pub timeline: &'a Timeline,
     pub frame: Option<&'a VideoFrame>,
@@ -28,6 +29,8 @@ pub struct Scene<'a> {
     pub bar_alpha: f32,
     /// 字幕字号（像素）。
     pub subtitle_size: f32,
+    /// 鼠标是否停在关闭按钮上。
+    pub hover_close: bool,
 }
 
 pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
@@ -146,7 +149,7 @@ fn draw_bar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         canvas,
         scene.title,
         layout.title,
-        13.0,
+        scene.scale.body,
         tokens.on_surface.with_alpha(alpha),
     );
 
@@ -156,7 +159,7 @@ fn draw_bar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         canvas,
         scene.fit.label(),
         layout.fit,
-        11.0,
+        scene.scale.label_small,
         tokens.on_surface_variant.with_alpha(alpha),
     );
 
@@ -196,9 +199,25 @@ fn draw_bar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         canvas,
         &label,
         layout.time,
-        11.0,
+        scene.scale.label_small,
         tokens.on_surface_variant.with_alpha(alpha),
     );
+
+    // 关闭按钮压在画面上，先铺一层半透明圆底保证任何画面都看得见。
+    let close = layout.close;
+    let scrim = if scene.hover_close {
+        tokens.surface_highest.with_alpha(alpha * 0.9)
+    } else {
+        tokens.surface_container.with_alpha(alpha * 0.65)
+    };
+    canvas.fill_circle(close.center_x(), close.center_y(), close.w * 0.5, scrim);
+    let glyph = Rect::new(
+        close.x + close.w * 0.22,
+        close.y + close.h * 0.22,
+        close.w * 0.56,
+        close.h * 0.56,
+    );
+    icon::close(canvas, glyph, tokens.on_surface.with_alpha(alpha));
 }
 
 fn play_icon(canvas: &mut Canvas, rect: Rect, color: Color) {
@@ -280,6 +299,7 @@ mod tests {
         Scene {
             tokens,
             shape,
+            scale: TypeScale::from_base(13),
             layout,
             timeline,
             frame,
@@ -289,6 +309,7 @@ mod tests {
             message: None,
             bar_alpha,
             subtitle_size: 18.0,
+            hover_close: false,
         }
     }
 

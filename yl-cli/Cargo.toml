@@ -17,6 +17,7 @@ clap.workspace = true
 serde_json.workspace = true
 yl-core.workspace = true
 yl-ipc.workspace = true
+yl-ui.workspace = true
 image = { version = "0.25", default-features = false, features = [
     "png",
     "jpeg",

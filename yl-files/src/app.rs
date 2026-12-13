@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Instant;
 
 use yl_core::config::FilesView;
 use yl_core::keymap::{self, NamedKey};
@@ -13,7 +14,8 @@ use yl_core::paths;
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
 use yl_ui::{
-    load_config, palette_from, text_engine_for, Frame, Shape, TextEngine, Tokens,
+    load_config, palette_from, text_engine_for, FeedbackSet, Frame, MotionSpec, Shape, TextEngine,
+    Tokens, TypeScale,
 };
 use yl_wayland::{App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions};
 
@@ -28,6 +30,8 @@ pub const HEIGHT: u32 = 640;
 
 /// 无事件时的等待上限，只是兜底；正常唤醒靠 Wayland fd 与 IPC 监听。
 const IDLE_WAIT_MS: u32 = 500;
+/// 反馈动画期间的单帧等待上限：约 60fps，动画收敛后立刻回到阻塞。
+const ANIM_WAIT_MS: u32 = 16;
 /// 滚轮一格滚几行。
 const WHEEL_ROWS: f32 = 3.0;
 
@@ -36,13 +40,25 @@ struct FilesApp {
     view: FilesView,
     tokens: Tokens,
     shape: Shape,
+    scale: TypeScale,
     font: String,
     places: Vec<Place>,
     hover_row: Option<usize>,
     hover_place: Option<usize>,
+    hover_close: bool,
+    hover_button: Option<Button>,
+    press_row: Option<usize>,
+    press_place: Option<usize>,
+    press_close: bool,
+    press_button: Option<Button>,
+    rows: FeedbackSet,
+    places_fb: FeedbackSet,
+    buttons: FeedbackSet,
+    close: FeedbackSet,
     focus_search: bool,
     shift: bool,
     size: (u32, u32),
+    quit: bool,
 }
 
 impl FilesApp {
@@ -60,18 +76,31 @@ impl FilesApp {
             config.files.dirs_first,
         );
         let places = layout::places(&home);
+        let spec = MotionSpec::from_config(&config.motion);
         Self {
             nav,
             view: config.files.view,
             tokens,
             shape,
+            scale: TypeScale::from_base(config.bar.font_size),
             font: config.bar.font.clone(),
             places,
             hover_row: None,
             hover_place: None,
+            hover_close: false,
+            hover_button: None,
+            press_row: None,
+            press_place: None,
+            press_close: false,
+            press_button: None,
+            rows: FeedbackSet::new(spec),
+            places_fb: FeedbackSet::new(spec),
+            buttons: FeedbackSet::new(spec),
+            close: FeedbackSet::new(spec),
             focus_search: false,
             shift: false,
             size: (WIDTH, HEIGHT),
+            quit: false,
         }
     }
 
@@ -80,6 +109,7 @@ impl FilesApp {
         let palette = palette_from(&config);
         self.tokens = Tokens::from_palette(&palette);
         self.shape = Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
+        self.scale = TypeScale::from_base(config.bar.font_size);
         self.font = config.bar.font.clone();
         self.view = config.files.view;
         self.nav.show_hidden = config.files.show_hidden;
@@ -107,13 +137,16 @@ impl FilesApp {
         Scene {
             tokens: &self.tokens,
             shape: &self.shape,
+            scale: self.scale,
             nav: &self.nav,
             layout: self.layout(),
             view: self.view,
             places: &self.places,
             active_place: self.active_place(),
-            hover_row: self.hover_row,
-            hover_place: self.hover_place,
+            rows: &self.rows,
+            places_fb: &self.places_fb,
+            buttons: &self.buttons,
+            close: self.close.get(0),
             focus_search: self.focus_search,
             now,
         }
@@ -260,16 +293,90 @@ impl FilesApp {
     }
 
     fn on_motion(&mut self, x: f64, y: f64) -> bool {
+        let hover_close = layout::close_at(&self.layout(), x as f32, y as f32);
         let hit = self.hit(x, y);
-        let changed = hit.row != self.hover_row || hit.place != self.hover_place;
+        let changed = hit.row != self.hover_row
+            || hit.place != self.hover_place
+            || hit.button != self.hover_button
+            || hover_close != self.hover_close;
         self.hover_row = hit.row;
         self.hover_place = hit.place;
+        self.hover_button = hit.button;
+        self.hover_close = hover_close;
         changed
+    }
+
+    /// 指针按下：记录落点，供松手清空；反馈进度由 [`Self::sync_feedback`] 驱动。
+    fn on_press(&mut self, button: PointerButton, x: f64, y: f64) {
+        if button != PointerButton::Left {
+            return;
+        }
+        let hit = self.hit(x, y);
+        self.press_row = hit.row;
+        self.press_place = hit.place;
+        self.press_button = hit.button;
+        self.press_close = layout::close_at(&self.layout(), x as f32, y as f32);
+    }
+
+    /// 指针松手：清掉按下落点，返回是否有状态变化。
+    fn on_release(&mut self) -> bool {
+        self.press_row.take().is_some()
+            | self.press_place.take().is_some()
+            | self.press_button.take().is_some()
+            | std::mem::take(&mut self.press_close)
+    }
+
+    /// 把悬停 / 按下落点推给四组进度集，返回是否还有过渡在跑。
+    fn sync_feedback(&mut self, now: Instant) -> bool {
+        let buttons = self.buttons.sync(
+            Button::ALL.len(),
+            self.hover_button.and_then(Button::index),
+            self.press_button.and_then(Button::index),
+            now,
+        );
+        let places = self
+            .places_fb
+            .sync(self.places.len(), self.hover_place, self.press_place, now);
+        let rows = self
+            .rows
+            .sync(self.row_count(), self.hover_row, self.press_row, now);
+        let close = self.close.sync(
+            1,
+            self.hover_close.then_some(0),
+            self.press_close.then_some(0),
+            now,
+        );
+        buttons || places || rows || close
+    }
+
+    /// 当前视图可悬停的行数：列表按行数，网格按格子数。
+    fn row_count(&self) -> usize {
+        self.nav.visible_len()
+    }
+
+    /// 清空所有悬停 / 按下状态与进度，用于指针离开与目录切换。
+    fn reset_feedback(&mut self) {
+        self.hover_row = None;
+        self.hover_place = None;
+        self.hover_button = None;
+        self.hover_close = false;
+        self.press_row = None;
+        self.press_place = None;
+        self.press_button = None;
+        self.press_close = false;
+        self.rows.clear();
+        self.places_fb.clear();
+        self.buttons.clear();
+        self.close.clear();
     }
 
     fn on_click(&mut self, button: PointerButton, x: f64, y: f64) -> bool {
         if button != PointerButton::Left {
             return false;
+        }
+        if layout::close_at(&self.layout(), x as f32, y as f32) {
+            self.quit = true;
+            return true;
         }
         let hit = self.hit(x, y);
         if let Some(button) = hit.button {
@@ -354,7 +461,12 @@ fn main_loop() -> Result<(), String> {
             surface = Some(open_surface(&mut app)?);
         }
 
-        let wait = if dirty && frame.is_some() { 0 } else { IDLE_WAIT_MS };
+        let feedback_animating = state.sync_feedback(Instant::now());
+        let wait = match (dirty, feedback_animating) {
+            (true, _) => 0,
+            (false, true) => ANIM_WAIT_MS,
+            (false, false) => IDLE_WAIT_MS,
+        };
         let events = app.pump(wait).map_err(|error| error.to_string())?;
 
         for request in listener.poll() {
@@ -409,8 +521,7 @@ fn main_loop() -> Result<(), String> {
                     id,
                     event: InputEvent::PointerLeave,
                 } if Some(*id) == surface => {
-                    state.hover_row = None;
-                    state.hover_place = None;
+                    state.reset_feedback();
                     dirty = true;
                 }
                 Event::Input {
@@ -418,12 +529,17 @@ fn main_loop() -> Result<(), String> {
                     event:
                         InputEvent::PointerButton {
                             button,
-                            pressed: true,
+                            pressed,
                             x,
                             y,
                         },
                 } if Some(*id) == surface => {
-                    dirty |= state.on_click(*button, *x, *y);
+                    dirty |= if *pressed {
+                        state.on_press(*button, *x, *y);
+                        state.on_click(*button, *x, *y)
+                    } else {
+                        state.on_release()
+                    };
                 }
                 Event::Input {
                     id,
@@ -435,7 +551,11 @@ fn main_loop() -> Result<(), String> {
             }
         }
 
-        if !dirty {
+        if state.quit {
+            return Ok(());
+        }
+
+        if !dirty && !feedback_animating {
             continue;
         }
         let Some(frame) = frame.as_mut() else {
@@ -557,18 +677,31 @@ mod tests {
     fn app_in(dir: PathBuf) -> FilesApp {
         let config = yl_core::config::Config::default();
         let palette = palette_from(&config);
+        let spec = MotionSpec::from_config(&config.motion);
         FilesApp {
             nav: Nav::new(dir, false, yl_core::config::FileSort::Name, true),
             view: FilesView::List,
             tokens: Tokens::from_palette(&palette),
             shape: Shape::from_bar(20, 14),
+            scale: TypeScale::from_base(config.bar.font_size),
             font: config.bar.font.clone(),
             places: Vec::new(),
             hover_row: None,
             hover_place: None,
+            hover_close: false,
+            hover_button: None,
+            press_row: None,
+            press_place: None,
+            press_close: false,
+            press_button: None,
+            rows: FeedbackSet::new(spec),
+            places_fb: FeedbackSet::new(spec),
+            buttons: FeedbackSet::new(spec),
+            close: FeedbackSet::new(spec),
             focus_search: false,
             shift: false,
             size: (WIDTH, HEIGHT),
+            quit: false,
         }
     }
 
@@ -629,6 +762,87 @@ mod tests {
         let mut app = app_in(dir.clone());
         assert!(app.on_scroll(-1.0));
         assert_eq!(app.nav.scroll, 0.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn press_and_release_track_row_target() {
+        let dir = temp_dir();
+        let mut app = app_in(dir.clone());
+        let rect = layout::row_rect(&app.layout(), 0, 0.0);
+        app.on_press(
+            PointerButton::Left,
+            rect.center_x() as f64,
+            rect.center_y() as f64,
+        );
+        assert_eq!(app.press_row, Some(0));
+        assert!(app.on_release(), "松手应清掉按下落点");
+        assert_eq!(app.press_row, None);
+        assert!(!app.on_release(), "重复松手不该重复标脏");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn right_press_does_not_mark_pressed() {
+        let dir = temp_dir();
+        let mut app = app_in(dir.clone());
+        let rect = layout::row_rect(&app.layout(), 0, 0.0);
+        app.on_press(
+            PointerButton::Right,
+            rect.center_x() as f64,
+            rect.center_y() as f64,
+        );
+        assert_eq!(app.press_row, None, "右键不参与按下反馈");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn press_on_toolbar_button_is_tracked() {
+        let dir = temp_dir();
+        let mut app = app_in(dir.clone());
+        let rect = app.layout().up;
+        app.on_press(
+            PointerButton::Left,
+            rect.center_x() as f64,
+            rect.center_y() as f64,
+        );
+        assert_eq!(app.press_button, Some(crate::paint::Button::Up));
+        assert!(app.on_release());
+        assert_eq!(app.press_button, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn feedback_settles_and_stops_requesting_frames() {
+        let dir = temp_dir();
+        let mut app = app_in(dir.clone());
+        let rect = layout::row_rect(&app.layout(), 0, 0.0);
+        assert!(app.on_motion(rect.center_x() as f64, rect.center_y() as f64));
+        let mut now = Instant::now();
+        assert!(app.sync_feedback(now));
+        let mut animating = true;
+        let mut frames = 0;
+        while animating && frames < 120 {
+            now += std::time::Duration::from_millis(16);
+            animating = app.sync_feedback(now);
+            frames += 1;
+        }
+        assert!(!animating, "{frames} 帧后仍未收敛");
+        assert_eq!(app.rows.get(0).hover, 1.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_feedback_clears_every_slot() {
+        let dir = temp_dir();
+        let mut app = app_in(dir.clone());
+        let rect = layout::row_rect(&app.layout(), 0, 0.0);
+        app.on_motion(rect.center_x() as f64, rect.center_y() as f64);
+        app.sync_feedback(Instant::now());
+        app.reset_feedback();
+        assert_eq!(app.hover_row, None);
+        assert_eq!(app.press_row, None);
+        assert!(app.rows.hover().is_empty(), "进度集应被清空");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

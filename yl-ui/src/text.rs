@@ -23,11 +23,16 @@ const FONT_DIRS: &[&str] = &[
 ];
 
 /// 无衬线回退链。
+///
+/// 顺序按「本机实际可用的常见发行版字体」排：Noto → Adwaita → 思源黑体 →
+/// DejaVu → Liberation，最后交给 fontconfig 的通用 `sans-serif`。
 const SANS_FALLBACK: &[&str] = &[
     "inter",
     "notosans",
-    "notosanscjksc",
+    "adwaitasans",
+    "sourcehansanscn",
     "sourcehansanssc",
+    "notosanscjksc",
     "dejavusans",
     "liberationsans",
     "segoeui",
@@ -42,8 +47,11 @@ const MONO_FALLBACK: &[&str] = &[
     "firacode",
     "cascadiamono",
     "consolas",
+    "adwaitamono",
     "dejavusansmono",
     "liberationmono",
+    "freemono",
+    "nimbusmonops",
     "couriernew",
 ];
 
@@ -188,6 +196,16 @@ impl TextEngine {
     /// 是否成功加载到字体。
     pub fn has_font(&self) -> bool {
         self.face.is_some()
+    }
+
+    /// 主字体实际解析到的文件（未解析到则为 `None`）。
+    pub fn loaded_path(&self) -> Option<&Path> {
+        self.loaded_path.as_deref()
+    }
+
+    /// 缺字回退字体数量；为 0 说明中日韩字形没有可用的来源。
+    pub fn fallback_count(&self) -> usize {
+        self.fallbacks.len()
     }
 
     /// 设置 DPI 缩放。
@@ -666,19 +684,44 @@ fn find_font_file(family: &str) -> Option<PathBuf> {
 }
 
 fn find_font_via_fcmatch(family: &str) -> Option<PathBuf> {
+    // `fc-match` 是模糊匹配：查 `Inter` 也会返回一个「最接近」的字体文件。
+    // 若不加校验，回退链的第一个候选就会「命中」某个不相干的字体，后面的
+    // 候选永远轮不到。这里取回匹配到的家族名，与请求家族逐项比对，只有真正
+    // 相等才算命中；通用家族（sans-serif / monospace）本来就是兜底，不校验。
     let output = std::process::Command::new("fc-match")
         .arg(family)
-        .arg("--format=%{file}")
+        .arg("--format=%{family}\t%{file}")
         .output()
         .ok()?;
     if !output.status.success() {
         return None;
     }
-    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let (matched, path) = stdout.split_once('\t')?;
     if path.is_empty() {
         return None;
     }
+    if !is_generic_family(family) && !family_matches(matched, family) {
+        return None;
+    }
     Some(PathBuf::from(path))
+}
+
+/// 通用家族名：由 fontconfig 决定具体字体，不做严格比对。
+fn is_generic_family(family: &str) -> bool {
+    matches!(
+        normalize(family).as_str(),
+        "sansserif" | "serif" | "monospace" | "mono" | "sans" | "systemui" | "cursive" | "fantasy"
+    )
+}
+
+/// `fc-match` 返回的家族名可能是一个逗号分隔的列表（含本地化别名），
+/// 只要其中任意一项与请求家族规范化后相等即算命中。
+fn family_matches(matched: &str, requested: &str) -> bool {
+    let wanted = normalize(requested);
+    matched
+        .split(',')
+        .any(|name| normalize(name) == wanted)
 }
 
 fn scan_dir(dir: &Path, family: &str, depth: usize) -> Option<PathBuf> {
@@ -767,6 +810,22 @@ mod tests {
     fn normalize_strips_separators() {
         assert_eq!(normalize("JetBrainsMono Nerd Font"), "jetbrainsmononerdfont");
         assert_eq!(normalize("Noto Sans CJK SC"), "notosanscjksc");
+    }
+
+    #[test]
+    fn fuzzy_fc_match_is_rejected() {
+        // fc-match 对不存在的家族会返回一个「最接近」的字体，必须识别成未命中
+        assert!(!family_matches("Nimbus Sans", "inter"));
+        assert!(family_matches("Adwaita Sans", "Adwaita Sans"));
+        // 家族列表里含本地化别名时，任意一项相等即算命中
+        assert!(family_matches("Source Han Sans CN,思源黑体 CN", "sourcehansanscn"));
+    }
+
+    #[test]
+    fn generic_families_skip_strict_match() {
+        assert!(is_generic_family("sans-serif"));
+        assert!(is_generic_family("monospace"));
+        assert!(!is_generic_family("inter"));
     }
 
     #[test]

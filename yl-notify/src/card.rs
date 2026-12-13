@@ -3,12 +3,21 @@
 //! 排版与绘制分开，是为了让「先把内容量出来、再按量出来的高度建表面」这件事
 //! 只发生一次；卡片高度随正文行数变化，通知区域的整体高度也就随之变化。
 
+use std::time::Instant;
+
 use yl_core::generated::NotifyFile;
 use yl_ui::geom::Rect;
 use yl_ui::{TextEngine, TypeScale};
 
 use crate::stack::Notification;
 
+/// 卡片四周留给投影的透明边距。
+///
+/// 通知是叠在别的窗口上的浮层，没有投影就会「贴」在背景上。投影必须画在卡片
+/// 轮廓之外，因此表面尺寸要比卡片大出两圈边距。
+pub const SHADOW: f32 = 14.0;
+/// 入场动画时长（毫秒）。
+pub const ENTER_MS: u64 = 200;
 /// 卡片内边距。
 pub const CARD_PAD: f32 = 14.0;
 /// 左侧强调条宽度。
@@ -35,6 +44,17 @@ pub struct Card {
     pub app: String,
     pub title: String,
     pub body: Vec<String>,
+    /// 入场进度 0..1；`1.0` 表示已停稳，不再需要重绘。
+    pub enter: f32,
+}
+
+/// 入场进度：按 `created` 到现在的时长做 ease-out-cubic。
+///
+/// 只影响绘制偏移，不影响排版矩形——表面高度必须在动画全程保持稳定，
+/// 否则每帧都会重建 layer，动画会变成闪烁。
+pub fn enter_progress(item: &Notification, now: Instant) -> f32 {
+    let elapsed = now.saturating_duration_since(item.created).as_millis() as f32;
+    yl_ui::Easing::EaseOutCubic.apply(elapsed / ENTER_MS as f32)
 }
 
 /// 卡片宽度：通知区域宽度即卡片宽度。
@@ -52,6 +72,7 @@ pub fn layout(
     text: &mut TextEngine,
     file: &NotifyFile,
     items: &[Notification],
+    now: Instant,
 ) -> Vec<Card> {
     let scale = TypeScale::from_base(file.font_size);
     let width = card_width(file);
@@ -62,7 +83,7 @@ pub fn layout(
     let body_h = text.line_height(scale.label_small);
 
     let mut cards = Vec::with_capacity(items.len());
-    let mut y = 0.0f32;
+    let mut y = SHADOW;
     for item in items {
         let app = text.ellipsize(&item.app, text_w, scale.label_small);
         let title = text.ellipsize(&item.title, text_w, scale.label);
@@ -74,14 +95,14 @@ pub fn layout(
         }
         height += body.len() as f32 * (LINE_GAP + body_h);
 
-        let rect = Rect::new(0.0, y, width, height);
+        let rect = Rect::new(SHADOW, y, width, height);
         let accent = Rect::new(
-            CARD_PAD,
+            SHADOW + CARD_PAD,
             y + CARD_PAD,
             ACCENT_W,
             (height - CARD_PAD * 2.0).max(0.0),
         );
-        let text_x = CARD_PAD + ACCENT_W + ACCENT_GAP;
+        let text_x = SHADOW + CARD_PAD + ACCENT_W + ACCENT_GAP;
 
         let app_row = Rect::new(text_x, y + CARD_PAD, text_w, app_h);
         let mut row_y = app_row.y + app_h;
@@ -110,15 +131,16 @@ pub fn layout(
             app,
             title,
             body,
+            enter: enter_progress(item, now),
         });
     }
     cards
 }
 
-/// 全部卡片加上间距后的总高度。
+/// 全部卡片加上间距、以及底部投影边距后的总高度。
 pub fn stack_height(cards: &[Card], _file: &NotifyFile) -> f32 {
     match cards.last() {
-        Some(last) => last.rect.y + last.rect.h,
+        Some(last) => last.rect.y + last.rect.h + SHADOW,
         None => 0.0,
     }
 }
@@ -143,15 +165,19 @@ mod tests {
         }
     }
 
+    fn settled() -> Instant {
+        Instant::now() + std::time::Duration::from_millis(ENTER_MS)
+    }
+
     #[test]
     fn cards_stack_downwards_with_gap() {
         let file = notify_file();
         let mut text = yl_ui::text_engine_for(&file.font);
         let items = [sample("一", "正文"), sample("二", "正文")];
-        let cards = layout(&mut text, &file, &items);
+        let cards = layout(&mut text, &file, &items, settled());
         assert_eq!(cards.len(), 2);
-        assert_eq!(cards[0].rect.y, 0.0);
-        let expected = cards[0].rect.h + file.gap as f32;
+        assert_eq!(cards[0].rect.y, SHADOW);
+        let expected = cards[0].rect.bottom() + file.gap as f32;
         assert!((cards[1].rect.y - expected).abs() < 0.01);
     }
 
@@ -159,7 +185,7 @@ mod tests {
     fn card_width_matches_config() {
         let file = notify_file();
         let mut text = yl_ui::text_engine_for(&file.font);
-        let cards = layout(&mut text, &file, &[sample("标题", "")]);
+        let cards = layout(&mut text, &file, &[sample("标题", "")], settled());
         assert_eq!(cards[0].rect.w, file.width as f32);
         assert!(cards[0].rect.h > 0.0);
     }
@@ -169,7 +195,7 @@ mod tests {
         let file = notify_file();
         let mut text = yl_ui::text_engine_for(&file.font);
         let long = "这是一段很长的通知正文，用来验证折行逻辑不会画到卡片外面去。";
-        let cards = layout(&mut text, &file, &[sample("标题", long)]);
+        let cards = layout(&mut text, &file, &[sample("标题", long)], settled());
         assert!(!cards[0].body.is_empty());
         assert!(cards[0].body.len() <= BODY_LINES);
         assert_eq!(cards[0].body.len(), cards[0].body_rows.len());
@@ -179,10 +205,20 @@ mod tests {
     fn accent_stays_inside_card() {
         let file = notify_file();
         let mut text = yl_ui::text_engine_for(&file.font);
-        let cards = layout(&mut text, &file, &[sample("标题", "正文")]);
+        let cards = layout(&mut text, &file, &[sample("标题", "正文")], settled());
         let card = &cards[0];
         assert!(card.accent.y >= card.rect.y);
         assert!(card.accent.y + card.accent.h <= card.rect.y + card.rect.h + 0.01);
+    }
+
+    #[test]
+    fn enter_progress_reaches_one_and_clamps() {
+        let item = sample("标题", "正文");
+        assert!(enter_progress(&item, item.created) < 1.0);
+        assert_eq!(
+            enter_progress(&item, item.created + std::time::Duration::from_millis(ENTER_MS)),
+            1.0
+        );
     }
 
     #[test]

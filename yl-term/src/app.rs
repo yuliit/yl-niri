@@ -10,7 +10,10 @@ use yl_core::generated::TermFile;
 use yl_core::keymap;
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
-use yl_ui::{load_term, text_engine_for, Frame, Insets, Rect, TextEngine, Tokens};
+use yl_ui::{
+    chrome, load_term, text_engine_for, Chrome, ChromeScene, ChromeSpec, Frame, Insets, Rect,
+    Shape, Spacing, TextEngine, Tokens, TypeScale,
+};
 use yl_wayland::{
     App, Event, InputEvent, LayerOptions, PointerButton, SurfaceId,
     WindowOptions,
@@ -37,6 +40,8 @@ struct Term {
     file: TermFile,
     palette: Palette,
     tokens: Tokens,
+    shape: Shape,
+    scale: TypeScale,
     parser: Parser,
     mods: Modifiers,
     view: View,
@@ -44,6 +49,9 @@ struct Term {
     anchor: Option<Point>,
     cols: usize,
     rows: usize,
+    /// 指针是否停在关闭按钮上。
+    hover_close: bool,
+    quit: bool,
 }
 
 impl Term {
@@ -51,10 +59,13 @@ impl Term {
         let palette = Palette::from(&file.colors, file.opacity);
         let tokens = Tokens::from_term(&file.colors, file.opacity);
         let parser = Parser::new(80, 24, file.scrollback as usize);
+        let scale = TypeScale::from_base(file.font_size);
         Self {
             file,
             palette,
             tokens,
+            shape: Shape::from_bar(16, 12),
+            scale,
             parser,
             mods: Modifiers::default(),
             view: View {
@@ -65,6 +76,8 @@ impl Term {
             anchor: None,
             cols: 80,
             rows: 24,
+            hover_close: false,
+            quit: false,
         }
     }
 
@@ -72,10 +85,24 @@ impl Term {
         self.file = load_term();
         self.palette = Palette::from(&self.file.colors, self.file.opacity);
         self.tokens = Tokens::from_term(&self.file.colors, self.file.opacity);
+        self.scale = TypeScale::from_base(self.file.font_size);
     }
 
     fn padding(&self) -> f32 {
         self.file.padding as f32
+    }
+
+    /// 统一外壳：标题栏 + 关闭按钮。
+    fn chrome(&self, bounds: Rect) -> Chrome {
+        Chrome::compute(
+            bounds,
+            ChromeSpec::new(&Spacing::standard(), &self.scale),
+        )
+    }
+
+    /// 文本区域：外壳内容区再去掉内边距。
+    fn text_area(&self, bounds: Rect) -> Rect {
+        self.chrome(bounds).content.inset(Insets::all(self.padding()))
     }
 
     fn grid(&self) -> &crate::grid::Grid {
@@ -254,7 +281,7 @@ fn main_loop() -> Result<(), String> {
                         renderer = Some(Renderer::new(&mut frame.text, state.file.font_size));
                     }
                     if let (Some(frame), Some(renderer)) = (frame.as_ref(), renderer.as_ref()) {
-                        let area = area_of(frame, state.padding());
+                        let area = state.text_area(frame.canvas.bounds());
                         let (cols, rows) = renderer.grid_size(area);
                         state.set_size(cols, rows, &mut pty);
                     }
@@ -276,7 +303,7 @@ fn main_loop() -> Result<(), String> {
                         .unwrap_or_else(|| text_engine_for(&state.file.font));
                     let mut next = Frame::new(*width, *height, state.tokens, text);
                     let next_renderer = Renderer::new(&mut next.text, state.file.font_size);
-                    let area = area_of(&next, state.padding());
+                    let area = state.text_area(next.canvas.bounds());
                     let (cols, rows) = next_renderer.grid_size(area);
                     state.set_size(cols, rows, &mut pty);
                     frame = Some(next);
@@ -302,8 +329,35 @@ fn main_loop() -> Result<(), String> {
                             y,
                         },
                 } if Some(*id) == surface => {
+                    if *pressed
+                        && *button == PointerButton::Left
+                        && frame
+                            .as_ref()
+                            .is_some_and(|f| {
+                                state
+                                    .chrome(f.canvas.bounds())
+                                    .hits_close(*x as f32, *y as f32)
+                            })
+                    {
+                        state.quit = true;
+                        continue;
+                    }
                     let point = hit(&state, &frame, &renderer, *x, *y);
                     dirty |= state.on_pointer_button(*button, *pressed, point);
+                }
+                Event::Input {
+                    id,
+                    event: InputEvent::PointerMotion { x, y },
+                } if Some(*id) == surface => {
+                    let hover = frame.as_ref().is_some_and(|f| {
+                        state
+                            .chrome(f.canvas.bounds())
+                            .hits_close(*x as f32, *y as f32)
+                    });
+                    if hover != state.hover_close {
+                        state.hover_close = hover;
+                        dirty = true;
+                    }
                 }
                 Event::Input {
                     id,
@@ -313,6 +367,10 @@ fn main_loop() -> Result<(), String> {
                 }
                 _ => {}
             }
+        }
+
+        if state.quit {
+            return Ok(());
         }
 
         if let Some(code) = pty.try_exit() {
@@ -329,6 +387,7 @@ fn main_loop() -> Result<(), String> {
         let (Some(frame), Some(renderer)) = (frame.as_mut(), renderer.as_ref()) else {
             continue;
         };
+        let area = state.text_area(frame.canvas.bounds());
         paint::draw(
             &mut frame.canvas,
             &mut frame.text,
@@ -336,7 +395,21 @@ fn main_loop() -> Result<(), String> {
             &state.palette,
             renderer,
             &state.view,
-            state.padding(),
+            area,
+        );
+        let chrome = state.chrome(frame.canvas.bounds());
+        chrome::draw(
+            &mut frame.canvas,
+            &mut frame.text,
+            &chrome,
+            &ChromeScene {
+                title: "终端",
+                subtitle: None,
+                close: yl_ui::Feedback::from_hover(state.hover_close),
+                tokens: &state.tokens,
+                shape: &state.shape,
+                scale: &state.scale,
+            },
         );
         let pixels = frame.to_argb8888();
         let width = frame.canvas.width();
@@ -364,11 +437,7 @@ fn open_surface(app: &mut App) -> Result<SurfaceId, String> {
         .map_err(|error| error.to_string())
 }
 
-/// 文本区域：窗口去掉内边距之后的部分。
-fn area_of(frame: &Frame, padding: f32) -> Rect {
-    frame.canvas.bounds().inset(Insets::all(padding))
-}
-
+/// 文本区域：外壳内容区去掉内边距之后的部分。
 fn hit(
     state: &Term,
     frame: &Option<Frame>,
@@ -378,7 +447,7 @@ fn hit(
 ) -> Option<Point> {
     let frame = frame.as_ref()?;
     let renderer = renderer.as_ref()?;
-    let area = area_of(frame, state.padding());
+    let area = state.text_area(frame.canvas.bounds());
     paint::point_at(
         state.grid(),
         renderer,

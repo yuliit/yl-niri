@@ -12,6 +12,10 @@ pub const BUTTON_GAP: f32 = 6.0;
 pub const BUTTON_MARGIN: f32 = 14.0;
 pub const SLIDER_ROW_H: f32 = 56.0;
 pub const TOGGLE_H: f32 = 30.0;
+/// 关闭按钮边长。
+pub const CLOSE_SIZE: f32 = 32.0;
+/// 关闭按钮外扩命中区。
+pub const CLOSE_HIT: f32 = 44.0;
 
 /// 工具栏与面板里的可点击控件。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +88,8 @@ pub struct Layout {
     pub canvas: Rect,
     pub panel: Rect,
     pub status: Rect,
+    /// 工具栏右上角关闭按钮。
+    pub close: Rect,
 }
 
 pub fn compute(width: f32, height: f32) -> Layout {
@@ -94,12 +100,25 @@ pub fn compute(width: f32, height: f32) -> Layout {
     let panel_w = PANEL_W.min(width);
     let panel = Rect::new((width - panel_w).max(0.0), toolbar.bottom(), panel_w, body_h);
     let canvas = Rect::new(0.0, toolbar.bottom(), (width - panel_w).max(0.0), body_h);
+    let close = Rect::new(
+        (width - BUTTON_MARGIN - CLOSE_SIZE).max(0.0),
+        (toolbar.center_y() - CLOSE_SIZE * 0.5).max(0.0),
+        CLOSE_SIZE,
+        CLOSE_SIZE,
+    );
     Layout {
         toolbar,
         canvas,
         panel,
         status,
+        close,
     }
+}
+
+/// 命中工具栏右上角关闭按钮（含外扩命中区）。
+pub fn close_at(layout: &Layout, x: f32, y: f32) -> bool {
+    let grow = ((CLOSE_HIT - layout.close.w) * 0.5).max(0.0);
+    layout.close.expand(grow).contains(x, y)
 }
 
 /// 工具栏按钮的位置，从左往右等宽排布。

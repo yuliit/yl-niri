@@ -29,6 +29,8 @@ use crate::stack::Stack;
 const TICK_MS: u32 = 400;
 /// 唤醒间隔下限，避免到期时刻极近时忙转。
 const MIN_WAIT_MS: u32 = 50;
+/// 入场动画期间的唤醒间隔，约 60 fps；动画一停立刻回到事件阻塞。
+const ANIM_FRAME_MS: u32 = 16;
 /// `NotificationClosed` 的关闭原因：到期。
 const REASON_EXPIRED: u32 = 1;
 /// `NotificationClosed` 的关闭原因：被 `CloseNotification` 关掉。
@@ -42,6 +44,8 @@ struct Painted {
     width: u32,
     height: u32,
     items: Vec<(u32, String, String, String)>,
+    /// 各卡片的入场进度（百分数），动画帧靠它触发重绘。
+    enter: Vec<u8>,
 }
 
 fn main() -> ExitCode {
@@ -71,7 +75,7 @@ fn run() -> Result<(), String> {
 
     loop {
         let events = app
-            .pump(wait_timeout(&stack))
+            .pump(wait_timeout(&stack, Instant::now()))
             .map_err(|error| error.to_string())?;
 
         let mut dirty = false;
@@ -161,7 +165,8 @@ fn run() -> Result<(), String> {
             continue;
         }
 
-        let cards = match measure(&mut frame, &mut idle_engine, &file, &stack) {
+        let now = Instant::now();
+        let cards = match measure(&mut frame, &mut idle_engine, &file, &stack, now) {
             Some(cards) => cards,
             None => continue,
         };
@@ -185,6 +190,10 @@ fn run() -> Result<(), String> {
             width: frame.canvas.width(),
             height: frame.canvas.height(),
             items: stack.signature(),
+            enter: cards
+                .iter()
+                .map(|card| (card.enter * 100.0) as u8)
+                .collect(),
         };
         if !dirty && painted.as_ref() == Some(&current) {
             continue;
@@ -214,8 +223,17 @@ fn resolve_timeout(file: &NotifyFile, timeout: i32) -> u32 {
 }
 
 /// 下一次唤醒间隔：取最近一条通知的到期时间，并夹在合理区间内。
-fn wait_timeout(stack: &Stack) -> u32 {
-    let now = Instant::now();
+///
+/// 有卡片还在入场动画里时按动画帧率唤醒，动画结束后立刻回到事件阻塞，
+/// 不会退化成固定帧率轮询。
+fn wait_timeout(stack: &Stack, now: Instant) -> u32 {
+    if stack
+        .items()
+        .iter()
+        .any(|item| card::enter_progress(item, now) < 1.0)
+    {
+        return ANIM_FRAME_MS;
+    }
     let wait = stack
         .time_to_expiry(now)
         .map_or(u64::from(TICK_MS), |left| left.as_millis() as u64);
@@ -238,7 +256,9 @@ fn create_layer(
 /// 就够了，不需要计算屏幕宽度。
 fn layer_options(file: &NotifyFile, height: f32) -> LayerOptions {
     let margin = file.margin as i32;
-    let mut options = LayerOptions::notification(file.width, margin);
+    // 卡片四周要留出投影边距，表面宽度因此比配置的卡片宽度大两圈。
+    let width = file.width + (card::SHADOW * 2.0) as u32;
+    let mut options = LayerOptions::notification(width, margin);
     options.height = height.round() as u32;
     match file.position.as_str() {
         "top-left" => {
@@ -310,12 +330,13 @@ fn measure(
     idle: &mut Option<TextEngine>,
     file: &NotifyFile,
     stack: &Stack,
+    now: Instant,
 ) -> Option<Vec<card::Card>> {
     let text = match frame.as_mut() {
         Some(frame) => &mut frame.text,
         None => idle.as_mut()?,
     };
-    Some(card::layout(text, file, stack.items()))
+    Some(card::layout(text, file, stack.items(), now))
 }
 
 #[cfg(test)]
@@ -326,23 +347,29 @@ mod tests {
     #[test]
     fn wait_is_clamped() {
         let stack = Stack::default();
-        assert_eq!(wait_timeout(&stack), TICK_MS);
+        assert_eq!(wait_timeout(&stack, Instant::now()), TICK_MS);
     }
 
     #[test]
     fn wait_shrinks_for_near_expiry() {
         let mut stack = Stack::default();
         stack.push("app", "标题", "", 1);
-        assert_eq!(wait_timeout(&stack), MIN_WAIT_MS);
+        // 刚压入的通知还在入场动画里，先按动画帧率唤醒。
+        assert_eq!(wait_timeout(&stack, Instant::now()), ANIM_FRAME_MS);
+        // 动画结束后，唤醒间隔回落到到期时间。
+        let later = Instant::now() + Duration::from_millis(card::ENTER_MS);
+        assert_eq!(wait_timeout(&stack, later), MIN_WAIT_MS);
     }
 
     #[test]
     fn wait_tracks_expiry_within_bounds() {
         let mut stack = Stack::default();
-        stack.push("app", "标题", "", 200);
-        let wait = wait_timeout(&stack);
+        stack.push("app", "标题", "", 400);
+        // 入场动画结束后还剩 200 ms，唤醒间隔应贴着剩余时长。
+        let later = Instant::now() + Duration::from_millis(card::ENTER_MS);
+        let wait = wait_timeout(&stack, later);
         assert!(wait >= MIN_WAIT_MS && wait <= TICK_MS);
-        assert!(wait >= 190 && wait <= 200);
+        assert!(wait >= 180 && wait <= 200, "实际：{wait}");
     }
 
     #[test]
@@ -356,8 +383,9 @@ mod tests {
     fn wait_is_never_zero() {
         let mut stack = Stack::default();
         stack.push("app", "标题", "", 1);
-        assert!(wait_timeout(&stack) >= MIN_WAIT_MS);
-        assert!(wait_timeout(&stack) <= TICK_MS);
+        let later = Instant::now() + Duration::from_millis(card::ENTER_MS);
+        assert!(wait_timeout(&stack, later) >= MIN_WAIT_MS);
+        assert!(wait_timeout(&stack, later) <= TICK_MS);
         assert_eq!(Duration::from_millis(0).as_millis(), 0);
     }
 
@@ -404,7 +432,7 @@ mod tests {
             assert_eq!(options.anchors.left, left, "{name} left");
             assert_eq!(options.anchors.right, right, "{name} right");
             assert_eq!(options.height, 120);
-            assert_eq!(options.width, 360);
+            assert_eq!(options.width, 360 + (card::SHADOW * 2.0) as u32);
         }
     }
 

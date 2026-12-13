@@ -5,7 +5,7 @@
 use yl_ui::paint::Canvas;
 use yl_ui::style::{Shape, Tokens};
 use yl_ui::text::TextEngine;
-use yl_ui::Color;
+use yl_ui::{icon, widget, Color, TypeScale};
 
 use crate::buffer::{Buffer, Pos};
 use crate::highlight::{self, Language, Token};
@@ -16,11 +16,13 @@ pub const FONT_SIZE: f32 = 14.0;
 pub struct Scene<'a> {
     pub tokens: &'a Tokens,
     pub shape: &'a Shape,
+    pub scale: TypeScale,
     pub layout: Layout,
     pub buffer: &'a Buffer,
     pub language: Language,
     pub status: &'a str,
     pub message: Option<&'a str>,
+    pub hover_close: bool,
 }
 
 pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
@@ -46,7 +48,7 @@ fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         scene.buffer.title()
     };
     let rect = yl_ui::Rect::new(bar.x + 14.0, bar.y + 8.0, (bar.w * 0.6).max(0.0), 20.0);
-    text.draw_ellipsized(canvas, &title, rect, 15.0, t.on_surface);
+    text.draw_ellipsized(canvas, &title, rect, scene.scale.title, t.on_surface);
 
     let path = scene
         .buffer
@@ -55,25 +57,34 @@ fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| String::from("未指定路径"));
     let rect = yl_ui::Rect::new(rect.x, rect.bottom() + 1.0, rect.w, 16.0);
-    text.draw_ellipsized(canvas, &path, rect, 11.0, t.on_surface_variant);
+    text.draw_ellipsized(canvas, &path, rect, scene.scale.label_small, t.on_surface_variant);
 
     let hint = format!("{} · Ctrl+S 保存", scene.language.name());
     let hint_rect = yl_ui::Rect::new(
-        bar.right() - bar.w * 0.34 - 14.0,
+        (bar.right() - bar.w * 0.34 - 14.0).max(bar.x + 14.0),
         bar.y,
         (bar.w * 0.34).max(0.0),
         bar.h,
     );
-    let baseline = hint_rect.y + (hint_rect.h + text.ascent(11.0) - text.descent(11.0)) * 0.5;
+    let baseline =
+        hint_rect.y + (hint_rect.h + text.ascent(scene.scale.label_small) - text.descent(scene.scale.label_small)) * 0.5;
     text.draw_mono(
         canvas,
         &hint,
         hint_rect.x,
         baseline,
-        11.0,
+        scene.scale.label_small,
         t.on_surface_variant,
         false,
     );
+
+    let state = if scene.hover_close {
+        widget::WidgetState::Hover
+    } else {
+        widget::WidgetState::Rest
+    };
+    let content = widget::icon_button(canvas, scene.layout.close, state, t);
+    icon::close(canvas, content, t.on_surface);
 }
 
 fn draw_gutter(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
@@ -202,10 +213,10 @@ fn draw_status(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         scene.buffer.line_count()
     );
     let left = yl_ui::Rect::new(bar.x + 14.0, bar.y, (bar.w * 0.5).max(0.0), bar.h);
-    text.draw_ellipsized(canvas, &info, left, 11.0, t.on_surface_variant);
+    text.draw_ellipsized(canvas, &info, left, scene.scale.label_small, t.on_surface_variant);
 
     if let Some(message) = scene.message {
         let right = yl_ui::Rect::new(bar.x + bar.w * 0.5, bar.y, (bar.w * 0.5 - 14.0).max(0.0), bar.h);
-        text.draw_ellipsized(canvas, message, right, 11.0, t.primary);
+        text.draw_ellipsized(canvas, message, right, scene.scale.label_small, t.primary);
     }
 }

@@ -10,6 +10,10 @@ pub const BAR_HEIGHT: f32 = 88.0;
 pub const BAR_MIN: f32 = 56.0;
 /// 内容左右留白。
 pub const PAD: f32 = 16.0;
+/// 关闭按钮视觉边长。
+pub const CLOSE_SIZE: f32 = 32.0;
+/// 关闭按钮最小命中边长。
+pub const CLOSE_HIT: f32 = 44.0;
 
 /// 命中到的控件。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +42,8 @@ pub struct Layout {
     pub track: Rect,
     /// 时间文本（`当前 / 总长`）。
     pub time: Rect,
+    /// 画面右上角的关闭按钮。
+    pub close: Rect,
 }
 
 pub fn compute(width: f32, height: f32) -> Layout {
@@ -62,6 +68,14 @@ pub fn compute(width: f32, height: f32) -> Layout {
     let track_w = (time.x - 16.0 - track_x).max(60.0);
     let track = Rect::new(track_x, cy - 3.0, track_w, 6.0);
 
+    let close_size = CLOSE_SIZE.min(w * 0.1).max(24.0);
+    let close = Rect::new(
+        (w - pad - close_size).max(0.0),
+        (video.y + pad).max(0.0),
+        close_size,
+        close_size,
+    );
+
     Layout {
         video,
         bar,
@@ -72,7 +86,14 @@ pub fn compute(width: f32, height: f32) -> Layout {
         next,
         track,
         time,
+        close,
     }
+}
+
+/// 命中关闭按钮（含外扩命中区）。
+pub fn close_at(layout: &Layout, x: f32, y: f32) -> bool {
+    let grow = ((CLOSE_HIT - layout.close.w) * 0.5).max(0.0);
+    layout.close.expand(grow).contains(x, y)
 }
 
 /// 命中的按钮；没有命中返回 `None`。
@@ -162,6 +183,29 @@ mod tests {
             Some(Control::Fit)
         );
         assert_eq!(control_at(&layout, 640.0, 10.0), None);
+    }
+
+    #[test]
+    fn close_button_sits_top_right_of_video() {
+        let layout = layout();
+        let close = layout.close;
+        assert!(layout.video.contains(close.center_x(), close.center_y()));
+        assert!((close.right() - (1280.0 - PAD)).abs() < 1e-6);
+        assert!((close.y - PAD).abs() < 1e-6);
+        let (cx, cy) = close.center();
+        assert!(close_at(&layout, cx, cy));
+        // 命中区外扩后仍能点中按钮边缘外侧。
+        assert!(close_at(&layout, close.x - 4.0, cy));
+        // 画面中心不属于关闭按钮。
+        assert!(!close_at(&layout, layout.video.center_x(), layout.video.center_y()));
+    }
+
+    #[test]
+    fn close_button_survives_tiny_window() {
+        let layout = compute(160.0, 120.0);
+        assert!(layout.close.right() <= 160.0 + 1e-3);
+        assert!(layout.close.w >= 24.0);
+        assert!(close_at(&layout, layout.close.center_x(), layout.close.center_y()));
     }
 
     #[test]
