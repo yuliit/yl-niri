@@ -15,7 +15,8 @@ use crate::config::RotateOrder;
 ///
 /// 只收静态位图。`gif` 只取首帧：逐帧解码会持续占用一个核，与「静止时
 /// CPU ≈ 0」的目标直接冲突，动画播放明确不做。
-pub const SUPPORTED_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp"];
+pub const SUPPORTED_EXTENSIONS: &[&str] =
+    &["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 
 /// 解码器当前真正能读的扩展名。
 ///
@@ -82,7 +83,8 @@ pub fn pick_next(
         0 => None,
         1 => Some(images[0].clone()),
         len => {
-            let current_index = current.and_then(|path| images.iter().position(|item| item == path));
+            let current_index = current
+                .and_then(|path| images.iter().position(|item| item == path));
             match order {
                 RotateOrder::Name => {
                     let next = match current_index {
@@ -110,7 +112,11 @@ pub fn pick_next(
 /// 分布够均匀，且完全可复现（同 seed 同结果），测试里可以直接断言。
 fn random_u64(seed: u64) -> u64 {
     // seed 为 0 时 xorshift 会永远停在 0，必须替换成非零常量。
-    let mut state = if seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { seed };
+    let mut state = if seed == 0 {
+        0x9E37_79B9_7F4A_7C15
+    } else {
+        seed
+    };
     state ^= state >> 12;
     state ^= state << 25;
     state ^= state >> 27;
@@ -166,11 +172,21 @@ mod tests {
     fn name_order_advances_and_wraps() {
         let images = paths(&["/w/a.png", "/w/b.png", "/w/c.png"]);
         assert_eq!(
-            pick_next(&images, Some(Path::new("/w/a.png")), RotateOrder::Name, 0),
+            pick_next(
+                &images,
+                Some(Path::new("/w/a.png")),
+                RotateOrder::Name,
+                0
+            ),
             Some(PathBuf::from("/w/b.png"))
         );
         assert_eq!(
-            pick_next(&images, Some(Path::new("/w/c.png")), RotateOrder::Name, 0),
+            pick_next(
+                &images,
+                Some(Path::new("/w/c.png")),
+                RotateOrder::Name,
+                0
+            ),
             Some(PathBuf::from("/w/a.png")),
             "最后一张要回到第一张"
         );
@@ -180,7 +196,12 @@ mod tests {
     fn name_order_starts_over_when_current_is_gone() {
         let images = paths(&["/w/a.png", "/w/b.png"]);
         assert_eq!(
-            pick_next(&images, Some(Path::new("/w/deleted.png")), RotateOrder::Name, 0),
+            pick_next(
+                &images,
+                Some(Path::new("/w/deleted.png")),
+                RotateOrder::Name,
+                0
+            ),
             Some(PathBuf::from("/w/a.png"))
         );
     }
@@ -190,8 +211,14 @@ mod tests {
         let images = paths(&["/w/a.png", "/w/b.png", "/w/c.png"]);
         for seed in 0..200u64 {
             let current = Path::new("/w/b.png");
-            let next = pick_next(&images, Some(current), RotateOrder::Random, seed).unwrap();
-            assert_ne!(next, PathBuf::from(current), "seed {seed} 挑到了同一张");
+            let next =
+                pick_next(&images, Some(current), RotateOrder::Random, seed)
+                    .unwrap();
+            assert_ne!(
+                next,
+                PathBuf::from(current),
+                "seed {seed} 挑到了同一张"
+            );
         }
     }
 

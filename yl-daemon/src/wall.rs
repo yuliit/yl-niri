@@ -13,8 +13,8 @@ use yl_core::color::Rgb;
 use yl_core::palette;
 use yl_core::png::{self, Image};
 use yl_core::raster;
-use yl_core::wallpaper;
 use yl_core::wallgen::{self, Style};
+use yl_core::wallpaper;
 use yl_wayland::{App, LayerOptions, SurfaceId};
 
 /// 一张壁纸表面及其已知尺寸。
@@ -63,6 +63,28 @@ impl Wall {
         self.luma
     }
 
+    /// 从缓存图像采样种子色，供派生配置重渲染。
+    ///
+    /// 先把原图按最近邻缩到 [`palette::SAMPLE`] 网格再采样：`sample_pixels`
+    /// 是逐像素统计，直接喂一张 4K 图要跑八百万次 HSV 转换，而色板只需要
+    /// 「大致是哪几个色相」，64×64 已经足够，还与 `yl render` 的口径一致。
+    pub fn sample(&self) -> Option<palette::Sample> {
+        let image = self.image.as_ref()?;
+        if image.width == 0 || image.height == 0 {
+            return None;
+        }
+        let side = palette::SAMPLE;
+        let mut rgba = Vec::with_capacity((side * side * 4) as usize);
+        for y in 0..side {
+            let sy = (y as u64 * image.height as u64 / side as u64) as u32;
+            for x in 0..side {
+                let sx = (x as u64 * image.width as u64 / side as u64) as u32;
+                rgba.extend_from_slice(&image.pixel(sx, sy));
+            }
+        }
+        palette::sample_pixels(&rgba, side, side)
+    }
+
     /// 按当前 output 列表重建全部壁纸表面。
     ///
     /// 输出插拔时直接推倒重来：layer 表面与 output 是一对一绑定的，增量维护
@@ -109,7 +131,9 @@ impl Wall {
         // 只认自己还活着的表面。输出重建（`rebuild`）会销毁旧表面，而合成器
         // 可能在这之后才把旧表面的 configure 送达；此时再去提交只会得到
         // 「未知表面」错误，壁纸本身也画不到任何地方。
-        let Some(surface) = self.surfaces.iter_mut().find(|surface| surface.id == id) else {
+        let Some(surface) =
+            self.surfaces.iter_mut().find(|surface| surface.id == id)
+        else {
             return Ok(());
         };
         surface.size = Some((width, height));
@@ -198,9 +222,10 @@ fn load(path: &Path) -> Result<Image, String> {
     if !is_png(path) {
         return Err(format!("目前只支持 PNG 壁纸：{}", path.display()));
     }
-    let bytes =
-        std::fs::read(path).map_err(|error| format!("读取 {} 失败：{error}", path.display()))?;
-    png::decode(&bytes).map_err(|error| format!("解码 {} 失败：{error}", path.display()))
+    let bytes = std::fs::read(path)
+        .map_err(|error| format!("读取 {} 失败：{error}", path.display()))?;
+    png::decode(&bytes)
+        .map_err(|error| format!("解码 {} 失败：{error}", path.display()))
 }
 
 fn commit(
@@ -243,7 +268,8 @@ fn reference_size(app: &App) -> (u32, u32) {
 /// 最多采 64 个点，和色板采样分辨率一致。
 fn average_luma(image: &Image) -> f64 {
     let step = (image.width.max(image.height) / palette::SAMPLE).max(1);
-    palette::average_luma(&image.pixels, image.width, image.height, step).unwrap_or(0.0)
+    palette::average_luma(&image.pixels, image.width, image.height, step)
+        .unwrap_or(0.0)
 }
 
 #[cfg(test)]

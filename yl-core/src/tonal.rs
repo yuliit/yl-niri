@@ -12,7 +12,8 @@
 use crate::color::{Hsl, Rgb};
 
 /// 标准色阶节点。
-pub const TONES: [u8; 13] = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 99, 100];
+pub const TONES: [u8; 13] =
+    [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 99, 100];
 
 /// 错误色固定色相（M3 的 error 色板为固定红）。
 ///
@@ -133,21 +134,33 @@ impl TonalSet {
     ///
     /// 饱和度按 M3 的角色比例缩放：主色最高、次色最低、第三色居中；中性色阶
     /// 只带一点主题色相（`surface_tint`），对应「表面色随壁纸偏色」。
-    pub fn build(seeds: [Rgb; 3], chroma_boost: f64, surface_tint: f64) -> Self {
+    pub fn build(
+        seeds: [Rgb; 3],
+        chroma_boost: f64,
+        surface_tint: f64,
+    ) -> Self {
         let boost = chroma_boost.clamp(0.60, 1.40);
         let tint = surface_tint.clamp(0.04, 0.45);
         let hue = seeds[0].hsl().h;
 
-        let accent = |seed: Rgb, lo: f64, hi: f64| {
-            (seed.hsl().s * boost).clamp(lo, hi)
-        };
+        let accent =
+            |seed: Rgb, lo: f64, hi: f64| (seed.hsl().s * boost).clamp(lo, hi);
 
         Self {
             primary: TonalPalette::build(hue, accent(seeds[0], 0.32, 0.92)),
-            secondary: TonalPalette::build(seeds[1].hsl().h, accent(seeds[1], 0.16, 0.55)),
-            tertiary: TonalPalette::build(seeds[2].hsl().h, accent(seeds[2], 0.26, 0.75)),
+            secondary: TonalPalette::build(
+                seeds[1].hsl().h,
+                accent(seeds[1], 0.16, 0.55),
+            ),
+            tertiary: TonalPalette::build(
+                seeds[2].hsl().h,
+                accent(seeds[2], 0.26, 0.75),
+            ),
             neutral: TonalPalette::build(hue, (tint * 0.30).clamp(0.0, 0.14)),
-            neutral_variant: TonalPalette::build(hue, (tint * 0.60).clamp(0.0, 0.28)),
+            neutral_variant: TonalPalette::build(
+                hue,
+                (tint * 0.60).clamp(0.0, 0.28),
+            ),
             error: TonalPalette::build(ERROR_HUE, ERROR_SAT),
         }
     }
@@ -214,7 +227,9 @@ mod tests {
     fn luminance_endpoints_are_exact() {
         assert_eq!(luminance_for_tone(0.0), 0.0);
         assert_eq!(luminance_for_tone(100.0), 1.0);
-        assert!(luminance_for_tone(50.0) > 0.18 && luminance_for_tone(50.0) < 0.20);
+        assert!(
+            luminance_for_tone(50.0) > 0.18 && luminance_for_tone(50.0) < 0.20
+        );
     }
 
     #[test]
@@ -250,9 +265,19 @@ mod tests {
     #[test]
     fn tone_40_and_80_meet_wcag() {
         let set = TonalSet::build(DEFAULT_SEEDS, 1.0, 0.22);
-        for role in [TonalRole::Primary, TonalRole::Secondary, TonalRole::Tertiary] {
-            let dark = crate::contrast::contrast_ratio(set.tone(role, 80.0), set.tone(role, 20.0));
-            let light = crate::contrast::contrast_ratio(set.tone(role, 40.0), set.tone(role, 100.0));
+        for role in [
+            TonalRole::Primary,
+            TonalRole::Secondary,
+            TonalRole::Tertiary,
+        ] {
+            let dark = crate::contrast::contrast_ratio(
+                set.tone(role, 80.0),
+                set.tone(role, 20.0),
+            );
+            let light = crate::contrast::contrast_ratio(
+                set.tone(role, 40.0),
+                set.tone(role, 100.0),
+            );
             assert!(dark >= 4.5, "{} 深色对比度 {dark}", role.name());
             assert!(light >= 4.5, "{} 浅色对比度 {light}", role.name());
         }
@@ -270,6 +295,9 @@ mod tests {
     fn hexes_have_thirteen_entries() {
         let palette = TonalPalette::build(210.0, 0.5);
         assert_eq!(palette.hexes().len(), TONES.len());
-        assert!(palette.hexes().iter().all(|h| h.starts_with('#') && h.len() == 7));
+        assert!(palette
+            .hexes()
+            .iter()
+            .all(|h| h.starts_with('#') && h.len() == 7));
     }
 }

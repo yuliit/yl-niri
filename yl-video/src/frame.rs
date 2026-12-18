@@ -99,9 +99,15 @@ pub fn fit_rect(area: Rect, src_w: u32, src_h: u32, fit: VideoFit) -> Rect {
 }
 
 /// 解码器该输出多大：与 [`fit_rect`] 同构，但取偶数像素并对上限做保护。
-pub fn decode_size(area: Rect, src_w: u32, src_h: u32, fit: VideoFit) -> (u32, u32) {
+pub fn decode_size(
+    area: Rect,
+    src_w: u32,
+    src_h: u32,
+    fit: VideoFit,
+) -> (u32, u32) {
     let rect = fit_rect(area, src_w, src_h, fit);
-    let even = |value: f32| -> u32 { ((value.round() as u32) / 2 * 2).clamp(2, 4096) };
+    let even =
+        |value: f32| -> u32 { ((value.round() as u32) / 2 * 2).clamp(2, 4096) };
     (even(rect.w), even(rect.h))
 }
 

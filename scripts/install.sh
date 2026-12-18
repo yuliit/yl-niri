@@ -5,6 +5,7 @@
 #   ./scripts/install.sh              # 装依赖 + 构建 + 装二进制 + 初始化配置
 #   ./scripts/install.sh --no-deps    # 跳过 pacman（依赖已齐时）
 #   ./scripts/install.sh --no-build   # 跳过 cargo build（复用已有产物）
+#   ./scripts/install.sh --takeover-niri-config  # 备份后让 yl-niri 接管 niri 配置
 #
 # 幂等：重复执行只更新二进制与派生配置，不会覆盖用户改过的 config.toml。
 
@@ -15,7 +16,7 @@ BIN_DIR="${YL_BIN_DIR:-$HOME/.local/bin}"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 YL_DIR="$CONFIG_HOME/yl-niri"
 NIRI_CONFIG="$CONFIG_HOME/niri/config.kdl"
-BINARIES=(yl yld yl-bar yl-notify yl-panel yl-term yl-lock yl-files yl-settings yl-note yl-pic yl-music yl-video yl-record)
+BINARIES=(yl yld yl-bar yl-dock yl-notify yl-panel yl-term yl-lock yl-files yl-settings yl-monitor yl-note yl-pic yl-music yl-video yl-record)
 
 # 运行时依赖。分两类：pacman 装的图形/系统组件，以及代码里直接调用的命令行工具
 # （wl-clipboard 供剪贴板、wireplumber 提供 wpctl、playerctl 供媒体键）。
@@ -47,12 +48,14 @@ PKGS=(
 
 DO_DEPS=1
 DO_BUILD=1
+TAKEOVER=0
 for arg in "$@"; do
     case "$arg" in
         --no-deps) DO_DEPS=0 ;;
         --no-build) DO_BUILD=0 ;;
+        --takeover-niri-config) TAKEOVER=1 ;;
         -h | --help)
-            sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# *//'
+            sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# *//'
             exit 0
             ;;
         *)
@@ -150,9 +153,17 @@ for name in "${BINARIES[@]}"; do
     install -m 755 "$ROOT/target/release/$name" "$BIN_DIR/$name"
 done
 
+# niri 的键位与开机自启都用 `sh -lc` 拉起二进制。Arch 上 /bin/sh 指向 bash，
+# 以 sh 身份运行的登录 shell 读的是 ~/.profile，不是 ~/.bash_profile——写错文件
+# 会让键位静默失效（niri 不报错，按下去毫无反应）。
 case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
-    *) warn "$BIN_DIR 不在 PATH 里；把 export PATH=\"\$HOME/.local/bin:\$PATH\" 写进 shell 配置" ;;
+    *)
+        if ! sh -lc "command -v yl" >/dev/null 2>&1; then
+            warn "$BIN_DIR 不在登录 shell 的 PATH 里，键位会静默失效；把下面这行写进 ~/.profile"
+            warn "  export PATH=\"\$HOME/.local/bin:\$PATH\""
+        fi
+        ;;
 esac
 
 # ── 5. 配置 ────────────────────────────────────────────────────────────────
@@ -162,22 +173,93 @@ log "初始化配置"
 "$BIN_DIR/yl" init
 
 # niri 主配置末尾引入托管片段。用绝对路径，避免相对路径解析基准不一致。
+#
+# 不能盲追加：niri 把「同一键位定义两次」当作硬错误，整份配置会加载失败并回落到
+# 内置默认配置（也就是 niri 自带的 fuzzel / waybar 那套键位），托管片段等于完全
+# 没生效。所以先在临时副本上跑一遍 `niri validate`，通过了才落盘。
 mkdir -p "$(dirname "$NIRI_CONFIG")"
 include_line="include \"$YL_DIR/generated/niri.kdl\""
-if [[ ! -f "$NIRI_CONFIG" ]]; then
-    log "生成 $NIRI_CONFIG"
+
+# 原配置单独校验：失败说明它本身就有问题（常见于手工编辑留下的重复键位）。
+niri_config_invalid() {
+    local config="$1" out
+    if out="$(niri validate -c "$config" 2>&1)"; then
+        return 1
+    fi
+    NIRI_ERR="$out"
+    return 0
+}
+
+# 加上 include 后再校验：失败说明托管片段与现有键位冲突。
+niri_include_rejected() {
+    local config="$1" tmp out
+    tmp="$(mktemp --suffix=.kdl)"
+    cp "$config" "$tmp"
+    printf '\n%s\n' "$include_line" >>"$tmp"
+    if out="$(niri validate -c "$tmp" 2>&1)"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    NIRI_ERR="$out"
+    rm -f "$tmp"
+    return 0
+}
+
+backup_niri_config() {
+    local backup="$YL_DIR/backup-$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$backup"
+    cp "$NIRI_CONFIG" "$backup/config.kdl"
+    log "备份原配置到 $backup/config.kdl"
+}
+
+write_minimal_niri_config() {
     {
         printf '// 由 yl-niri 的 install.sh 创建；托管段落见下面的 include。\n'
         printf '%s\n' "$include_line"
     } >"$NIRI_CONFIG"
-elif ! grep -qF "$include_line" "$NIRI_CONFIG"; then
-    backup="$YL_DIR/backup-$(date +%Y%m%d-%H%M%S)"
-    mkdir -p "$backup"
-    cp "$NIRI_CONFIG" "$backup/config.kdl"
-    log "备份原配置到 $backup/config.kdl"
+}
+
+append_include() {
     printf '\n// 由 yl-niri 的 install.sh 追加\n%s\n' "$include_line" >>"$NIRI_CONFIG"
-else
+}
+
+report_niri_error() {
+    printf '%s\n' "$NIRI_ERR" | sed 's/^/    /' | sed -n '1,14p'
+}
+
+if [[ ! -f "$NIRI_CONFIG" ]]; then
+    log "生成 $NIRI_CONFIG"
+    write_minimal_niri_config
+elif grep -qF "$include_line" "$NIRI_CONFIG"; then
     log "niri 配置已引入托管片段"
+elif [[ "$TAKEOVER" -eq 1 ]]; then
+    backup_niri_config
+    log "接管 $NIRI_CONFIG（原配置已备份）"
+    write_minimal_niri_config
+    # 原配置的 binds 段随备份一起移除了，重渲染让片段补上完整桌面键位。
+    "$BIN_DIR/yl" render
+    if command -v niri >/dev/null && ! niri validate -c "$NIRI_CONFIG" >/dev/null 2>&1; then
+        warn "接管后的配置未通过 niri validate，请检查 $YL_DIR/generated/niri.kdl"
+    fi
+elif ! command -v niri >/dev/null; then
+    backup_niri_config
+    warn "未找到 niri，无法校验键位冲突，直接追加托管片段"
+    append_include
+elif niri_config_invalid "$NIRI_CONFIG"; then
+    warn "现有 niri 配置本身无法通过校验，niri 会忽略它并回落到内置默认配置："
+    report_niri_error
+    warn "修好上面的问题后重跑，或让 yl-niri 接管（会先备份原配置）："
+    warn "  $0 --takeover-niri-config"
+elif niri_include_rejected "$NIRI_CONFIG"; then
+    warn "托管片段与现有配置的键位冲突，niri 会拒绝整份配置，因此没有改动它："
+    report_niri_error
+    warn "yl 的键位默认挂在 Mod+Alt 下，也可以改 $YL_DIR/config.toml 的 [keys] 避开冲突；"
+    warn "删掉冲突键位后重跑，或让 yl-niri 接管（会先备份原配置）："
+    warn "  $0 --takeover-niri-config"
+else
+    backup_niri_config
+    append_include
+    log "已追加托管片段到 $NIRI_CONFIG"
 fi
 
 # ── 6. 自检 ────────────────────────────────────────────────────────────────
@@ -205,4 +287,6 @@ cat <<EOF
   1. 注销当前会话，在显示管理器里选择 niri（或直接 tty 执行 niri-session）
   2. 进入桌面后 yld / yl-bar / yl-notify 会由 niri 的 spawn-at-startup 拉起
   3. 改配置：编辑 $YL_DIR/config.toml，然后执行 yl render --reload
+  4. 键位默认挂在 Mod+Alt 下（Mod+Alt+D 启动器、Mod+Alt+V 剪贴板、Mod+Alt+Q 快捷设置、
+     Mod+Alt+C 日历），可在 config.toml 的 [keys] 里改成任意组合
 EOF

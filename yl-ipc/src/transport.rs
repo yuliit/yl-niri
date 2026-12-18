@@ -15,14 +15,16 @@ pub use stub_impl::{send_component, send_request, Client, Listener, Server};
 #[cfg(unix)]
 mod unix_impl {
     use std::io::{BufRead, BufReader, Write};
+    use std::os::fd::AsRawFd;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
     use std::sync::mpsc;
     use std::time::Duration;
 
     use super::super::{
-        decode_component_response, decode_response, encode_component_request, encode_request,
-        Component, ComponentRequest, ComponentResponse, IpcError, Request, Response,
+        decode_component_response, decode_response, encode_component_request,
+        encode_request, Component, ComponentRequest, ComponentResponse,
+        IpcError, Request, Response,
     };
 
     /// 单行传输的客户端句柄。
@@ -66,7 +68,10 @@ mod unix_impl {
         }
 
         /// 应答组件指令。
-        pub fn reply_component(&mut self, response: &ComponentResponse) -> Result<(), IpcError> {
+        pub fn reply_component(
+            &mut self,
+            response: &ComponentResponse,
+        ) -> Result<(), IpcError> {
             let line = super::super::encode_component_response(response)?;
             self.write_line(&line)
         }
@@ -80,9 +85,18 @@ mod unix_impl {
 
     impl Server {
         /// 绑定路径；父目录自动创建，残留文件自动清理。
+        ///
+        /// 清理前先试探连接：正在运行的实例持有的是同一个路径上的 socket，
+        /// 无条件删除会让它的监听变成「文件已消失」的死连接，此后所有客户端
+        /// 都拿到 `Connection refused`，只能重启那个进程。
         pub fn bind(path: &Path) -> Result<Self, IpcError> {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
+            }
+            if UnixStream::connect(path).is_ok() {
+                return Err(IpcError::AlreadyRunning(
+                    path.display().to_string(),
+                ));
             }
             let _ = std::fs::remove_file(path);
             let listener = UnixListener::bind(path)?;
@@ -127,6 +141,8 @@ mod unix_impl {
     /// 应答由监听线程直接发出：`Ping` 回 `Pong`，其余指令入队后回 `Ok`。
     pub struct Listener {
         rx: mpsc::Receiver<ComponentRequest>,
+        /// 唤醒管道读端：监听线程收到指令后写一个字节，主循环据此立刻醒来。
+        wake: Option<UnixStream>,
     }
 
     impl Listener {
@@ -135,18 +151,31 @@ mod unix_impl {
         /// 绑定失败时打印原因并返回空监听器，组件仍能正常显示，只是无法热重载。
         pub fn spawn(component: Component) -> Self {
             let (tx, rx) = mpsc::channel();
-            match Server::bind_component(component) {
-                Ok(server) => {
-                    std::thread::spawn(move || serve(server, tx));
+            let mut wake = None;
+            match UnixStream::pair() {
+                Ok((reader, writer)) => {
+                    // 读端必须非阻塞，否则唤醒后清空管道会卡住主循环。
+                    let _ = reader.set_nonblocking(true);
+                    match Server::bind_component(component) {
+                        Ok(server) => {
+                            std::thread::spawn(move || {
+                                serve(server, tx, writer)
+                            });
+                            wake = Some(reader);
+                        }
+                        Err(error) => {
+                            eprintln!(
+                                "[yl-ipc] {} 监听失败：{error}",
+                                component.socket_name()
+                            );
+                        }
+                    }
                 }
                 Err(error) => {
-                    eprintln!(
-                        "[yl-ipc] {} 监听失败：{error}",
-                        component.socket_name()
-                    );
+                    eprintln!("[yl-ipc] 唤醒管道创建失败：{error}");
                 }
             }
-            Self { rx }
+            Self { rx, wake }
         }
 
         /// 取出本轮收到的全部指令，队列空时立即返回。
@@ -157,10 +186,21 @@ mod unix_impl {
             }
             requests
         }
+
+        /// 唤醒 fd：交给 Wayland 事件循环的 `poll`，指令一到就返回。
+        ///
+        /// 没有它，组件静止时会一直阻塞到下一个时钟跳变，热重载要等几十秒。
+        pub fn wake_fd(&self) -> Option<i32> {
+            self.wake.as_ref().map(|wake| wake.as_raw_fd())
+        }
     }
 
     /// 监听线程主体：一次连接处理一条指令。
-    fn serve(server: Server, tx: mpsc::Sender<ComponentRequest>) {
+    fn serve(
+        server: Server,
+        tx: mpsc::Sender<ComponentRequest>,
+        mut wake: UnixStream,
+    ) {
         loop {
             let mut client = match server.accept() {
                 Ok(client) => client,
@@ -170,7 +210,7 @@ mod unix_impl {
                     continue;
                 }
             };
-            let response = handle(&mut client, &tx);
+            let response = handle(&mut client, &tx, &mut wake);
             let _ = client.reply_component(&response);
         }
     }
@@ -178,6 +218,7 @@ mod unix_impl {
     fn handle(
         client: &mut Client,
         tx: &mpsc::Sender<ComponentRequest>,
+        wake: &mut UnixStream,
     ) -> ComponentResponse {
         let line = match client.read_line() {
             Ok(line) => line,
@@ -190,7 +231,12 @@ mod unix_impl {
         match super::super::decode_component_request(line.trim()) {
             Ok(ComponentRequest::Ping) => ComponentResponse::Pong,
             Ok(request) => match tx.send(request) {
-                Ok(()) => ComponentResponse::Ok,
+                Ok(()) => {
+                    // 写入一个字节唤醒主循环；管道满了也无所谓，
+                    // 里面还有未消费的唤醒信号。
+                    let _ = wake.write_all(b"\0");
+                    ComponentResponse::Ok
+                }
                 Err(error) => ComponentResponse::Error {
                     message: error.to_string(),
                 },
@@ -202,8 +248,9 @@ mod unix_impl {
     }
 
     fn roundtrip(path: &Path, line: &str) -> Result<String, IpcError> {
-        let mut stream = UnixStream::connect(path)
-            .map_err(|e| IpcError::NotRunning(format!("{}: {e}", path.display())))?;
+        let mut stream = UnixStream::connect(path).map_err(|e| {
+            IpcError::NotRunning(format!("{}: {e}", path.display()))
+        })?;
         stream.write_all(line.as_bytes())?;
         stream.write_all(b"\n")?;
         stream.flush()?;
@@ -238,7 +285,8 @@ mod stub_impl {
     use std::path::{Path, PathBuf};
 
     use super::super::{
-        Component, ComponentRequest, ComponentResponse, IpcError, Request, Response,
+        Component, ComponentRequest, ComponentResponse, IpcError, Request,
+        Response,
     };
 
     fn unavailable(what: &str) -> IpcError {
@@ -301,6 +349,10 @@ mod stub_impl {
     }
 
     impl Listener {
+        pub fn wake_fd(&self) -> Option<i32> {
+            None
+        }
+
         /// 桩实现不监听，组件照常显示，只是没有热重载。
         pub fn spawn(component: Component) -> Self {
             eprintln!(
@@ -324,5 +376,40 @@ mod stub_impl {
         _request: &ComponentRequest,
     ) -> Result<ComponentResponse, IpcError> {
         Err(unavailable(component.socket_name()))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::Server;
+    use crate::IpcError;
+    use std::os::unix::net::UnixStream;
+    use std::path::PathBuf;
+
+    fn temp_path(tag: &str) -> PathBuf {
+        std::env::temp_dir()
+            .join(format!("yl-ipc-test-{}-{tag}.sock", std::process::id()))
+    }
+
+    #[test]
+    fn bind_refuses_live_listener() {
+        let path = temp_path("live");
+        let server = Server::bind(&path).expect("首次绑定应成功");
+        match Server::bind(&path) {
+            Err(IpcError::AlreadyRunning(_)) => {}
+            Err(other) => panic!("应识别为已有实例，实际错误：{other}"),
+            Ok(_) => panic!("不应在已有实例存活时绑定成功"),
+        }
+        UnixStream::connect(&path).expect("首个实例应仍可连接");
+        drop(server);
+        assert!(!path.exists(), "析构后应清掉 socket 文件");
+    }
+
+    #[test]
+    fn bind_cleans_stale_socket() {
+        let path = temp_path("stale");
+        std::fs::write(&path, b"stale").expect("写入残留文件");
+        let server = Server::bind(&path).expect("残留文件应被清理后重新绑定");
+        assert_eq!(server.path(), path.as_path());
     }
 }

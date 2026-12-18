@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use yl_ipc::transport::Server;
-use yl_ipc::{decode_request, Request, Response};
+use yl_ipc::{decode_request, IpcError, Request, Response};
 
 /// 一条待处理请求及其应答通道。
 pub struct Incoming {
@@ -20,19 +20,14 @@ pub struct Incoming {
 
 /// 在 `yld` 的标准路径上启动监听，返回请求队列。
 ///
-/// 绑定失败时只打印原因并返回空队列：守护仍能正常画壁纸，只是 `yl` 的命令
-/// 会报「未运行」。
-pub fn spawn() -> Receiver<Incoming> {
+/// 绑定失败直接上报：一个拿不到 socket 的守护对用户毫无用处（`yl` 的所有
+/// 命令都会失败），而且第二个实例继续跑会重复接管壁纸与 gamma，必须当场
+/// 退出让用户看到原因。
+pub fn spawn() -> Result<Receiver<Incoming>, IpcError> {
+    let server = Server::bind_yld()?;
     let (tx, rx) = channel();
-    match Server::bind_yld() {
-        Ok(server) => {
-            thread::spawn(move || serve(server, tx));
-        }
-        Err(error) => {
-            eprintln!("yld: 绑定 {} 失败：{error}", yl_ipc::yld_socket_path().display());
-        }
-    }
-    rx
+    thread::spawn(move || serve(server, tx));
+    Ok(rx)
 }
 
 /// 监听线程主体：一次连接处理一条请求。
@@ -66,7 +61,13 @@ fn serve(server: Server, tx: Sender<Incoming>) {
         };
 
         let (reply_tx, reply_rx) = channel();
-        if tx.send(Incoming { request, reply: reply_tx }).is_err() {
+        if tx
+            .send(Incoming {
+                request,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
             return;
         }
         if let Ok(response) = reply_rx.recv() {

@@ -2,6 +2,9 @@
 //!
 //! 只用来在状态栏上显示时分，不引入 `chrono` / `time` 这类依赖。
 
+/// 唤醒时刻比跳变时刻多留的毫秒数，用来抵消 `poll` 提前返回的抖动。
+const SLACK_MS: u32 = 2;
+
 /// 一天中的时刻。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TimeOfDay {
@@ -24,14 +27,30 @@ impl TimeOfDay {
 }
 
 /// 距离下一次需要重绘的毫秒数。
-pub fn millis_until_tick(now: TimeOfDay, with_seconds: bool) -> u32 {
-    match with_seconds {
+///
+/// 按系统时钟在秒内的毫秒偏移算剩余时间，而不是固定返回一个周期：
+/// 固定值会让每次唤醒都比上一次晚一点点（`poll` 的耗时累加），攒几次就会
+/// 整整跳过一秒，表现成秒数两秒才变一次。
+pub fn millis_until_tick(with_seconds: bool) -> u32 {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    // 时区偏移都是整分钟，所以 UTC 的「秒」与本地「秒」同相位。
+    let second = (elapsed.as_secs() % 60) as u32;
+    wait_after(elapsed.subsec_millis(), second, with_seconds)
+}
+
+/// 纯函数版本：`sub` 是秒内毫秒偏移，`second` 是分钟内的秒数。
+///
+/// 多等 [`SLACK_MS`]：`poll` 有可能比超时略早返回，正好卡在边界前会白等一整
+/// 个周期，宁可晚一两毫秒也不漏掉这一次跳变。
+fn wait_after(sub: u32, second: u32, with_seconds: bool) -> u32 {
+    let span = match with_seconds {
         true => 1_000,
-        false => {
-            let left = 60 - u32::from(now.second.min(59));
-            (left * 1_000).max(1_000)
-        }
-    }
+        false => (60 - second.min(59)) * 1_000,
+    };
+    let left = span.saturating_sub(sub.min(span));
+    (left + SLACK_MS).max(1)
 }
 
 /// 读取本地时间。
@@ -85,13 +104,25 @@ mod tests {
 
     #[test]
     fn tick_waits_for_next_minute() {
-        let now = TimeOfDay {
-            hour: 12,
-            minute: 30,
-            second: 10,
-        };
-        assert_eq!(millis_until_tick(now, true), 1_000);
-        assert_eq!(millis_until_tick(now, false), 50_000);
+        assert_eq!(wait_after(0, 10, false), 50_002);
+        assert_eq!(wait_after(500, 10, false), 49_502);
+        assert_eq!(wait_after(0, 0, false), 60_002);
+        assert_eq!(wait_after(999, 59, false), 3);
+    }
+
+    #[test]
+    fn tick_waits_for_next_second() {
+        assert_eq!(wait_after(0, 42, true), 1_002);
+        assert_eq!(wait_after(250, 42, true), 752);
+        assert_eq!(wait_after(999, 42, true), 3);
+    }
+
+    #[test]
+    fn tick_never_returns_zero() {
+        assert!(millis_until_tick(true) >= 1);
+        assert!(millis_until_tick(false) >= 1);
+        assert!(millis_until_tick(true) <= 1_002);
+        assert!(millis_until_tick(false) <= 60_002);
     }
 
     #[test]

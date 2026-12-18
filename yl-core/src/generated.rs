@@ -46,6 +46,11 @@ pub struct BarColors {
     pub glass_highlight: String,
 }
 
+/// 缺省为真的布尔项，供派生文件新增字段时向后兼容。
+fn yes() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BarModules {
     pub window: bool,
@@ -54,6 +59,9 @@ pub struct BarModules {
     pub network: bool,
     pub audio: bool,
     pub mic: bool,
+    /// 输入法图标。老派生文件里没有这一项，缺省按开启处理。
+    #[serde(default = "yes")]
+    pub ime: bool,
     pub tray: bool,
     pub bluetooth: bool,
     pub updates: bool,
@@ -83,7 +91,7 @@ impl BarFile {
         self.style == "islands"
     }
 
-    /// 顶部预留高度 = 高度 + 上边距，niri 的 struts 也按这个值留位。
+    /// 顶部预留高度 = 高度 + 上边距，由状态栏的 exclusive zone 一次性扣掉。
     pub fn reserved_height(&self) -> u32 {
         self.height + self.margin_top
     }
@@ -189,7 +197,8 @@ mod tests {
             config: &config,
             palette: &palette,
         });
-        let parsed: BarFile = toml::from_str(&text).expect("yl-bar.toml 必须能被解析");
+        let parsed: BarFile =
+            toml::from_str(&text).expect("yl-bar.toml 必须能被解析");
         assert_eq!(parsed.height, config.bar.height);
         assert_eq!(parsed.margin_top, config.bar.margin_top);
         assert!(parsed.is_islands());
@@ -206,7 +215,8 @@ mod tests {
             config: &config,
             palette: &palette,
         });
-        let parsed: NotifyFile = toml::from_str(&text).expect("yl-notify.toml 必须能被解析");
+        let parsed: NotifyFile =
+            toml::from_str(&text).expect("yl-notify.toml 必须能被解析");
         assert_eq!(parsed.backend, "yl-notify");
         assert_eq!(parsed.timeout, config.notify.timeout);
         assert_eq!(parsed.width, 360);
@@ -228,7 +238,8 @@ mod tests {
 
         // 旧派生文件没有 position 字段时按右上角兜底。
         let legacy = text.replace("position = \"bottom-left\"\n", "");
-        let parsed: NotifyFile = toml::from_str(&legacy).expect("缺字段也要能解析");
+        let parsed: NotifyFile =
+            toml::from_str(&legacy).expect("缺字段也要能解析");
         assert_eq!(parsed.position, "top-right");
     }
 
@@ -240,7 +251,8 @@ mod tests {
             config: &config,
             palette: &palette,
         });
-        let parsed: TermFile = toml::from_str(&text).expect("yl-term.toml 必须能被解析");
+        let parsed: TermFile =
+            toml::from_str(&text).expect("yl-term.toml 必须能被解析");
         assert_eq!(parsed.backend, "yl-term");
         assert_eq!(parsed.colors.ansi.len(), 16);
         assert_eq!(parsed.colors.foreground(), palette.on_surface);

@@ -138,6 +138,14 @@ impl Rect {
         let y1 = area.bottom().ceil().min(bounds.bottom());
         Rect::new(x0, y0, x1 - x0, y1 - y0)
     }
+
+    /// 转成 `wl_surface::damage` 要的 `(x, y, 宽, 高)` 整数元组。
+    ///
+    /// 只该用在 [`Rect::to_pixels`] 之类的取整结果上：那时四边都落在像素
+    /// 网格上，转整数不会丢半像素。
+    pub fn to_area(&self) -> (i32, i32, i32, i32) {
+        (self.x as i32, self.y as i32, self.w as i32, self.h as i32)
+    }
 }
 
 /// 四边内边距。

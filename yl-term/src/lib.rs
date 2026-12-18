@@ -9,7 +9,9 @@
 
 pub mod grid;
 pub mod input;
+pub mod layout;
 pub mod paint;
+pub mod prompt;
 pub mod select;
 pub mod vt;
 

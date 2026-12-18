@@ -4,6 +4,7 @@
 //! 真正连 Wayland 与 PAM 的是二进制侧，两边共用这一层算出来的东西。
 
 pub mod clock;
+pub mod flip;
 pub mod paint;
 pub mod prompt;
 

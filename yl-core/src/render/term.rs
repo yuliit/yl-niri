@@ -115,7 +115,8 @@ pub fn render(input: &RenderInput<'_>) -> String {
         },
     };
 
-    let body = toml::to_string_pretty(&file).unwrap_or_else(|e| format!("# 序列化失败：{e}\n"));
+    let body = toml::to_string_pretty(&file)
+        .unwrap_or_else(|e| format!("# 序列化失败：{e}\n"));
     format!("{GENERATED_HEADER}{body}")
 }
 
@@ -155,7 +156,12 @@ mod tests {
         let p = palette(true);
         let colors = ansi_colors(&p);
         for i in 0..6 {
-            assert_ne!(colors[1 + i], colors[9 + i], "slot {} 未区分明亮", i + 1);
+            assert_ne!(
+                colors[1 + i],
+                colors[9 + i],
+                "slot {} 未区分明亮",
+                i + 1
+            );
         }
     }
 

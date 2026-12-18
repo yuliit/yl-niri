@@ -41,8 +41,6 @@ impl Conn {
     }
 
     pub fn recv(&mut self) -> Result<Message, Failure> {
-        Err(Failure::Closed(
-            "当前平台不支持 D-Bus 会话总线".into(),
-        ))
+        Err(Failure::Closed("当前平台不支持 D-Bus 会话总线".into()))
     }
 }

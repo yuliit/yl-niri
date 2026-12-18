@@ -81,7 +81,9 @@ impl Output {
                     self.stdin = stdin;
                     return Ok(());
                 }
-                Err(error) => last_error = format!("{program} 启动失败：{error}"),
+                Err(error) => {
+                    last_error = format!("{program} 启动失败：{error}")
+                }
             }
         }
         Err(last_error)
@@ -91,7 +93,11 @@ impl Output {
     ///
     /// 这类格式不经过本进程，因此不能跳转、也拿不到时长；音量在起播时定下，
     /// 播放中调音量要等下一首生效。
-    pub fn play_file(&mut self, path: &Path, volume: f32) -> Result<(), String> {
+    pub fn play_file(
+        &mut self,
+        path: &Path,
+        volume: f32,
+    ) -> Result<(), String> {
         self.stop();
         let file = path.to_string_lossy().to_string();
         let volume = format!("--volume={:.2}", volume.clamp(0.0, 1.0));
@@ -115,7 +121,9 @@ impl Output {
                     self.stdin = None;
                     return Ok(());
                 }
-                Err(error) => last_error = format!("{program} 启动失败：{error}"),
+                Err(error) => {
+                    last_error = format!("{program} 启动失败：{error}")
+                }
             }
         }
         Err(last_error)

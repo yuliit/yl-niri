@@ -16,11 +16,13 @@ pub mod transport;
 #[serde(rename_all = "kebab-case")]
 pub enum Component {
     Bar,
+    Dock,
     Notify,
     Panel,
     Term,
     Files,
     Settings,
+    Monitor,
     Note,
     Pic,
     Music,
@@ -33,11 +35,13 @@ impl Component {
     pub fn socket_name(self) -> &'static str {
         match self {
             Component::Bar => "yl-bar.sock",
+            Component::Dock => "yl-dock.sock",
             Component::Notify => "yl-notify.sock",
             Component::Panel => "yl-panel.sock",
             Component::Term => "yl-term.sock",
             Component::Files => "yl-files.sock",
             Component::Settings => "yl-settings.sock",
+            Component::Monitor => "yl-monitor.sock",
             Component::Note => "yl-note.sock",
             Component::Pic => "yl-pic.sock",
             Component::Music => "yl-music.sock",
@@ -50,11 +54,13 @@ impl Component {
     pub fn binary_name(self) -> &'static str {
         match self {
             Component::Bar => "yl-bar",
+            Component::Dock => "yl-dock",
             Component::Notify => "yl-notify",
             Component::Panel => "yl-panel",
             Component::Term => "yl-term",
             Component::Files => "yl-files",
             Component::Settings => "yl-settings",
+            Component::Monitor => "yl-monitor",
             Component::Note => "yl-note",
             Component::Pic => "yl-pic",
             Component::Music => "yl-music",
@@ -71,6 +77,7 @@ impl Component {
                 | Component::Term
                 | Component::Files
                 | Component::Settings
+                | Component::Monitor
                 | Component::Note
                 | Component::Pic
                 | Component::Music
@@ -97,10 +104,14 @@ pub enum Request {
     SetWallpaper { path: String },
     /// 切到壁纸目录中的下一张。
     NextWallpaper,
+    /// 切换到指定的内置风格壁纸（`aurora` / `dusk` / …）。
+    SetBuiltinWallpaper { style: String },
     /// 重新应用当前壁纸（例如分辨率变化后）。
     ReapplyWallpaper,
     /// 开启或关闭夜间色温。
     SetNight { enabled: bool },
+    /// 在深色 / 浅色之间切换主题，并重渲染派生配置。
+    ToggleTheme,
     /// 设置色温开尔文值。
     SetNightTemp { kelvin: u32 },
     /// 强制刷新剪贴板历史索引。
@@ -121,15 +132,23 @@ pub enum Request {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Response {
-    Ok { message: String },
-    Error { message: String },
+    Ok {
+        message: String,
+    },
+    Error {
+        message: String,
+    },
     Status(Status),
     /// 剪贴板历史条目，按时间倒序（最新在前）。
-    Clipboard { entries: Vec<String> },
+    Clipboard {
+        entries: Vec<String>,
+    },
     /// 电源状态。
     Power(yl_core::power::PowerState),
     /// 已连接的显示器。
-    Outputs { outputs: Vec<yl_core::display::OutputInfo> },
+    Outputs {
+        outputs: Vec<yl_core::display::OutputInfo>,
+    },
 }
 
 /// 守护进程状态快照，供 `yl ipc status` 与 `yl doctor` 展示。
@@ -166,6 +185,28 @@ pub enum Event {
     },
 }
 
+/// 浮层锚点：状态栏按点击位置算出，面板据此贴边弹出。
+///
+/// 用「距右缘 / 距顶缘」而不是绝对坐标，是因为面板自己的 layer 表面只有
+/// 自身大小，拿不到屏幕尺寸；交出距离，面板就能算出该贴哪条边。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Anchor {
+    /// 浮层右边缘距屏幕右缘的距离（像素）。
+    ///
+    /// `left` 为真时改记左边缘距屏幕右缘的距离：两种写法都以屏幕右缘为
+    /// 基准，只是量的那条边换成左边，面板据此把左缘对齐被点的目标。
+    pub right: i32,
+    /// 浮层上边缘距屏幕顶缘的距离（像素）。
+    pub top: i32,
+    /// 屏幕宽度，面板用它把浮层夹在屏幕内，避免点靠左的图标时溢出。
+    pub screen: i32,
+    /// 是否以左缘对齐：开始菜单这类贴在屏幕左端的入口用它。
+    ///
+    /// 缺省（`false`）对齐右缘，适合托盘图标那一排；左上角的标题没有左邻
+    /// 居，右缘对齐会把它推到屏幕中间，所以开始菜单要改成左缘对齐。
+    pub left: bool,
+}
+
 /// `yld` 发给常驻组件的指令。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -176,6 +217,12 @@ pub enum ComponentRequest {
     Ping,
     /// 显示某个视图（仅 `yl-panel` 使用）。
     Show { view: String },
+    /// 显示某个视图并锚定到点击位置（仅 `yl-panel` 使用）。
+    ///
+    /// 与 [`Show`](Self::Show) 的区别只有锚点：`Show` 由合成器居中，
+    /// 适合键盘拉起的启动器；托盘面板这类由状态栏点出来的浮层要贴着
+    /// 被点的图标弹出，才符合「点哪儿出哪儿」的直觉。
+    ShowAnchored { view: String, anchor: Anchor },
     /// 关闭界面。
     Hide,
     /// 退出进程。
@@ -200,6 +247,8 @@ pub enum IpcError {
     Io(#[from] std::io::Error),
     #[error("守护进程未运行：{0}")]
     NotRunning(String),
+    #[error("已有实例在监听：{0}")]
+    AlreadyRunning(String),
 }
 
 /// 请求编码成单行 JSON。
@@ -233,22 +282,30 @@ pub fn decode_event(line: &str) -> Result<Event, IpcError> {
 }
 
 /// 组件指令编码成单行 JSON。
-pub fn encode_component_request(request: &ComponentRequest) -> Result<String, IpcError> {
+pub fn encode_component_request(
+    request: &ComponentRequest,
+) -> Result<String, IpcError> {
     Ok(serde_json::to_string(request)?)
 }
 
 /// 从单行 JSON 解码组件指令。
-pub fn decode_component_request(line: &str) -> Result<ComponentRequest, IpcError> {
+pub fn decode_component_request(
+    line: &str,
+) -> Result<ComponentRequest, IpcError> {
     Ok(serde_json::from_str(line)?)
 }
 
 /// 组件应答编码成单行 JSON。
-pub fn encode_component_response(response: &ComponentResponse) -> Result<String, IpcError> {
+pub fn encode_component_response(
+    response: &ComponentResponse,
+) -> Result<String, IpcError> {
     Ok(serde_json::to_string(response)?)
 }
 
 /// 从单行 JSON 解码组件应答。
-pub fn decode_component_response(line: &str) -> Result<ComponentResponse, IpcError> {
+pub fn decode_component_response(
+    line: &str,
+) -> Result<ComponentResponse, IpcError> {
     Ok(serde_json::from_str(line)?)
 }
 
@@ -270,6 +327,7 @@ mod tests {
                 path: "/tmp/a.png".into(),
             },
             Request::SetNightTemp { kelvin: 4200 },
+            Request::ToggleTheme,
             Request::RefreshClipboard,
             Request::ClipboardHistory { limit: 20 },
             Request::PasteClipboard { index: 3 },
@@ -318,6 +376,18 @@ mod tests {
         let line = encode_component_request(&request).unwrap();
         assert_eq!(decode_component_request(&line).unwrap(), request);
 
+        let request = ComponentRequest::ShowAnchored {
+            view: "quick".into(),
+            anchor: Anchor {
+                right: 40,
+                top: 52,
+                screen: 1920,
+                left: false,
+            },
+        };
+        let line = encode_component_request(&request).unwrap();
+        assert_eq!(decode_component_request(&line).unwrap(), request);
+
         let response = ComponentResponse::Error {
             message: "no window".into(),
         };
@@ -354,7 +424,9 @@ mod tests {
 
         let info = yl_core::display::OutputInfo {
             name: "DP-1".into(),
-            current_mode: Some(yl_core::display::Mode::new(2560, 1440, 165_000)),
+            current_mode: Some(yl_core::display::Mode::new(
+                2560, 1440, 165_000,
+            )),
             scale: 1.0,
             ..yl_core::display::OutputInfo::default()
         };
@@ -391,11 +463,13 @@ mod tests {
     fn socket_names_are_distinct() {
         let names = [
             Component::Bar.socket_name(),
+            Component::Dock.socket_name(),
             Component::Notify.socket_name(),
             Component::Panel.socket_name(),
             Component::Term.socket_name(),
             Component::Files.socket_name(),
             Component::Settings.socket_name(),
+            Component::Monitor.socket_name(),
             Component::Note.socket_name(),
             Component::Pic.socket_name(),
             Component::Music.socket_name(),
@@ -405,14 +479,17 @@ mod tests {
         let mut dedup = names.to_vec();
         dedup.sort();
         dedup.dedup();
-        assert_eq!(dedup.len(), 11);
+        assert_eq!(dedup.len(), 13);
     }
 
     #[test]
     fn ondemand_components_are_not_resident() {
         assert!(!Component::Bar.is_ondemand());
+        assert!(!Component::Dock.is_ondemand());
         assert!(!Component::Notify.is_ondemand());
         assert!(Component::Files.is_ondemand());
         assert_eq!(Component::Files.binary_name(), "yl-files");
+        assert!(Component::Monitor.is_ondemand());
+        assert_eq!(Component::Monitor.binary_name(), "yl-monitor");
     }
 }

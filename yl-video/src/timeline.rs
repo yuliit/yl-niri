@@ -181,7 +181,8 @@ pub fn clock(seconds: f64) -> String {
         return String::from("--:--");
     }
     let total = seconds.max(0.0).round() as u64;
-    let (hours, minutes, secs) = (total / 3600, (total % 3600) / 60, total % 60);
+    let (hours, minutes, secs) =
+        (total / 3600, (total % 3600) / 60, total % 60);
     if hours > 0 {
         format!("{hours}:{minutes:02}:{secs:02}")
     } else {

@@ -45,7 +45,10 @@ pub fn list_themes(roots: &[PathBuf]) -> Vec<CursorTheme> {
             if !path.is_dir() || !is_cursor_theme(&path) {
                 continue;
             }
-            let Some(name) = path.file_name().map(|name| name.to_string_lossy().to_string()) else {
+            let Some(name) = path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+            else {
                 continue;
             };
             // 先出现的优先：只在不存在同名项时插入。
@@ -118,7 +121,8 @@ mod tests {
         make_theme(&root, "Alpha");
         std::fs::create_dir_all(root.join("NotACursor")).unwrap();
         let themes = list_themes(&[root.clone()]);
-        let names: Vec<&str> = themes.iter().map(|theme| theme.name.as_str()).collect();
+        let names: Vec<&str> =
+            themes.iter().map(|theme| theme.name.as_str()).collect();
         assert_eq!(names, ["Alpha", "Zed"]);
         assert!(themes.iter().all(|theme| !theme.system));
         let _ = std::fs::remove_dir_all(&root);

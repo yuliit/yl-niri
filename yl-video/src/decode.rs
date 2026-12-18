@@ -84,7 +84,11 @@ pub fn probe(path: &Path) -> Result<MediaInfo, String> {
         width,
         height,
         duration: duration.max(0.0),
-        fps: if fps > 0.0 { fps.clamp(1.0, 240.0) } else { 25.0 },
+        fps: if fps > 0.0 {
+            fps.clamp(1.0, 240.0)
+        } else {
+            25.0
+        },
     })
 }
 
@@ -133,7 +137,9 @@ impl Decoder {
         let frame_bytes = width as usize * height as usize * 4;
 
         let thread = std::thread::spawn(move || {
-            let Ok(mut child) = spawn_ffmpeg(&path, start, width, height, hardware) else {
+            let Ok(mut child) =
+                spawn_ffmpeg(&path, start, width, height, hardware)
+            else {
                 return;
             };
             let Some(mut stdout) = child.stdout.take() else {
@@ -149,7 +155,9 @@ impl Decoder {
                 if stdout.read_exact(&mut buffer).is_err() {
                     break;
                 }
-                let Some(frame) = VideoFrame::new(width, height, buffer.clone()) else {
+                let Some(frame) =
+                    VideoFrame::new(width, height, buffer.clone())
+                else {
                     break;
                 };
                 if tx.send(frame).is_err() {

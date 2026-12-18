@@ -4,17 +4,21 @@
 //! 因此可以在没有图形环境的机器上逐像素断言结果。
 
 use yl_core::config::RecordFormat;
-use yl_ui::{Canvas, Color, Rect, Shape, TextEngine, Tokens};
+use yl_ui::{
+    icon, widget, Canvas, Color, Feedback, FeedbackSet, Rect, Shape,
+    TextEngine, Tokens, TypeScale,
+};
 
-use crate::layout::Layout;
+use crate::layout::{Button, Layout};
 use crate::session::{clock, State};
 
-/// 面板底色不透明度（HUD 需要一点透视感）。
-const PANEL_ALPHA: f64 = 0.96;
+/// 面板底色不透明度。HUD 与整窗组件用同一个透光度，桌面壁纸从胶囊后面透出。
+const PANEL_ALPHA: f64 = 0.50;
 
 pub struct Scene<'a> {
     pub tokens: &'a Tokens,
     pub shape: &'a Shape,
+    pub scale: TypeScale,
     pub layout: Layout,
     pub state: State,
     pub elapsed: f64,
@@ -23,14 +27,37 @@ pub struct Scene<'a> {
     pub pulse: f32,
     pub format: RecordFormat,
     pub message: Option<&'a str>,
+    pub buttons: &'a FeedbackSet,
+    pub close: Feedback,
 }
 
 pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
-    canvas.clear(scene.tokens.surface_low.with_alpha(PANEL_ALPHA));
+    canvas.clear(Color::TRANSPARENT);
+    // HUD 整块是一枚玻璃胶囊：底板、颗粒、描边与面板浮层共用同一份实现。
+    widget::glass(
+        canvas,
+        canvas.bounds(),
+        scene.tokens,
+        scene.shape.extra_large,
+        scene.tokens.surface_low.with_alpha(PANEL_ALPHA),
+        0.10,
+    );
     draw_state(canvas, text, scene);
     draw_format(canvas, text, scene);
     draw_timer(canvas, text, scene);
     draw_buttons(canvas, scene);
+    draw_close(canvas, scene);
+}
+
+fn draw_close(canvas: &mut Canvas, scene: &Scene) {
+    // 与其它窗口共用同一个图标按钮原语，悬停 / 按下反馈浓度完全一致。
+    let content = widget::icon_button_feedback(
+        canvas,
+        scene.layout.close,
+        scene.tokens,
+        scene.close,
+    );
+    icon::close(canvas, content, scene.tokens.on_surface_variant);
 }
 
 fn dot_color(tokens: &Tokens, state: State) -> Color {
@@ -71,7 +98,7 @@ fn draw_state(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         canvas,
         &label,
         scene.layout.state,
-        12.0,
+        scene.scale.label,
         tokens.on_surface,
     );
 }
@@ -84,7 +111,7 @@ fn draw_format(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         canvas,
         scene.format.label(),
         rect,
-        10.0,
+        scene.scale.caption,
         tokens.on_surface_variant,
     );
 }
@@ -98,14 +125,20 @@ fn draw_timer(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             [scene.shape.small.min(rect.h * 0.5); 4],
             tokens.surface_high,
         );
-        text.draw_ellipsized(canvas, message, rect.shrink(6.0), 11.0, tokens.on_surface_variant);
+        text.draw_ellipsized(
+            canvas,
+            message,
+            rect.shrink(6.0),
+            scene.scale.label_small,
+            tokens.on_surface_variant,
+        );
         return;
     }
     text.draw_ellipsized(
         canvas,
         &clock(scene.elapsed),
         scene.layout.timer,
-        15.0,
+        scene.scale.headline,
         tokens.on_surface,
     );
 }
@@ -113,11 +146,18 @@ fn draw_timer(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 fn draw_buttons(canvas: &mut Canvas, scene: &Scene) {
     let tokens = scene.tokens;
     let radius = scene.shape.small;
-    for (rect, color) in [
-        (scene.layout.pause, tokens.surface_container),
-        (scene.layout.stop, tokens.surface_container),
+    for (rect, button) in [
+        (scene.layout.pause, Button::Pause),
+        (scene.layout.stop, Button::Stop),
     ] {
-        canvas.fill_rounded_rect(rect, [radius; 4], color);
+        canvas.fill_rounded_rect(rect, [radius; 4], tokens.surface_container);
+        widget::feedback_overlay(
+            canvas,
+            rect,
+            [radius; 4],
+            tokens,
+            scene.buttons.get(button.index()),
+        );
     }
 
     let icon = tokens.on_surface;
@@ -159,7 +199,14 @@ fn stop_icon(canvas: &mut Canvas, rect: Rect, color: Color) {
 }
 
 /// 逐行画一个尖朝右的三角形。
-fn triangle_rows(canvas: &mut Canvas, left: f32, top: f32, width: f32, height: f32, color: Color) {
+fn triangle_rows(
+    canvas: &mut Canvas,
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    color: Color,
+) {
     let rows = height.max(1.0) as i32;
     for row in 0..rows {
         let t = (row as f32 + 0.5) / rows as f32;
@@ -190,6 +237,7 @@ mod tests {
         Scene {
             tokens,
             shape,
+            scale: TypeScale::from_base(13),
             layout: crate::layout::compute(360.0, 96.0),
             state,
             elapsed,
@@ -197,7 +245,16 @@ mod tests {
             pulse,
             format: RecordFormat::Mp4,
             message,
+            buttons: rest(),
+            close: Feedback::REST,
         }
+    }
+
+    /// 静止态反馈集：绘制结果应与旧的布尔接口完全一致。
+    fn rest() -> &'static FeedbackSet {
+        use std::sync::OnceLock;
+        static REST: OnceLock<FeedbackSet> = OnceLock::new();
+        REST.get_or_init(|| FeedbackSet::new(yl_ui::MotionSpec::still()))
     }
 
     #[test]
@@ -206,7 +263,8 @@ mod tests {
         let shape = Shape::from_bar(16, 12);
         let mut canvas = Canvas::new(360, 96);
         let mut text = TextEngine::new("sans", "mono");
-        let scene = scene(State::Recording, 3.0, 0.0, 0.5, None, &tokens, &shape);
+        let scene =
+            scene(State::Recording, 3.0, 0.0, 0.5, None, &tokens, &shape);
 
         draw(&mut canvas, &mut text, &scene);
 
@@ -248,13 +306,18 @@ mod tests {
         let shape = Shape::from_bar(16, 12);
         let mut canvas = Canvas::new(360, 96);
         let mut text = TextEngine::new("sans", "mono");
-        let scene = scene(State::Recording, 1.0, 0.0, 0.0, None, &tokens, &shape);
+        let scene =
+            scene(State::Recording, 1.0, 0.0, 0.0, None, &tokens, &shape);
 
         draw(&mut canvas, &mut text, &scene);
 
         let stop = scene.layout.stop;
-        let pixel = canvas.pixel(stop.center_x() as u32, stop.center_y() as u32);
-        assert_eq!([pixel[0], pixel[1], pixel[2]], [tokens.error.r, tokens.error.g, tokens.error.b]);
+        let pixel =
+            canvas.pixel(stop.center_x() as u32, stop.center_y() as u32);
+        assert_eq!(
+            [pixel[0], pixel[1], pixel[2]],
+            [tokens.error.r, tokens.error.g, tokens.error.b]
+        );
     }
 
     #[test]
@@ -279,7 +342,11 @@ mod tests {
         let pixel = canvas.pixel(timer.x as u32 + 2, timer.center_y() as u32);
         assert_eq!(
             [pixel[0], pixel[1], pixel[2]],
-            [tokens.surface_high.r, tokens.surface_high.g, tokens.surface_high.b],
+            [
+                tokens.surface_high.r,
+                tokens.surface_high.g,
+                tokens.surface_high.b
+            ],
             "消息应画在计时区"
         );
     }

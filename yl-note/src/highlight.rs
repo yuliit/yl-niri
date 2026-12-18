@@ -36,7 +36,10 @@ pub struct Span {
 
 /// 按扩展名判断语言。
 pub fn language_for(path: Option<&Path>) -> Language {
-    let Some(ext) = path.and_then(|path| path.extension()).and_then(|ext| ext.to_str()) else {
+    let Some(ext) = path
+        .and_then(|path| path.extension())
+        .and_then(|ext| ext.to_str())
+    else {
         return Language::Plain;
     };
     match ext.to_ascii_lowercase().as_str() {
@@ -72,20 +75,23 @@ impl Language {
     fn keywords(self) -> &'static [&'static str] {
         match self {
             Language::Rust => &[
-                "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else",
-                "enum", "extern", "fn", "for", "if", "impl", "in", "let", "loop", "match",
-                "mod", "move", "mut", "pub", "ref", "return", "self", "Self", "static",
-                "struct", "super", "trait", "type", "unsafe", "use", "where", "while",
+                "as", "async", "await", "break", "const", "continue", "crate",
+                "dyn", "else", "enum", "extern", "fn", "for", "if", "impl",
+                "in", "let", "loop", "match", "mod", "move", "mut", "pub",
+                "ref", "return", "self", "Self", "static", "struct", "super",
+                "trait", "type", "unsafe", "use", "where", "while",
             ],
             Language::Shell => &[
-                "if", "then", "else", "elif", "fi", "for", "while", "do", "done", "case",
-                "esac", "function", "in", "local", "export", "return", "exit", "set",
+                "if", "then", "else", "elif", "fi", "for", "while", "do",
+                "done", "case", "esac", "function", "in", "local", "export",
+                "return", "exit", "set",
             ],
             Language::Python => &[
-                "and", "as", "assert", "async", "await", "break", "class", "continue", "def",
-                "del", "elif", "else", "except", "finally", "for", "from", "global", "if",
-                "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise",
-                "return", "try", "while", "with", "yield",
+                "and", "as", "assert", "async", "await", "break", "class",
+                "continue", "def", "del", "elif", "else", "except", "finally",
+                "for", "from", "global", "if", "import", "in", "is", "lambda",
+                "nonlocal", "not", "or", "pass", "raise", "return", "try",
+                "while", "with", "yield",
             ],
             _ => &[],
         }
@@ -174,7 +180,9 @@ pub fn spans(line: &str, language: Language) -> Vec<Span> {
 
         if ch.is_ascii_digit() {
             let mut end = index + 1;
-            while end < chars.len() && (chars[end].is_ascii_digit() || chars[end] == '_') {
+            while end < chars.len()
+                && (chars[end].is_ascii_digit() || chars[end] == '_')
+            {
                 end += 1;
             }
             push_plain(&mut spans, plain_start, index);
@@ -297,7 +305,8 @@ mod tests {
         assert!(result.contains(&(Token::Keyword, "let".to_string())));
         assert!(result.contains(&(Token::Str, "\"hi\"".to_string())));
         assert!(result.contains(&(Token::Comment, "// note".to_string())));
-        let covered: usize = result.iter().map(|(_, text)| text.chars().count()).sum();
+        let covered: usize =
+            result.iter().map(|(_, text)| text.chars().count()).sum();
         assert_eq!(covered, "let s = \"hi\"; // note".chars().count());
     }
 

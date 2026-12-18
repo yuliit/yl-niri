@@ -44,7 +44,12 @@ pub struct Policy {
 }
 
 impl Policy {
-    pub fn new(enabled: bool, dim_after: u32, lock_after: u32, suspend_after: u32) -> Self {
+    pub fn new(
+        enabled: bool,
+        dim_after: u32,
+        lock_after: u32,
+        suspend_after: u32,
+    ) -> Self {
         Self {
             enabled,
             dim_after,
@@ -54,12 +59,20 @@ impl Policy {
     }
 
     pub fn from_idle(idle: &Idle) -> Self {
-        Self::new(idle.enabled, idle.dim_after, idle.lock_after, idle.suspend_after)
+        Self::new(
+            idle.enabled,
+            idle.dim_after,
+            idle.lock_after,
+            idle.suspend_after,
+        )
     }
 
     /// 全部阶段都关掉时没有任何动作，调用方可以据此完全跳过计时。
     pub fn is_active(&self) -> bool {
-        self.enabled && (self.dim_after > 0 || self.lock_after > 0 || self.suspend_after > 0)
+        self.enabled
+            && (self.dim_after > 0
+                || self.lock_after > 0
+                || self.suspend_after > 0)
     }
 
     /// 当前空闲时长对应的最高阶段；`None` 表示还不该做任何事。

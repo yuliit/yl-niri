@@ -6,7 +6,9 @@ use std::process::{Command, Stdio};
 use anyhow::{bail, Context};
 use yl_core::color::Rgb;
 use yl_core::config::Config;
-use yl_core::palette::{self, Palette, PaletteInput, Sample, DEFAULT_SEEDS, SAMPLE};
+use yl_core::palette::{
+    self, Palette, PaletteInput, Sample, DEFAULT_SEEDS, SAMPLE,
+};
 use yl_core::paths;
 use yl_core::theme;
 
@@ -33,7 +35,10 @@ pub fn build_palette(config: &Config, override_wall: Option<&Path>) -> Palette {
 ///
 /// `yl theme --palette` 需要同一份输入来展开色阶，否则展示的调色板可能与
 /// 实际渲染用的颜色不一致。
-pub fn build_input(config: &Config, override_wall: Option<&Path>) -> PaletteInput {
+pub fn build_input(
+    config: &Config,
+    override_wall: Option<&Path>,
+) -> PaletteInput {
     let wall = match override_wall {
         Some(path) => path.to_path_buf(),
         None => paths::expand_tilde(&config.wallpaper.path),
@@ -159,7 +164,8 @@ mod tests {
     #[test]
     fn explicit_seeds_win_over_sampling() {
         let mut config = Config::default();
-        config.theme.seeds = vec!["#ff0000".into(), "#00ff00".into(), "#0000ff".into()];
+        config.theme.seeds =
+            vec!["#ff0000".into(), "#00ff00".into(), "#0000ff".into()];
         let seeds = seeds_override(&config).unwrap();
         assert_eq!(seeds[0], Rgb::new(255, 0, 0));
         assert_eq!(seeds[2], Rgb::new(0, 0, 255));
@@ -175,7 +181,8 @@ mod tests {
     #[test]
     fn missing_wallpaper_falls_back_to_dark_theme() {
         let config = Config::default();
-        let palette = build_palette(&config, Some(Path::new("/nonexistent/w.png")));
+        let palette =
+            build_palette(&config, Some(Path::new("/nonexistent/w.png")));
         assert!(palette.dark, "亮度取 0 时 auto 应判为深色");
     }
 

@@ -43,6 +43,7 @@ struct Modules {
     network: bool,
     audio: bool,
     mic: bool,
+    ime: bool,
     tray: bool,
     bluetooth: bool,
     updates: bool,
@@ -132,6 +133,7 @@ pub fn render(input: &RenderInput<'_>) -> String {
             network: modules.network,
             audio: modules.audio,
             mic: modules.mic,
+            ime: modules.ime,
             tray: modules.tray,
             bluetooth: modules.bluetooth,
             updates: modules.updates,
@@ -139,7 +141,8 @@ pub fn render(input: &RenderInput<'_>) -> String {
         colors: colors(input.palette),
     };
 
-    let body = toml::to_string_pretty(&file).unwrap_or_else(|e| format!("# 序列化失败：{e}\n"));
+    let body = toml::to_string_pretty(&file)
+        .unwrap_or_else(|e| format!("# 序列化失败：{e}\n"));
     format!("{GENERATED_HEADER}{body}")
 }
 
@@ -166,7 +169,8 @@ mod tests {
     #[test]
     fn is_valid_toml() {
         let text = rendered();
-        let value: toml::Value = toml::from_str(&text).expect("生成物必须是合法 TOML");
+        let value: toml::Value =
+            toml::from_str(&text).expect("生成物必须是合法 TOML");
         assert!(value.get("colors").is_some());
         assert!(value.get("modules").is_some());
     }
@@ -185,7 +189,9 @@ mod tests {
         let value: toml::Value = toml::from_str(&text).unwrap();
         let colors = value.get("colors").unwrap().as_table().unwrap();
         for (name, entry) in colors {
-            let hex = entry.as_str().unwrap_or_else(|| panic!("{name} 不是字符串"));
+            let hex = entry
+                .as_str()
+                .unwrap_or_else(|| panic!("{name} 不是字符串"));
             assert!(hex.starts_with('#') && hex.len() == 7, "{name} = {hex}");
         }
     }

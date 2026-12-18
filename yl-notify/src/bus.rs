@@ -128,7 +128,9 @@ mod imp {
         let mut next_id: u32 = 0;
         loop {
             match conn.recv() {
-                Ok(message) => handle(&mut conn, &events, &mut next_id, message),
+                Ok(message) => {
+                    handle(&mut conn, &events, &mut next_id, message)
+                }
                 Err(Failure::Timeout) => {}
                 Err(Failure::Closed(error)) => {
                     eprintln!("[yl-notify] 会话总线断开：{error}");
@@ -182,7 +184,11 @@ mod imp {
                 let id = match message.body.first() {
                     Some(Value::U32(id)) => *id,
                     _ => {
-                        reply_error(conn, &message, "CloseNotification 缺少 id");
+                        reply_error(
+                            conn,
+                            &message,
+                            "CloseNotification 缺少 id",
+                        );
                         return;
                     }
                 };
@@ -240,8 +246,13 @@ mod imp {
         let _ = conn.send(&mut message);
     }
 
-    fn signal_closed(conn: &mut Conn, id: u32, reason: u32) -> Result<(), String> {
-        let mut message = Message::signal(OBJECT, SERVICE, "NotificationClosed");
+    fn signal_closed(
+        conn: &mut Conn,
+        id: u32,
+        reason: u32,
+    ) -> Result<(), String> {
+        let mut message =
+            Message::signal(OBJECT, SERVICE, "NotificationClosed");
         message.body = vec![Value::U32(id), Value::U32(reason)];
         conn.send(&mut message)
     }
@@ -249,7 +260,9 @@ mod imp {
     /// 解析 `Notify` 的 `susssasa{sv}i` 参数。
     ///
     /// 图标名、actions、hints 都不参与排版，但要按下标取到正确位置。
-    fn parse_notify(body: &[Value]) -> Option<(String, u32, String, String, i32)> {
+    fn parse_notify(
+        body: &[Value],
+    ) -> Option<(String, u32, String, String, i32)> {
         let app = text(body.first()?)?;
         let replaces = match body.get(1)? {
             Value::U32(id) => *id,

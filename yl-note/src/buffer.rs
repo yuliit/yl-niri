@@ -63,12 +63,15 @@ impl Buffer {
     }
 
     pub fn from_text(text: &str) -> Self {
-        let mut lines: Vec<String> = text.split('\n').map(|line| line.to_string()).collect();
+        let mut lines: Vec<String> =
+            text.split('\n').map(|line| line.to_string()).collect();
         if lines.is_empty() {
             lines.push(String::new());
         }
         // 统一的换行约定：文件末尾的 `\n` 不产生额外空行，但空文件仍有一行。
-        if lines.len() > 1 && lines.last().map(|line| line.is_empty()).unwrap_or(false) {
+        if lines.len() > 1
+            && lines.last().map(|line| line.is_empty()).unwrap_or(false)
+        {
             lines.pop();
         }
         let mut buffer = Self {
@@ -134,7 +137,8 @@ impl Buffer {
     }
 
     pub fn select_all(&mut self) {
-        let end = Pos::new(self.lines.len() - 1, self.line_len(self.lines.len() - 1));
+        let end =
+            Pos::new(self.lines.len() - 1, self.line_len(self.lines.len() - 1));
         self.anchor = Some(Pos::new(0, 0));
         self.cursor = end;
     }
@@ -214,14 +218,10 @@ impl Buffer {
             let to = byte_at(line, end.col);
             line.replace_range(from..to, "");
         } else {
-            let head: String = self.lines[start.line]
-                .chars()
-                .take(start.col)
-                .collect();
-            let tail: String = self.lines[end.line]
-                .chars()
-                .skip(end.col)
-                .collect();
+            let head: String =
+                self.lines[start.line].chars().take(start.col).collect();
+            let tail: String =
+                self.lines[end.line].chars().skip(end.col).collect();
             self.lines[start.line] = format!("{head}{tail}");
             self.lines.drain(start.line + 1..=end.line);
         }
@@ -533,7 +533,12 @@ mod tests {
 
     #[test]
     fn scrolling_follows_cursor() {
-        let mut buffer = Buffer::from_text(&(0..50).map(|n| n.to_string()).collect::<Vec<_>>().join("\n"));
+        let mut buffer = Buffer::from_text(
+            &(0..50)
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
         buffer.set_cursor(Pos::new(30, 0), false);
         buffer.scroll_to_cursor(10);
         assert_eq!(buffer.scroll_line, 21);

@@ -1,5 +1,7 @@
 //! `init` / `render` / `theme` / `doctor` 四个命令的实现。
 
+use std::process::Command;
+
 use anyhow::bail;
 use serde_json::json;
 use yl_core::contrast::{contrast_ratio, WCAG_MIN};
@@ -37,7 +39,7 @@ source = "builtin"
 path = "~/Pictures/Wallpapers/default.png"
 dir = "~/Pictures/Wallpapers"
 # 内置壁纸风格，选 "builtin" 时使用；文件模式下图片缺失也拿它兜底。
-# 可选 "aurora" / "dusk" / "grid" / "blocks" / "dune" / "mono"，写 "none" 关闭。
+# 可选 "aurora" / "dusk" / "grid" / "blocks" / "dune" / "mist" / "deepsea" / "rivernight" / "winter"，写 "none" 关闭。
 generate = "aurora"
 auto_rotate = false
 rotate_minutes = 10
@@ -89,11 +91,12 @@ margin_top = 8
 margin_side = 12
 island_radius = 20
 chip_radius = 14
-bar_alpha = 0.78
-chip_alpha = 0.86
-font = "Inter"
+bar_alpha = 0.50
+chip_alpha = 0.62
+font = "Adwaita Sans"
 font_size = 13
-clock_seconds = false
+# 时钟显示到秒；只改秒时状态栏只提交时钟岛屿那一小块脏区，代价可以忽略。
+clock_seconds = true
 # "always" / "autohide" / "hidden"
 dock = "always"
 
@@ -104,6 +107,7 @@ metrics = true
 network = true
 audio = true
 mic = true
+ime = true
 tray = true
 bluetooth = true
 updates = true
@@ -127,12 +131,36 @@ mouse_scroll = 1.0
 touchpad_accel = 0.0
 natural_scroll = true
 
+[keys]
+# "auto" 按 niri 主配置现状自动决定：主配置已有 binds 段就只写 yl 专属键位，
+# 否则连窗口 / 工作区 / 媒体键一起写。"full" / "addon" 可强制指定。
+mode = "auto"
+# 以下均为 niri 键位写法，留空字符串即不绑定。默认全部挂在 Mod+Alt 下，
+# 避开 niri 原厂配置已占用的键位，片段追加进原厂配置不会产生重复键位。
+terminal = "Mod+Alt+Return"
+launcher = "Mod+Alt+D"
+clipboard = "Mod+Alt+V"
+quick = "Mod+Alt+Q"
+calendar = "Mod+Alt+C"
+files = "Mod+Alt+E"
+settings = "Mod+Alt+P"
+monitor = "Mod+Alt+T"
+note = "Mod+Alt+N"
+pic = "Mod+Alt+I"
+music = "Mod+Alt+M"
+video = "Mod+Alt+F"
+record = "Mod+Alt+R"
+lock = "Mod+Alt+Shift+L"
+shot_region = "Mod+Alt+Shift+S"
+shot_screen = "Mod+Alt+Print"
+doctor = "Mod+Alt+Delete"
+
 [term]
 # "yl-term" 为自研终端，"alacritty" 退回外部后端。
 backend = "yl-term"
-font = "JetBrainsMono Nerd Font"
+font = "Adwaita Mono"
 font_size = 11
-opacity = 0.92
+opacity = 0.50
 padding = 12
 scrollback = 10000
 
@@ -148,7 +176,7 @@ position = "top-right"
 backend = "yl-music"
 # 曲库根目录，启动时递归扫描。
 library = "~/Music"
-# 主视图："vinyl" 唱片 / "spectrum" 频谱 / "list" 列表。
+# 主视图："vinyl" 唱片 / "spectrum" 频谱 / "lyrics" 歌词 / "list" 列表。
 view = "vinyl"
 # 频谱柱数，8..128。
 spectrum_bars = 48
@@ -266,7 +294,8 @@ pub fn init(force: bool) -> anyhow::Result<()> {
 
 /// 渲染全部派生配置。
 pub fn render(dry_run: bool) -> anyhow::Result<()> {
-    let config = support::load_config()?;
+    let mut config = support::load_config()?;
+    yl_core::render::resolve_key_mode(&mut config);
     let palette = support::build_palette(&config, None);
     let files = render_all(&RenderInput {
         config: &config,
@@ -287,6 +316,14 @@ pub fn render(dry_run: bool) -> anyhow::Result<()> {
         files.len(),
         paths::generated_dir().display()
     );
+    // 启动器条目属于 XDG 应用目录，和派生配置不同路：单独写一遍，
+    // 这样装完就能在启动器里按 `yl` 搜到全部组件。
+    let apps = yl_core::render::write_app_entries()?;
+    println!(
+        "已更新 {} 个启动器条目到 {}",
+        apps,
+        paths::data_home().join("applications").display()
+    );
     Ok(())
 }
 
@@ -294,16 +331,27 @@ pub fn render(dry_run: bool) -> anyhow::Result<()> {
 ///
 /// 默认输出 16 个语义角色；`--palette` 改为输出 Material 3 的 13 级色阶
 /// 调色板（6 条色阶 × tone 0–100），与 `yl render` 实际使用的颜色同源。
-pub fn theme(json_output: bool, wall: Option<String>, show_palette: bool) -> anyhow::Result<()> {
+pub fn theme(
+    json_output: bool,
+    wall: Option<String>,
+    show_palette: bool,
+) -> anyhow::Result<()> {
     let config = support::load_config()?;
     let override_wall = wall.map(|p| paths::expand_tilde(&p));
     let input = support::build_input(&config, override_wall.as_deref());
     let palette = yl_core::palette::generate(&input);
 
     if show_palette {
-        let set = TonalSet::build(input.seeds, input.chroma_boost, input.surface_tint);
+        let set = TonalSet::build(
+            input.seeds,
+            input.chroma_boost,
+            input.surface_tint,
+        );
         if json_output {
-            println!("{}", serde_json::to_string_pretty(&tonal_json(&palette, &set))?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&tonal_json(&palette, &set))?
+            );
         } else {
             print_tonal(&set, input.dark);
         }
@@ -415,7 +463,9 @@ fn palette_json(palette: &Palette) -> serde_json::Value {
 }
 
 /// 对比度必须全部达标的前景/背景对。
-fn contrast_pairs(palette: &Palette) -> Vec<(&'static str, yl_core::Rgb, yl_core::Rgb)> {
+fn contrast_pairs(
+    palette: &Palette,
+) -> Vec<(&'static str, yl_core::Rgb, yl_core::Rgb)> {
     vec![
         ("primary/on_primary", palette.primary, palette.on_primary),
         ("surface/on_surface", palette.surface, palette.on_surface),
@@ -424,8 +474,16 @@ fn contrast_pairs(palette: &Palette) -> Vec<(&'static str, yl_core::Rgb, yl_core
             palette.primary_container,
             palette.on_primary_container,
         ),
-        ("secondary/on_secondary", palette.secondary, palette.on_secondary),
-        ("tertiary/on_tertiary", palette.tertiary, palette.on_tertiary),
+        (
+            "secondary/on_secondary",
+            palette.secondary,
+            palette.on_secondary,
+        ),
+        (
+            "tertiary/on_tertiary",
+            palette.tertiary,
+            palette.on_tertiary,
+        ),
         ("error/on_error", palette.error, palette.on_error),
         (
             "surface_container/on_surface_variant",
@@ -492,7 +550,8 @@ pub fn doctor() -> anyhow::Result<()> {
     };
 
     let generated = paths::generated_dir();
-    let core_files = ["niri.kdl", "yl-bar.toml", "yl-term.toml", "yl-notify.toml"];
+    let core_files =
+        ["niri.kdl", "yl-bar.toml", "yl-term.toml", "yl-notify.toml"];
     let missing: Vec<&str> = core_files
         .iter()
         .copied()
@@ -505,6 +564,22 @@ pub fn doctor() -> anyhow::Result<()> {
             format!("{} 个齐全", core_files.len())
         } else {
             format!("缺少 {}", missing.join(", "))
+        },
+    ));
+
+    // 启动器条目：直接用启动器的解析器数一遍，「装好了却搜不到」是最容易
+    // 踩的坑，这里按名字前缀核对，比只看文件存在更接近真实表现。
+    let expected = yl_core::render::apps::render().len();
+    let present = yl_core::desktop::scan(&[paths::data_home()])
+        .iter()
+        .filter(|entry| entry.name.starts_with("YL-"))
+        .count();
+    checks.push(Check::new(
+        "启动器条目",
+        present >= expected,
+        match present >= expected {
+            true => format!("{present} 个齐全"),
+            false => format!("{present}/{expected} 个，执行 yl render 补齐"),
         },
     ));
 
@@ -524,6 +599,69 @@ pub fn doctor() -> anyhow::Result<()> {
         niri_config.display().to_string(),
     ));
 
+    // niri 把重复键位当硬错误：整份配置会被忽略并回落到内置默认配置（niri 自带的
+    // fuzzel / waybar 键位），托管片段等于没生效。这里直接跑一次 `niri validate`，
+    // 把 niri 自己的报错带出来，省得用户对着一个「看起来像终端」的浮层猜。
+    if niri_config.exists() {
+        if let Some(niri) = support::which("niri") {
+            let output = Command::new(&niri)
+                .arg("validate")
+                .arg("-c")
+                .arg(&niri_config)
+                .output();
+            checks.push(match output {
+                Ok(out) if out.status.success() => {
+                    Check::new("niri 配置校验", true, "niri 接受当前配置".to_string())
+                }
+                Ok(out) => {
+                    let text = String::from_utf8_lossy(&out.stderr);
+                    let picked = text
+                        .lines()
+                        .map(str::trim)
+                        .filter(|line| line.contains('×'))
+                        .max_by_key(|line| line.contains("duplicate"));
+                    let detail = picked
+                        .map(|line| {
+                            line.trim_start_matches("Error:")
+                                .trim()
+                                .trim_start_matches('×')
+                                .trim()
+                                .to_string()
+                        })
+                        .unwrap_or_else(|| "niri validate 未通过".to_string());
+                    Check::new(
+                        "niri 配置校验",
+                        false,
+                        format!(
+                            "{}；niri 会整份忽略该配置，可用 install.sh --takeover-niri-config 接管",
+                            detail
+                        ),
+                    )
+                }
+                Err(err) => Check::warn("niri 配置校验", err.to_string()),
+            });
+        }
+    }
+
+    // 片段里所有键位都写成 `sh -lc "exec yl ..."`。登录 shell 的 PATH 里没有
+    // `~/.local/bin` 时键位会静默失效（niri 不会报错，按下去毫无反应），所以按
+    // 完全相同的方式探一次，而不是只检查二进制文件在不在。
+    checks.push(match Command::new("sh")
+        .arg("-lc")
+        .arg("command -v yl")
+        .output()
+    {
+        Ok(out) if out.status.success() => {
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            Check::new("登录 shell PATH", true, path)
+        }
+        Ok(_) => Check::warn(
+            "登录 shell PATH",
+            "sh -lc 找不到 yl，键位会静默失效；把 export PATH=\"$HOME/.local/bin:$PATH\" 写进 ~/.profile",
+        ),
+        Err(err) => Check::warn("登录 shell PATH", err.to_string()),
+    });
+
     if let Some(config) = &config {
         let wall = paths::expand_tilde(&config.wallpaper.path);
         let uses_file = config.wallpaper.uses_file();
@@ -532,7 +670,11 @@ pub fn doctor() -> anyhow::Result<()> {
             Check::new("壁纸", true, wall.display().to_string())
         } else if let Some(style) = config.wallpaper.generate_style() {
             let detail = if uses_file {
-                format!("{} 不存在，将显示内置 {} 风格", wall.display(), style.name())
+                format!(
+                    "{} 不存在，将显示内置 {} 风格",
+                    wall.display(),
+                    style.name()
+                )
             } else {
                 format!("内置 {} 风格", style.name())
             };
@@ -541,9 +683,14 @@ pub fn doctor() -> anyhow::Result<()> {
             Check::warn(
                 "壁纸",
                 if uses_file {
-                    format!("{} 不存在，且已关闭自动生成，桌面将无背景", wall.display())
+                    format!(
+                        "{} 不存在，且已关闭自动生成，桌面将无背景",
+                        wall.display()
+                    )
                 } else {
-                    String::from("内置壁纸已关闭（generate = \"none\"），桌面将无背景")
+                    String::from(
+                        "内置壁纸已关闭（generate = \"none\"），桌面将无背景",
+                    )
                 },
             )
         });
@@ -560,7 +707,10 @@ pub fn doctor() -> anyhow::Result<()> {
             "色板对比度",
             failures.is_empty(),
             if failures.is_empty() {
-            format!("{} 组全部 ≥ {WCAG_MIN}", contrast_pairs(&palette).len())
+                format!(
+                    "{} 组全部 ≥ {WCAG_MIN}",
+                    contrast_pairs(&palette).len()
+                )
             } else {
                 format!("未达标：{}", failures.join("，"))
             },
@@ -570,15 +720,44 @@ pub fn doctor() -> anyhow::Result<()> {
     let daemon = yl_ipc::transport::send_request(&yl_ipc::Request::Status);
     checks.push(match daemon {
         Ok(_) => Check::new("yld 守护", true, "运行中"),
-        Err(_) => Check::new("yld 守护", false, "未运行（由 niri 的 spawn-at-startup 拉起）"),
+        Err(_) => Check::new(
+            "yld 守护",
+            false,
+            "未运行（由 niri 的 spawn-at-startup 拉起）",
+        ),
     });
 
-    for binary in ["yl-bar", "yl-notify", "yl-term", "yl-lock", "yl-panel"] {
-        checks.push(match support::sibling_binary(binary) {
-            Some(path) => Check::new(binary, true, path.display().to_string()),
-            None => Check::new(binary, false, "未找到同目录二进制"),
-        });
-    }
+    // 逐个列一行会把自检撑成二十多行，所以聚合成一项：缺哪个直接点名。
+    let components = [
+        "yl-bar",
+        "yl-dock",
+        "yl-notify",
+        "yl-term",
+        "yl-lock",
+        "yl-panel",
+        "yl-files",
+        "yl-settings",
+        "yl-monitor",
+        "yl-note",
+        "yl-pic",
+        "yl-music",
+        "yl-video",
+        "yl-record",
+    ];
+    let missing: Vec<&str> = components
+        .iter()
+        .copied()
+        .filter(|name| support::sibling_binary(name).is_none())
+        .collect();
+    checks.push(Check::new(
+        "组件二进制",
+        missing.is_empty(),
+        if missing.is_empty() {
+            format!("{} 个齐全", components.len())
+        } else {
+            format!("缺少 {}，重跑 install.sh 即可", missing.join(", "))
+        },
+    ));
 
     for tool in ["wpctl", "nmcli"] {
         checks.push(match support::which(tool) {
@@ -590,6 +769,9 @@ pub fn doctor() -> anyhow::Result<()> {
     checks.push(power_check());
     checks.push(display_check());
     checks.push(cursor_check());
+    if let Some(config) = &config {
+        checks.push(font_check(config));
+    }
 
     println!("yl-niri 自检");
     let mut failed = 0;
@@ -642,13 +824,25 @@ fn power_check() -> Check {
     match capabilities.form_factor() {
         yl_core::config::PowerProfile::Laptop => {
             if batteries.is_empty() {
-                Check::warn("电源", "识别为笔记本，但未读到电池，策略按插电运行")
+                Check::warn(
+                    "电源",
+                    "识别为笔记本，但未读到电池，策略按插电运行",
+                )
             } else {
-                let percent = sysfs::summarize(&batteries, sysfs::scan_ac_online(), false, false);
+                let percent = sysfs::summarize(
+                    &batteries,
+                    sysfs::scan_ac_online(),
+                    false,
+                    false,
+                );
                 Check::new(
                     "电源",
                     true,
-                    format!("笔记本，{} 块电池，当前 {}%", batteries.len(), percent.percent),
+                    format!(
+                        "笔记本，{} 块电池，当前 {}%",
+                        batteries.len(),
+                        percent.percent
+                    ),
                 )
             }
         }
@@ -667,12 +861,20 @@ fn display_check() -> Check {
     match support::run_capture("niri", &["msg", "--json", "outputs"])
         .map_err(|error| error.to_string())
         .and_then(|json| {
-            yl_core::display::from_niri_json(&json).map_err(|error| error.to_string())
+            yl_core::display::from_niri_json(&json)
+                .map_err(|error| error.to_string())
         }) {
-        Ok(outputs) if outputs.is_empty() => Check::warn("显示器", "未检测到输出"),
+        Ok(outputs) if outputs.is_empty() => {
+            Check::warn("显示器", "未检测到输出")
+        }
         Ok(outputs) => {
-            let names: Vec<&str> = outputs.iter().map(|output| output.name.as_str()).collect();
-            Check::new("显示器", true, format!("{} 个：{}", outputs.len(), names.join("，")))
+            let names: Vec<&str> =
+                outputs.iter().map(|output| output.name.as_str()).collect();
+            Check::new(
+                "显示器",
+                true,
+                format!("{} 个：{}", outputs.len(), names.join("，")),
+            )
         }
         Err(error) => Check::warn("显示器", format!("查询失败：{error}")),
     }
@@ -680,7 +882,8 @@ fn display_check() -> Check {
 
 /// 光标主题自检：没有可用主题时提示，不判失败。
 fn cursor_check() -> Check {
-    let themes = yl_core::cursor::list_themes(&yl_core::cursor::default_roots());
+    let themes =
+        yl_core::cursor::list_themes(&yl_core::cursor::default_roots());
     if themes.is_empty() {
         Check::warn("光标主题", "未安装任何主题，将使用系统默认光标")
     } else {
@@ -691,6 +894,43 @@ fn cursor_check() -> Check {
             format!("{} 个可用（用户目录 {user} 个）", themes.len()),
         )
     }
+}
+
+/// 字体自检：报告配置家族实际解析到的文件，并检查中日韩覆盖。
+///
+/// 字体缺失不会让界面报错，只会静默回退到别的家族；把「实际用的是哪个文件」
+/// 打出来，用户才能发现「配置写 Inter、实际渲染 Nimbus」这类偏差。
+fn font_check(config: &yl_core::config::Config) -> Check {
+    let engine = yl_ui::TextEngine::new(&config.bar.font, &config.term.font);
+    let Some(path) = engine.loaded_path() else {
+        return Check::new(
+            "字体",
+            false,
+            format!("{} 未解析到任何字体文件", config.bar.font),
+        );
+    };
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("?");
+    if engine.fallback_count() == 0 {
+        return Check::warn(
+            "字体",
+            format!(
+                "{} → {name}，但未找到中文字体，中日韩字形将缺失",
+                config.bar.font
+            ),
+        );
+    }
+    Check::new(
+        "字体",
+        true,
+        format!(
+            "{} → {name}（中文回退 {} 个）",
+            config.bar.font,
+            engine.fallback_count()
+        ),
+    )
 }
 
 /// 供测试使用：把模板解析成配置。
@@ -704,7 +944,8 @@ mod tests {
 
     #[test]
     fn template_is_valid_toml_and_matches_defaults() {
-        let config = Config::from_toml_str(TEMPLATE).expect("模板必须是合法配置");
+        let config =
+            Config::from_toml_str(TEMPLATE).expect("模板必须是合法配置");
         assert_eq!(config.version, yl_core::config::CURRENT_VERSION);
         assert_eq!(config.bar.height, 38);
         assert_eq!(config.term.backend, yl_core::config::TermBackend::YlTerm);
@@ -721,6 +962,7 @@ mod tests {
             "[bar.modules]",
             "[layout]",
             "[input]",
+            "[keys]",
             "[term]",
             "[notify]",
             "[music]",
@@ -736,29 +978,51 @@ mod tests {
     }
 
     #[test]
+    fn template_keys_match_defaults() {
+        let config =
+            Config::from_toml_str(TEMPLATE).expect("模板必须是合法配置");
+        assert_eq!(config.keys, yl_core::config::Keys::default());
+    }
+
+    #[test]
     fn template_power_values_match_defaults() {
-        let config = Config::from_toml_str(TEMPLATE).expect("模板必须是合法配置");
+        let config =
+            Config::from_toml_str(TEMPLATE).expect("模板必须是合法配置");
         assert_eq!(config.power, yl_core::config::Power::default());
     }
 
     #[test]
     fn template_display_and_cursor_match_defaults() {
-        let config = Config::from_toml_str(TEMPLATE).expect("模板必须是合法配置");
+        let config =
+            Config::from_toml_str(TEMPLATE).expect("模板必须是合法配置");
         assert_eq!(config.display, yl_core::config::Display::default());
         assert_eq!(config.cursor, yl_core::config::Cursor::default());
         assert_eq!(config.wallpaper, yl_core::config::Wallpaper::default());
     }
 
     #[test]
+    fn template_fonts_match_defaults() {
+        // 模板与默认值漂移会让新装用户拿到一套字体、`yl init --force` 拿到另一套。
+        let config =
+            Config::from_toml_str(TEMPLATE).expect("模板必须是合法配置");
+        assert_eq!(config.bar.font, yl_core::config::Bar::default().font);
+        assert_eq!(config.term.font, yl_core::config::Term::default().font);
+    }
+
+    #[test]
     fn template_motion_values_match_defaults() {
-        let config = Config::from_toml_str(TEMPLATE).expect("模板必须是合法配置");
+        let config =
+            Config::from_toml_str(TEMPLATE).expect("模板必须是合法配置");
         assert_eq!(config.motion, yl_core::config::Motion::default());
     }
 
     #[test]
     fn palette_json_has_all_colors() {
         let config = Config::default();
-        let palette = support::build_palette(&config, Some(Path::new("/nonexistent.png")));
+        let palette = support::build_palette(
+            &config,
+            Some(Path::new("/nonexistent.png")),
+        );
         let value = palette_json(&palette);
         assert!(value.get("dark").is_some());
         for (name, _) in palette_pairs(&palette) {
@@ -770,10 +1034,16 @@ mod tests {
     #[test]
     fn contrast_pairs_are_all_above_threshold() {
         let config = Config::default();
-        for mode in [yl_core::config::ThemeMode::Dark, yl_core::config::ThemeMode::Light] {
+        for mode in [
+            yl_core::config::ThemeMode::Dark,
+            yl_core::config::ThemeMode::Light,
+        ] {
             let mut config = config.clone();
             config.theme.mode = mode;
-            let palette = support::build_palette(&config, Some(Path::new("/nonexistent.png")));
+            let palette = support::build_palette(
+                &config,
+                Some(Path::new("/nonexistent.png")),
+            );
             for (name, bg, fg) in contrast_pairs(&palette) {
                 let ratio = contrast_ratio(bg, fg);
                 assert!(ratio >= WCAG_MIN, "{name} 只有 {ratio:.2}");

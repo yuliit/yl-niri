@@ -2,46 +2,62 @@
 //!
 //! 所有几何都按窗口尺寸推导，命中检测只看布局不碰状态，便于单测。
 
-use yl_ui::Rect;
+use yl_ui::{Rect, Spacing};
 
 use crate::library::Repeat;
 
-/// 顶栏高度。
-pub const TOP_H: f32 = 52.0;
+/// 顶栏高度：与其他组件共用同一档工具栏高度。
+pub const TOP_H: f32 = Spacing::standard().toolbar();
 /// 底部播放条高度。
 pub const BAR_H: f32 = 92.0;
 /// 曲库行高。
 pub const ROW_H: f32 = 54.0;
+/// 歌词行高（含行距）。
+pub const LYRIC_ROW_H: f32 = 44.0;
+/// 当前歌词行落在视图纵向的位置（相对高度 0..1），下方留出空间给下一句。
+pub const LYRIC_ANCHOR: f32 = 0.42;
 /// 播放控制按钮边长。
 pub const CONTROL: f32 = 36.0;
 /// 控制按钮间距。
-pub const CONTROL_GAP: f32 = 14.0;
+pub const CONTROL_GAP: f32 = Spacing::standard().sm;
 /// 进度条高度。
 pub const PROGRESS_H: f32 = 6.0;
 /// 顶栏标签宽度。
 pub const TAB_W: f32 = 76.0;
 /// 标签间距。
-pub const TAB_GAP: f32 = 6.0;
+pub const TAB_GAP: f32 = Spacing::standard().xxs;
 /// 主体内边距。
-pub const PAD: f32 = 24.0;
+pub const PAD: f32 = Spacing::standard().lg;
+/// 顶栏关闭按钮的视觉边长。
+pub const CLOSE_SIZE: f32 = 32.0;
+/// 关闭按钮最小命中边长。
+pub const CLOSE_HIT: f32 = 44.0;
 
 /// 主体视图。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Vinyl,
     Spectrum,
+    Lyrics,
     List,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 3] = [Tab::Vinyl, Tab::Spectrum, Tab::List];
+    pub const ALL: [Tab; 4] =
+        [Tab::Vinyl, Tab::Spectrum, Tab::Lyrics, Tab::List];
 
     pub fn label(self) -> &'static str {
         match self {
             Tab::Vinyl => "唱片",
             Tab::Spectrum => "频谱",
+            Tab::Lyrics => "歌词",
             Tab::List => "列表",
         }
+    }
+
+    /// 在 [`Tab::ALL`] 里的下标，供滑动指示器按「第几项」定位。
+    pub fn index(self) -> usize {
+        Tab::ALL.iter().position(|item| *item == self).unwrap_or(0)
     }
 }
 
@@ -106,19 +122,11 @@ pub fn compute(width: f32, height: f32) -> Layout {
     let bar_h = BAR_H.min(height * 0.4);
     let top = Rect::new(0.0, 0.0, width, top_h);
     let bar = Rect::new(0.0, (height - bar_h).max(top_h), width, bar_h);
-    let body = Rect::new(
-        0.0,
-        top.bottom(),
-        width,
-        (bar.y - top.bottom()).max(0.0),
-    );
+    let body =
+        Rect::new(0.0, top.bottom(), width, (bar.y - top.bottom()).max(0.0));
     let progress = Rect::new(0.0, bar.y, width, PROGRESS_H);
-    let time = Rect::new(
-        PAD,
-        progress.bottom(),
-        (width - PAD * 2.0).max(0.0),
-        18.0,
-    );
+    let time =
+        Rect::new(PAD, progress.bottom(), (width - PAD * 2.0).max(0.0), 18.0);
     Layout {
         top,
         body,
@@ -128,12 +136,44 @@ pub fn compute(width: f32, height: f32) -> Layout {
     }
 }
 
+/// 顶栏右侧的关闭按钮。
+pub fn close_rect(layout: &Layout) -> Rect {
+    let size = CLOSE_SIZE.min(layout.top.h);
+    Rect::new(
+        (layout.top.right() - PAD - size).max(layout.top.x),
+        layout.top.y + (layout.top.h - size) * 0.5,
+        size,
+        size,
+    )
+}
+
+/// 关闭按钮的命中区（比视觉尺寸大一圈，便于点击）。
+pub fn close_at(layout: &Layout, x: f32, y: f32) -> bool {
+    let rect = close_rect(layout);
+    let grow = ((CLOSE_HIT - rect.w) * 0.5).max(0.0);
+    Rect::new(
+        rect.x - grow,
+        rect.y - grow,
+        rect.w + grow * 2.0,
+        rect.h + grow * 2.0,
+    )
+    .contains(x, y)
+}
+
+/// 顶栏空白处是否是拖动把手：页头内、且不在关闭按钮与视图标签上。
+pub fn title_at(layout: &Layout, x: f32, y: f32) -> bool {
+    layout.top.contains(x, y)
+        && !close_at(layout, x, y)
+        && tab_at(layout, x, y).is_none()
+}
+
 /// 顶栏右侧的视图标签。
 pub fn tab_rects(layout: &Layout) -> Vec<(Tab, Rect)> {
     let count = Tab::ALL.len() as f32;
     let total = count * TAB_W + (count - 1.0) * TAB_GAP;
     let y = layout.top.y + (layout.top.h - 28.0) * 0.5;
-    let x0 = (layout.top.right() - PAD - total).max(PAD);
+    let right = layout.top.right() - PAD - CLOSE_SIZE - TAB_GAP;
+    let x0 = (right - total).max(PAD);
     Tab::ALL
         .iter()
         .enumerate()
@@ -165,7 +205,12 @@ pub fn control_rects(layout: &Layout) -> Vec<(Control, Rect)> {
         .map(|(i, control)| {
             (
                 *control,
-                Rect::new(x0 + i as f32 * (CONTROL + CONTROL_GAP), y, CONTROL, CONTROL),
+                Rect::new(
+                    x0 + i as f32 * (CONTROL + CONTROL_GAP),
+                    y,
+                    CONTROL,
+                    CONTROL,
+                ),
             )
         })
         .collect()
@@ -196,6 +241,11 @@ pub fn spectrum_rect(layout: &Layout) -> Rect {
 
 /// 曲库列表可见区域。
 pub fn list_rect(layout: &Layout) -> Rect {
+    layout.body.shrink(PAD)
+}
+
+/// 歌词视图的文字区。
+pub fn lyrics_rect(layout: &Layout) -> Rect {
     layout.body.shrink(PAD)
 }
 
@@ -275,15 +325,49 @@ mod tests {
     fn tabs_are_right_aligned_and_clickable() {
         let l = layout();
         let rects = tab_rects(&l);
-        assert_eq!(rects.len(), 3);
-        assert!((rects[2].1.right() - (l.top.right() - PAD)).abs() < 0.01);
+        assert_eq!(rects.len(), 4);
+        let right = l.top.right() - PAD - CLOSE_SIZE - TAB_GAP;
+        assert!((rects[3].1.right() - right).abs() < 0.01);
         for window in rects.windows(2) {
-            assert!(window[0].1.right() <= window[1].1.x + 0.01, "标签不应重叠");
+            assert!(
+                window[0].1.right() <= window[1].1.x + 0.01,
+                "标签不应重叠"
+            );
         }
         let (tab, _) = rects[1];
         let center = rects[1].1.center();
         assert_eq!(tab_at(&l, center.0, center.1), Some(tab));
         assert_eq!(tab_at(&l, 10.0, 10.0), None);
+        // 关闭按钮不能压在标签上。
+        assert!(close_rect(&l).x >= rects[3].1.right());
+    }
+
+    #[test]
+    fn close_button_sits_in_header_and_hits_wide() {
+        let l = layout();
+        let close = close_rect(&l);
+        assert!(l.top.contains(close.center_x(), close.center_y()));
+        assert!((close.right() - (l.top.right() - PAD)).abs() < 0.01);
+        let (cx, cy) = close.center();
+        assert!(close_at(&l, cx, cy));
+        // 命中区比视觉尺寸大，按钮边缘外侧仍可点中。
+        assert!(close_at(&l, close.x - 4.0, cy));
+        assert!(!close_at(&l, l.top.center_x(), l.top.center_y()));
+    }
+
+    #[test]
+    fn header_blank_is_the_drag_handle() {
+        let l = layout();
+        // 顶栏左侧空白处可以拖动窗口。
+        assert!(title_at(&l, l.top.x + 40.0, l.top.center_y()));
+        // 关闭按钮与视图标签上不能拖动，否则点它们会变成拖窗口。
+        let close = close_rect(&l);
+        assert!(!title_at(&l, close.center_x(), close.center_y()));
+        let tab = tab_rects(&l)[0].1;
+        assert!(!title_at(&l, tab.center_x(), tab.center_y()));
+        // 主体与控制条不是拖动区。
+        assert!(!title_at(&l, l.body.center_x(), l.body.center_y()));
+        assert!(!title_at(&l, l.bar.center_x(), l.bar.center_y()));
     }
 
     #[test]
@@ -321,6 +405,16 @@ mod tests {
     }
 
     #[test]
+    fn lyrics_area_fits_inside_body() {
+        let l = layout();
+        let area = lyrics_rect(&l);
+        assert!(area.w > 0.0 && area.h > 0.0);
+        assert!(l.body.contains(area.x, area.y));
+        assert!(area.right() <= l.body.right() + 0.01);
+        assert!(area.bottom() <= l.body.bottom() + 0.01);
+    }
+
+    #[test]
     fn progress_maps_and_clamps() {
         let l = layout();
         assert_eq!(progress_at(&l, l.progress.x - 20.0), 0.0);
@@ -344,7 +438,9 @@ mod tests {
         let l = layout();
         let disc = disc_rect(&l);
         assert!(disc.w > 0.0 && disc.h > 0.0);
-        assert!(disc.x >= l.body.x - 0.01 && disc.right() <= l.body.right() + 0.01);
+        assert!(
+            disc.x >= l.body.x - 0.01 && disc.right() <= l.body.right() + 0.01
+        );
         let spectrum = spectrum_rect(&l);
         assert!(spectrum.w > 0.0 && spectrum.h > 0.0);
         assert!(l.body.contains(spectrum.x, spectrum.y));

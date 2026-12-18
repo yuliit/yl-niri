@@ -96,11 +96,19 @@ pub fn set_in_array_entry(
 
     for &header in &headers {
         let end = block_end(&lines, header);
-        if raw_in_range(&lines, header + 1, end, key_field).as_deref() == Some(entry) {
-            if let Some(new_lines) = assign_in_block(&lines, header + 1, end, key, rendered) {
+        if raw_in_range(&lines, header + 1, end, key_field).as_deref()
+            == Some(entry)
+        {
+            if let Some(new_lines) =
+                assign_in_block(&lines, header + 1, end, key, rendered)
+            {
                 return join_lines(&new_lines);
             }
-            return insert_after(&lines, header, &format!("{key} = {rendered}"));
+            return insert_after(
+                &lines,
+                header,
+                &format!("{key} = {rendered}"),
+            );
         }
     }
 
@@ -185,7 +193,12 @@ fn block_end(lines: &[&str], header: usize) -> usize {
 }
 
 /// 在 `[start, end)` 范围内读某个键的值（去引号、去注释）。
-fn raw_in_range(lines: &[&str], start: usize, end: usize, key: &str) -> Option<String> {
+fn raw_in_range(
+    lines: &[&str],
+    start: usize,
+    end: usize,
+    key: &str,
+) -> Option<String> {
     for line in lines.iter().take(end).skip(start) {
         let trimmed = line.trim();
         if trimmed.starts_with('#') || trimmed.is_empty() {
@@ -217,7 +230,8 @@ fn assign_in_block(
                 .unwrap_or(false)
     })?;
 
-    let mut out: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
+    let mut out: Vec<String> =
+        lines.iter().map(|line| line.to_string()).collect();
     let indent = leading_whitespace(lines[index]).to_string();
     let mut line = format!("{indent}{key} = {rendered}");
     if let Some(comment) = trailing_comment(lines[index]) {
@@ -274,7 +288,8 @@ fn append_entry(
     match insert_at {
         Some(at) => {
             let need_leading_blank = at > 0 && !lines[at - 1].trim().is_empty();
-            let need_trailing_blank = at < lines.len() && is_header(lines[at].trim());
+            let need_trailing_blank =
+                at < lines.len() && is_header(lines[at].trim());
             for (i, line) in lines.iter().enumerate() {
                 if i == at {
                     if need_leading_blank {
@@ -304,7 +319,10 @@ fn append_entry(
         }
         None => {
             out.push_str(&join_lines(
-                &lines.iter().map(|line| line.to_string()).collect::<Vec<_>>(),
+                &lines
+                    .iter()
+                    .map(|line| line.to_string())
+                    .collect::<Vec<_>>(),
             ));
             if !out.is_empty() {
                 out.push('\n');
@@ -344,7 +362,8 @@ fn set_raw(text: &str, section: &str, key: &str, rendered: &str) -> String {
                 out
             }
             None => {
-                let mut out = String::with_capacity(text.len() + assignment.len() + 8);
+                let mut out =
+                    String::with_capacity(text.len() + assignment.len() + 8);
                 for (i, line) in lines.iter().enumerate() {
                     out.push_str(line);
                     out.push('\n');
@@ -357,7 +376,9 @@ fn set_raw(text: &str, section: &str, key: &str, rendered: &str) -> String {
             }
         },
         None => {
-            let mut out = String::with_capacity(text.len() + assignment.len() + section.len() + 8);
+            let mut out = String::with_capacity(
+                text.len() + assignment.len() + section.len() + 8,
+            );
             out.push_str(text);
             if !out.ends_with('\n') && !out.is_empty() {
                 out.push('\n');
@@ -526,7 +547,10 @@ size = 24
         let config = crate::Config::from_toml_str(&patched).unwrap();
         assert_eq!(config.wallpaper.path, "/x.png");
         let lines: Vec<&str> = patched.lines().collect();
-        let header = lines.iter().position(|l| l.trim() == "[wallpaper]").unwrap();
+        let header = lines
+            .iter()
+            .position(|l| l.trim() == "[wallpaper]")
+            .unwrap();
         assert_eq!(lines[header + 1].trim(), "path = \"/x.png\"");
     }
 
@@ -549,7 +573,10 @@ size = 24
         let text = "[display]\ndefault_scale = 1.0\n\n[display.extra]\npath = \"keep\"\n";
         let patched = set_float(text, "display", "default_scale", 1.5);
         assert!(patched.contains(r#"path = "keep""#), "子表不能被误改");
-        assert!(patched.contains("default_scale = 1.5"), "实际输出：{patched:?}");
+        assert!(
+            patched.contains("default_scale = 1.5"),
+            "实际输出：{patched:?}"
+        );
     }
 
     #[test]
@@ -565,7 +592,8 @@ size = 24
 
     #[test]
     fn non_finite_float_falls_back_to_zero() {
-        let patched = set_float("[bar]\nopacity = 1.0\n", "bar", "opacity", f64::NAN);
+        let patched =
+            set_float("[bar]\nopacity = 1.0\n", "bar", "opacity", f64::NAN);
         assert!(patched.contains("opacity = 0"));
     }
 
@@ -581,7 +609,10 @@ size = 24
         let text = "[wallpaper]\npath = \"a#b.png\"\n";
         let patched = set_str(text, "wallpaper", "path", "c.png");
         assert!(patched.contains(r#"path = "c.png""#));
-        assert_eq!(get_raw(text, "wallpaper", "path").as_deref(), Some("a#b.png"));
+        assert_eq!(
+            get_raw(text, "wallpaper", "path").as_deref(),
+            Some("a#b.png")
+        );
     }
 
     #[test]
@@ -592,7 +623,10 @@ size = 24
         assert!(patched.contains("[wallpaper]"));
         assert!(patched.contains(r#"backend = "yl""#));
         let config = crate::Config::from_toml_str(&patched).unwrap();
-        assert_eq!(config.wallpaper.path, crate::config::Wallpaper::default().path);
+        assert_eq!(
+            config.wallpaper.path,
+            crate::config::Wallpaper::default().path
+        );
     }
 
     #[test]
@@ -619,7 +653,10 @@ size = 24
     fn quoted_values_are_escaped() {
         let patched = set_str("", "cursor", "theme", "a\"b\\c");
         assert!(patched.contains(r#"theme = "a\"b\\c""#));
-        assert_eq!(get_raw(&patched, "cursor", "theme").as_deref(), Some("a\"b\\c"));
+        assert_eq!(
+            get_raw(&patched, "cursor", "theme").as_deref(),
+            Some("a\"b\\c")
+        );
     }
 
     #[test]
@@ -677,8 +714,14 @@ profile = \"auto\"
 
     #[test]
     fn array_entry_inserts_key_into_existing_entry() {
-        let patched =
-            set_bool_in_array_entry(DISPLAY_SAMPLE, "display.outputs", "name", "HDMI-A-1", "enabled", false);
+        let patched = set_bool_in_array_entry(
+            DISPLAY_SAMPLE,
+            "display.outputs",
+            "name",
+            "HDMI-A-1",
+            "enabled",
+            false,
+        );
         let config = crate::Config::from_toml_str(&patched).unwrap();
         let hdmi = config
             .display
@@ -708,14 +751,19 @@ profile = \"auto\"
         );
         let config = crate::Config::from_toml_str(&patched).unwrap();
         assert_eq!(config.display.outputs.len(), 3);
-        assert_eq!(config.power.profile, crate::config::PowerProfile::Auto, "[power] 仍要能解析");
+        assert_eq!(
+            config.power.profile,
+            crate::config::PowerProfile::Auto,
+            "[power] 仍要能解析"
+        );
         let lines: Vec<&str> = patched.lines().collect();
-        let power_index = lines.iter().position(|l| l.trim() == "[power]").unwrap();
-        let edp_index = lines
-            .iter()
-            .position(|l| l.contains("eDP-1"))
-            .unwrap();
-        assert!(edp_index < power_index, "新条目必须落在 display 段内，而不是文件末尾");
+        let power_index =
+            lines.iter().position(|l| l.trim() == "[power]").unwrap();
+        let edp_index = lines.iter().position(|l| l.contains("eDP-1")).unwrap();
+        assert!(
+            edp_index < power_index,
+            "新条目必须落在 display 段内，而不是文件末尾"
+        );
     }
 
     #[test]
@@ -736,10 +784,22 @@ profile = \"auto\"
 
     #[test]
     fn array_entry_float_and_int_roundtrip() {
-        let patched =
-            set_float_in_array_entry(DISPLAY_SAMPLE, "display.outputs", "name", "DP-1", "scale", 1.5);
-        let patched =
-            set_int_in_array_entry(&patched, "display.outputs", "name", "DP-1", "x", 1920);
+        let patched = set_float_in_array_entry(
+            DISPLAY_SAMPLE,
+            "display.outputs",
+            "name",
+            "DP-1",
+            "scale",
+            1.5,
+        );
+        let patched = set_int_in_array_entry(
+            &patched,
+            "display.outputs",
+            "name",
+            "DP-1",
+            "x",
+            1920,
+        );
         let config = crate::Config::from_toml_str(&patched).unwrap();
         let dp1 = config
             .display

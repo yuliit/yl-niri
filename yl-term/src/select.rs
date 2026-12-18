@@ -37,7 +37,9 @@ impl Selection {
 
     /// 归一化后的起止点（含两端）。
     pub fn ordered(&self) -> (Point, Point) {
-        if (self.anchor.line, self.anchor.col) <= (self.focus.line, self.focus.col) {
+        if (self.anchor.line, self.anchor.col)
+            <= (self.focus.line, self.focus.col)
+        {
             (self.anchor, self.focus)
         } else {
             (self.focus, self.anchor)
@@ -120,7 +122,12 @@ mod tests {
     use crate::grid::Grid;
 
     fn grid_with(lines: &[&str]) -> Grid {
-        let cols = lines.iter().map(|line| line.chars().count()).max().unwrap_or(1) + 1;
+        let cols = lines
+            .iter()
+            .map(|line| line.chars().count())
+            .max()
+            .unwrap_or(1)
+            + 1;
         let mut grid = Grid::new(cols, lines.len(), 10);
         for (row, line) in lines.iter().enumerate() {
             for (col, ch) in line.chars().enumerate() {

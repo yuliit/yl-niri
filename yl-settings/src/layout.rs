@@ -3,7 +3,7 @@
 //! 与文件管理器一致，绘制与命中测试共用同一份计算，因此点到的行永远等于
 //! 画出来的行。
 
-use yl_ui::Rect;
+use yl_ui::{Rect, Spacing};
 
 /// 页头高度，放页面标题与「已保存」提示。
 pub const HEADER_H: f32 = 64.0;
@@ -11,12 +11,15 @@ pub const HEADER_H: f32 = 64.0;
 pub const SIDEBAR_W: f32 = 216.0;
 /// 一行设置的高度。
 pub const ROW_H: f32 = 72.0;
-/// 通用内边距。
-pub const PAD: f32 = 16.0;
+/// 通用内边距，取自统一间距刻度。
+pub const PAD: f32 = Spacing::standard().pad();
 /// 元素间距。
-pub const GAP: f32 = 10.0;
+pub const GAP: f32 = Spacing::standard().gap();
 /// 控件区宽度：开关、滑块、多选共用同一列宽，视觉上对齐。
 pub const CONTROL_W: f32 = 220.0;
+/// 导航项高度与间距。页数多到一列放不下时靠滚动，而不是压缩行高。
+pub const NAV_ITEM_H: f32 = 44.0;
+pub const NAV_ITEM_GAP: f32 = 4.0;
 /// 应用页「卸载」按钮宽度。
 pub const APP_ACTION_W: f32 = 96.0;
 /// 底部状态栏高度。
@@ -30,11 +33,11 @@ pub const TILE_W_MAX: f32 = 168.0;
 pub const TILE_H_MIN: f32 = 62.0;
 pub const TILE_H_MAX: f32 = 94.0;
 /// 磁贴间距。
-pub const TILE_GAP: f32 = 10.0;
+pub const TILE_GAP: f32 = Spacing::standard().xs;
 /// 画廊标题行高度。
 pub const GALLERY_LABEL_H: f32 = 26.0;
 /// 画廊与下方行列表之间的留白。
-pub const GALLERY_BOTTOM: f32 = 14.0;
+pub const GALLERY_BOTTOM: f32 = Spacing::standard().md;
 
 /// 图片选择弹窗：最多同时显示几行、每行高度与固定部件高度。
 pub const PICKER_ROWS: usize = 6;
@@ -70,7 +73,12 @@ pub struct Layout {
 pub const CLOSE_SIZE: f32 = 32.0;
 
 /// `tiles` 是画廊要显示的磁贴数，0 表示当前页没有画廊。
-pub fn compute(width: f32, height: f32, sidebar_right: bool, tiles: usize) -> Layout {
+pub fn compute(
+    width: f32,
+    height: f32,
+    sidebar_right: bool,
+    tiles: usize,
+) -> Layout {
     let header = Rect::new(0.0, 0.0, width, HEADER_H);
     let close = Rect::new(
         (width - PAD - CLOSE_SIZE).max(0.0),
@@ -171,19 +179,42 @@ pub fn rows_top(layout: &Layout) -> f32 {
 }
 
 /// 导航栏每一项的矩形。
-pub fn nav_rects(layout: &Layout, count: usize) -> Vec<Rect> {
+pub fn nav_rects(layout: &Layout, count: usize, scroll: f32) -> Vec<Rect> {
+    let offset = scroll.clamp(0.0, nav_max_scroll(layout, count));
     let mut rects = Vec::with_capacity(count);
-    let mut y = layout.sidebar.y + PAD;
+    let mut y = layout.sidebar.y + PAD - offset;
     for _ in 0..count {
         rects.push(Rect::new(
             layout.sidebar.x + GAP,
             y,
             (layout.sidebar.w - GAP * 2.0).max(0.0),
-            44.0,
+            NAV_ITEM_H,
         ));
-        y += 44.0 + 4.0;
+        y += NAV_ITEM_H + NAV_ITEM_GAP;
     }
     rects
+}
+
+/// 导航栏能滚动的最大距离（像素）。一列放得下时返回 0。
+pub fn nav_max_scroll(layout: &Layout, count: usize) -> f32 {
+    if layout.sidebar.h <= 0.0 {
+        return 0.0;
+    }
+    let total = count as f32 * (NAV_ITEM_H + NAV_ITEM_GAP) - NAV_ITEM_GAP;
+    (total + PAD * 2.0 - layout.sidebar.h).max(0.0)
+}
+
+/// 让第 `index` 页完整落在可视范围内，返回需要的滚动位置。
+pub fn nav_scroll_for(layout: &Layout, count: usize, index: usize) -> f32 {
+    let max = nav_max_scroll(layout, count);
+    let top = index as f32 * (NAV_ITEM_H + NAV_ITEM_GAP);
+    let bottom = top + NAV_ITEM_H;
+    let view = (layout.sidebar.h - PAD * 2.0).max(0.0);
+    if bottom > view {
+        (bottom - view).min(max)
+    } else {
+        0.0
+    }
 }
 
 /// 内容区能完整显示多少行。
@@ -235,6 +266,49 @@ pub fn app_action_rect(row: Rect) -> Rect {
     )
 }
 
+/// 多选行展开的下拉菜单几何。
+///
+/// 菜单贴着控件右对齐展开：控件本身占一列，右对齐后菜单不会压到行标题；
+/// 下方空间不够时翻到控件上方，始终整个落在内容区内。
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuGeom {
+    pub panel: Rect,
+    /// 每个选项一行，顺序与 `Kind::Choice` 的 options 一致。
+    pub rows: Vec<Rect>,
+}
+
+/// 菜单内边距与行高。行高比设置行矮，菜单才显得紧凑。
+pub const MENU_PAD: f32 = 6.0;
+pub const MENU_ROW_H: f32 = 34.0;
+/// 菜单最小宽度：中文选项三五个字，再窄就要省略号了。
+pub const MENU_W_MIN: f32 = 168.0;
+
+/// `anchor` 是展开菜单的控件区，`entries` 是选项数。
+pub fn menu(anchor: Rect, entries: usize, window: Rect) -> MenuGeom {
+    let w = anchor.w.max(MENU_W_MIN).min(window.w.max(MENU_W_MIN));
+    let h = entries as f32 * MENU_ROW_H + MENU_PAD * 2.0;
+    let x = (anchor.right() - w)
+        .clamp(window.x, (window.right() - w).max(window.x));
+    let below = anchor.bottom() + 4.0;
+    let y = if below + h <= window.bottom() {
+        below
+    } else {
+        (anchor.y - 4.0 - h).max(window.y)
+    };
+    let panel = Rect::new(x, y, w, h);
+    let rows = (0..entries)
+        .map(|index| {
+            Rect::new(
+                panel.x + MENU_PAD,
+                panel.y + MENU_PAD + index as f32 * MENU_ROW_H,
+                (panel.w - MENU_PAD * 2.0).max(0.0),
+                MENU_ROW_H,
+            )
+        })
+        .collect();
+    MenuGeom { panel, rows }
+}
+
 /// 图片选择弹窗的几何。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PickerGeom {
@@ -243,6 +317,8 @@ pub struct PickerGeom {
     pub list: Rect,
     /// 「取消」按钮。
     pub close: Rect,
+    /// 「上级目录」按钮：逐层往上浏览，直到能选电脑上任意位置的图。
+    pub up: Rect,
 }
 
 /// `entries` 是待显示的文件数，弹窗按它收缩到最多 [`PICKER_ROWS`] 行。
@@ -276,7 +352,13 @@ pub fn picker(layout: &Layout, entries: usize) -> PickerGeom {
         96.0,
         36.0,
     );
-    PickerGeom { panel, list, close }
+    let up = Rect::new(close.right() + 8.0, close.y, 96.0, close.h);
+    PickerGeom {
+        panel,
+        list,
+        close,
+        up,
+    }
 }
 
 pub fn picker_row(geom: &PickerGeom, index: usize, scroll: f32) -> Rect {
@@ -306,6 +388,39 @@ mod tests {
         assert_eq!(right.sidebar.right(), 1000.0);
         assert_eq!(right.content.x, 0.0);
         assert_eq!(right.content.right(), 1000.0 - SIDEBAR_W);
+    }
+
+    #[test]
+    fn nav_scrolls_when_pages_overflow_one_column() {
+        let layout = compute(940.0, 660.0, false, 0);
+        // 默认高度放不下 15 个页面，必须留出可滚动余量。
+        assert!(nav_max_scroll(&layout, 15) > 0.0);
+        let top = nav_rects(&layout, 15, 0.0);
+        let scrolled = nav_rects(&layout, 15, 64.0);
+        assert_eq!(top.len(), 15);
+        assert_eq!(scrolled[0].y, top[0].y - 64.0);
+        // 滚到底时最后一项必须完整落在侧栏里。
+        let bottom = nav_rects(&layout, 15, nav_max_scroll(&layout, 15));
+        assert!(bottom[14].bottom() <= layout.sidebar.bottom() + 0.01);
+        // 滚过头会被夹住，不会把整列滚出可视区。
+        assert_eq!(
+            nav_rects(&layout, 15, 9999.0),
+            nav_rects(&layout, 15, nav_max_scroll(&layout, 15))
+        );
+    }
+
+    #[test]
+    fn nav_scroll_for_brings_a_page_into_view() {
+        let layout = compute(940.0, 660.0, false, 0);
+        let view = layout.sidebar.h - PAD * 2.0;
+        assert_eq!(nav_scroll_for(&layout, 15, 0), 0.0);
+        let last = nav_scroll_for(&layout, 15, 14);
+        assert!(last > 0.0);
+        let rect = nav_rects(&layout, 15, last)[14];
+        assert!(rect.y >= layout.sidebar.y + PAD - 0.01);
+        assert!(rect.bottom() <= layout.sidebar.y + PAD + view + 0.01);
+        // 一列放得下时不需要滚动。
+        assert_eq!(nav_scroll_for(&layout, 6, 5), 0.0);
     }
 
     #[test]
@@ -353,7 +468,9 @@ mod tests {
     fn close_button_sits_in_header_corner() {
         let layout = compute(1000.0, 700.0, false, 0);
         assert!(layout.header.contains(layout.close.x, layout.close.y));
-        assert!(layout.header.contains(layout.close.right() - 0.5, layout.close.bottom() - 0.5));
+        assert!(layout
+            .header
+            .contains(layout.close.right() - 0.5, layout.close.bottom() - 0.5));
         assert_eq!(layout.close.right(), 1000.0 - PAD);
         assert_eq!(layout.close.w, CLOSE_SIZE);
         // 页头标题要给关闭按钮让位，不能被压在下面。
@@ -369,6 +486,19 @@ mod tests {
         assert_eq!(action.right(), control.right());
         assert!(action.w <= control.w);
         assert!(row.contains(action.center_x(), action.center_y()));
+    }
+
+    #[test]
+    fn menu_flips_above_when_no_room_below() {
+        let window = Rect::new(0.0, 100.0, 800.0, 400.0);
+        let low = Rect::new(600.0, 460.0, 180.0, 40.0);
+        let geom = menu(low, 3, window);
+        assert!(geom.panel.bottom() <= window.bottom());
+        assert!(geom.panel.y < low.y);
+        assert_eq!(geom.rows.len(), 3);
+        let high = Rect::new(600.0, 120.0, 180.0, 40.0);
+        let geom = menu(high, 3, window);
+        assert!(geom.panel.y >= high.bottom());
     }
 
     #[test]

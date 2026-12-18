@@ -29,7 +29,8 @@ pub fn cover(image: &Image, width: u32, height: u32) -> Vec<u8> {
     let mut out = vec![0u8; width as usize * height as usize * 4];
 
     // 取两轴缩放比的较大者：这样短的那一轴也刚好盖满，长的那一轴溢出后被裁掉。
-    let scale = (width as f32 / image.width as f32).max(height as f32 / image.height as f32);
+    let scale = (width as f32 / image.width as f32)
+        .max(height as f32 / image.height as f32);
     // 可见源区域（未溢出的部分）在源图中的起点，居中。
     let offset_x = (image.width as f32 - width as f32 / scale) / 2.0;
     let offset_y = (image.height as f32 - height as f32 / scale) / 2.0;
@@ -77,7 +78,8 @@ fn sample(image: &Image, u: f32, v: f32) -> [u8; 4] {
     let mut out = [0u8; 4];
     for channel in 0..4 {
         let top = p00[channel] as f32 * (1.0 - fx) + p10[channel] as f32 * fx;
-        let bottom = p01[channel] as f32 * (1.0 - fx) + p11[channel] as f32 * fx;
+        let bottom =
+            p01[channel] as f32 * (1.0 - fx) + p11[channel] as f32 * fx;
         let value = top * (1.0 - fy) + bottom * fy;
         out[channel] = value.round().clamp(0.0, 255.0) as u8;
     }

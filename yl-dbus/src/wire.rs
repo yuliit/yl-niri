@@ -20,9 +20,15 @@ pub enum Value {
     ObjPath(String),
     Signature(String),
     /// 数组：`elem` 是元素的完整类型签名，空数组也靠它确定类型。
-    Array { elem: String, items: Vec<Value> },
+    Array {
+        elem: String,
+        items: Vec<Value>,
+    },
     Struct(Vec<Value>),
-    Variant { sig: String, value: Box<Value> },
+    Variant {
+        sig: String,
+        value: Box<Value>,
+    },
 }
 
 impl Value {
@@ -59,8 +65,7 @@ pub fn align_of(signature: &str) -> usize {
         Some(b'n') | Some(b'q') => 2,
         Some(b'i') | Some(b'u') | Some(b's') | Some(b'o') | Some(b'a')
         | Some(b'h') | Some(b'b') => 4,
-        Some(b'x') | Some(b't') | Some(b'd') | Some(b'(')
-        | Some(b'{') => 8,
+        Some(b'x') | Some(b't') | Some(b'd') | Some(b'(') | Some(b'{') => 8,
         _ => 1,
     }
 }
@@ -414,9 +419,7 @@ mod tests {
         writer.write_value(&value);
         let bytes = writer.into_bytes();
         let mut reader = Reader::new(&bytes);
-        reader
-            .read_value(&value.signature())
-            .expect("应能读回")
+        reader.read_value(&value.signature()).expect("应能读回")
     }
 
     #[test]
@@ -444,7 +447,10 @@ mod tests {
     fn array_of_strings_round_trip() {
         let value = Value::Array {
             elem: "s".into(),
-            items: vec![Value::Str("body".into()), Value::Str("actions".into())],
+            items: vec![
+                Value::Str("body".into()),
+                Value::Str("actions".into()),
+            ],
         };
         assert_eq!(round_trip(value.clone()), value);
     }

@@ -10,18 +10,16 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{ErrorKind, Seek, SeekFrom, Write};
-use std::os::fd::{AsFd, AsRawFd, FromRawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, RawFd};
+use std::time::{Duration, Instant};
 
 use wayland_client::backend::{ObjectId, WaylandError};
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry,
-    wl_seat, wl_shm, wl_shm_pool, wl_surface,
+    wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region,
+    wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
 };
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
-};
-use wayland_protocols::xdg::shell::client::{
-    xdg_surface, xdg_toplevel, xdg_wm_base,
 };
 use wayland_protocols::ext::idle_notify::v1::client::{
     ext_idle_notification_v1, ext_idle_notifier_v1,
@@ -29,6 +27,13 @@ use wayland_protocols::ext::idle_notify::v1::client::{
 use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_manager_v1, ext_session_lock_surface_v1,
     ext_session_lock_v1,
+};
+use wayland_protocols::ext::workspace::v1::client::{
+    ext_workspace_group_handle_v1, ext_workspace_handle_v1,
+    ext_workspace_manager_v1,
+};
+use wayland_protocols::xdg::shell::client::{
+    xdg_surface, xdg_toplevel, xdg_wm_base,
 };
 use wayland_protocols_wlr::gamma_control::v1::client::{
     zwlr_gamma_control_manager_v1, zwlr_gamma_control_v1,
@@ -39,7 +44,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use crate::types::{
     Anchors, Error, Event, InputEvent, Keyboard, Layer, LayerOptions,
-    OutputInfo, PointerButton, SurfaceId, WindowOptions,
+    OutputInfo, PointerButton, SurfaceId, WindowOptions, WorkspaceInfo,
 };
 
 /// 每个表面维护的共享内存槽：一个 memfd + 两个可轮换的 buffer。
@@ -51,6 +56,13 @@ struct ShmSlot {
     height: u32,
     stride: usize,
     next: usize,
+    /// 两个 buffer 里是否都已经写过一整帧。
+    ///
+    /// 新建的槽是 memfd 里的一片零，只有被写过的那一格才有内容。锁表面是
+    /// 带 alpha 的 ARGB，零就是「全透明」：第一次增量提交若 attach 到还空着
+    /// 的那一格，脏区之外全是透明像素，合成器会直接透出桌面壁纸 —— 表现就是
+    /// 锁屏后第一次翻页闪一下桌面。
+    both_filled: bool,
 }
 
 impl ShmSlot {
@@ -86,6 +98,7 @@ impl ShmSlot {
             height,
             stride,
             next: 0,
+            both_filled: false,
         })
     }
 
@@ -100,12 +113,92 @@ impl ShmSlot {
         }
         let index = self.next;
         self.next = (self.next + 1) % self.buffers.len();
-        let offset = index * frame;
         let slice = &pixels[..frame];
+        self.write_at(index, slice)?;
+        if !self.both_filled {
+            // 另一格若一直是零，下一次增量提交 attach 上去就是一张全透明的
+            // 图，桌面会透出来闪一下，所以第一次就把每一格都填满。
+            for slot in 0..self.buffers.len() {
+                if slot != index {
+                    self.write_at(slot, slice)?;
+                }
+            }
+            self.both_filled = true;
+        }
+        Ok(index)
+    }
+
+    /// 把一整帧写进第 `slot` 格。
+    fn write_at(&mut self, slot: usize, slice: &[u8]) -> Result<(), Error> {
+        let frame = self.stride * self.height as usize;
         self.file
-            .seek(SeekFrom::Start(offset as u64))
+            .seek(SeekFrom::Start((slot * frame) as u64))
             .map_err(io_err)?;
-        self.file.write_all(slice).map_err(io_err)?;
+        self.file.write_all(slice).map_err(io_err)
+    }
+
+    /// 只把 `area` 覆盖的行写进共享内存，返回这一帧落在哪个 buffer 上。
+    ///
+    /// 锁屏静止时每帧只有一张卡片在变，整帧 13MB 的写入纯属白烧 IO。这里
+    /// 按行只搬脏区，其余字节保持上一次写入的内容。
+    ///
+    /// 两个 buffer 都必须更新：合成器可能还拿着上一个 buffer 没释放，轮到
+    /// 它时脏区必须已经是新内容，否则翻页会闪回两帧前的旧画面。
+    fn write_damage(
+        &mut self,
+        pixels: &[u8],
+        area: (i32, i32, i32, i32),
+    ) -> Result<usize, Error> {
+        let frame = self.stride * self.height as usize;
+        if pixels.len() < frame {
+            return Err(Error::Io(format!(
+                "像素缓冲不足：需要 {frame} 字节，实际 {}",
+                pixels.len()
+            )));
+        }
+        let (x, y, w, h) = area;
+        if w <= 0 || h <= 0 {
+            return Ok(self.next);
+        }
+        // 还没写过一整帧时脏区之外都是零，增量提交等于贴一张全透明的图。
+        // 这一帧按整帧处理，顺便把每一格都填上。
+        if !self.both_filled {
+            return self.write_frame(pixels);
+        }
+        let index = self.next;
+        self.next = (self.next + 1) % self.buffers.len();
+        let width = self.width as usize;
+        let x = x as usize;
+        let y = y as usize;
+        let w = w as usize;
+        let h = h as usize;
+
+        // 脏区横跨整行时两块内存都连续，一次写完整块；否则逐行搬。
+        let (from, len, row_start) = if x == 0 && w == width {
+            (y * width * 4, h * self.stride, y)
+        } else {
+            (0, 0, y)
+        };
+        for slot in 0..self.buffers.len() {
+            let base = slot * frame;
+            if len > 0 {
+                let to = (base + row_start * self.stride) as u64;
+                self.file.seek(SeekFrom::Start(to)).map_err(io_err)?;
+                self.file
+                    .write_all(&pixels[from..from + len])
+                    .map_err(io_err)?;
+                continue;
+            }
+            let bytes = w * 4;
+            for row in y..y + h {
+                let from = (row * width + x) * 4;
+                let to = (base + row * self.stride + x * 4) as u64;
+                self.file.seek(SeekFrom::Start(to)).map_err(io_err)?;
+                self.file
+                    .write_all(&pixels[from..from + bytes])
+                    .map_err(io_err)?;
+            }
+        }
         Ok(index)
     }
 
@@ -213,6 +306,23 @@ struct GammaEntry {
     output: usize,
     control: zwlr_gamma_control_v1::ZwlrGammaControlV1,
     size: u32,
+    /// 合成器回过 `failed`：这块屏拿不到 gamma 调色（虚拟输出、驱动不支持
+    /// 都算）。标记后不再重建控制对象，否则每次调色都会换来一串新的失败。
+    failed: bool,
+}
+
+/// 一个工作区对象及其累积信息。
+///
+/// 协议把每个字段单独发事件，且允许多次重发（状态变化时只重发 `state`），
+/// 因此这里一直持有对象，等 `done` 到来才把整份信息交出去。
+struct WorkspaceEntry {
+    handle: ext_workspace_handle_v1::ExtWorkspaceHandleV1,
+    info: WorkspaceInfo,
+    removed: bool,
+    /// 合成器是否真的下发过坐标。
+    ///
+    /// 只有没给坐标时才会退回「序号名」排序，否则两者会互相覆盖。
+    has_coords: bool,
 }
 
 /// 客户端内部状态。所有 `Dispatch` 实现都写在这里。
@@ -233,9 +343,19 @@ struct State {
     idle_timeouts: Vec<u32>,
     /// 已创建的空闲通知对象，重建或退出时需要逐个 destroy。
     idle_notifications: Vec<IdleWatch>,
-    gamma_manager: Option<zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1>,
+    gamma_manager:
+        Option<zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1>,
     /// 每个 output 的 gamma 控制对象，随 output 列表增减。
     gamma: Vec<GammaEntry>,
+    /// `ext_workspace_manager_v1`：工作区列表的入口，合成器不支持时为 `None`。
+    workspace_manager: Option<ext_workspace_manager_v1::ExtWorkspaceManagerV1>,
+    /// 工作区分组对象。协议要求客户端持有它，否则合成器会销毁。
+    workspace_groups:
+        Vec<ext_workspace_group_handle_v1::ExtWorkspaceGroupHandleV1>,
+    /// 已知的工作区，按对象 id 索引。
+    workspaces: HashMap<ObjectId, WorkspaceEntry>,
+    /// 自上次 `done` 以来是否有变化，避免无变化时也下发快照。
+    workspaces_dirty: bool,
     outputs: Vec<OutputEntry>,
     seats: Vec<SeatEntry>,
     surfaces: HashMap<SurfaceId, SurfaceEntry>,
@@ -244,7 +364,26 @@ struct State {
     events: VecDeque<Event>,
     pointer_focus: Option<SurfaceId>,
     pointer_xy: (f64, f64),
+    /// 最近一次指针按下的 serial。
+    ///
+    /// `xdg_toplevel.move` / `resize` 只接受「发起这次交互的那个事件」的
+    /// serial，因此必须原样保存按下事件里的值，不能自己造一个。
+    pointer_serial: Option<u32>,
     keyboard_focus: Option<SurfaceId>,
+    /// 合成器给的按键重复节奏：每秒次数与首次延迟（毫秒）。
+    ///
+    /// Wayland 的键盘协议只发按下 / 抬起，长按自动重复是客户端的活。没有
+    /// `repeat_info` 的合成器（少数精简实现）就不重复，行为与协议一致。
+    repeat_info: Option<(i32, i32)>,
+    /// 当前正在重复的按键与下一次触发时刻。
+    repeat: Option<Repeat>,
+}
+
+/// 一次长按的重复状态。
+#[derive(Clone, Copy, Debug)]
+struct Repeat {
+    code: u32,
+    next: Instant,
 }
 
 impl Default for State {
@@ -262,6 +401,10 @@ impl Default for State {
             idle_notifications: Vec::new(),
             gamma_manager: None,
             gamma: Vec::new(),
+            workspace_manager: None,
+            workspace_groups: Vec::new(),
+            workspaces: HashMap::new(),
+            workspaces_dirty: false,
             outputs: Vec::new(),
             seats: Vec::new(),
             surfaces: HashMap::new(),
@@ -270,7 +413,10 @@ impl Default for State {
             events: VecDeque::new(),
             pointer_focus: None,
             pointer_xy: (0.0, 0.0),
+            pointer_serial: None,
             keyboard_focus: None,
+            repeat_info: None,
+            repeat: None,
         }
     }
 }
@@ -284,12 +430,96 @@ impl State {
         self.events.drain(..).collect()
     }
 
+    /// 按下开始计时：首次重复在 `delay` 之后，之后按 `rate` 每秒一次。
+    ///
+    /// 修饰键不参与重复——按住 Shift 只会不停刷「Shift 按下」，对上层没有
+    /// 任何意义，还会把事件队列塞满。
+    fn start_repeat(&mut self, code: u32) {
+        self.repeat = None;
+        let Some((rate, delay)) = self.repeat_info else {
+            return;
+        };
+        if rate <= 0 || is_modifier(code) {
+            return;
+        }
+        let delay = Duration::from_millis(delay.max(1) as u64);
+        self.repeat = Some(Repeat {
+            code,
+            next: Instant::now() + delay,
+        });
+    }
+
+    /// 抬起停止重复；抬起的是别的键时不动当前重复。
+    fn stop_repeat(&mut self, code: u32) {
+        if self.repeat.is_some_and(|repeat| repeat.code == code) {
+            self.repeat = None;
+        }
+    }
+
+    /// 把到点的重复补进事件队列。
+    ///
+    /// 用「到点才发」而不是定时线程：主循环本来就有超时唤醒，把超时压到
+    /// 下一次重复时刻即可，静止时依然只有一个阻塞点。一次最多补发几次，
+    /// 避免进程被调度耽搁后一口气灌几百个按键。
+    fn emit_repeats(&mut self, now: Instant) {
+        let Some((rate, _)) = self.repeat_info else {
+            return;
+        };
+        if rate <= 0 {
+            return;
+        }
+        let Some(id) = self.keyboard_focus else {
+            return;
+        };
+        let period = Duration::from_millis((1000 / rate) as u64);
+        let mut fired = Vec::new();
+        while let Some(repeat) = self.repeat.as_mut() {
+            if now < repeat.next || fired.len() >= 8 {
+                break;
+            }
+            fired.push(repeat.code);
+            repeat.next += period;
+            if repeat.next <= now {
+                repeat.next = now + period;
+            }
+        }
+        for code in fired {
+            self.push(Event::Input {
+                id,
+                event: InputEvent::Key {
+                    code,
+                    pressed: true,
+                },
+            });
+        }
+    }
+
+    /// 距下一次重复还有多少毫秒；没有待重复的按键时为 `None`。
+    fn repeat_wait_ms(&self, now: Instant) -> Option<u32> {
+        let repeat = self.repeat?;
+        let wait = repeat.next.saturating_duration_since(now);
+        Some(wait.as_millis().max(1) as u32)
+    }
+
     fn find_output(&self, index: usize) -> Option<&OutputEntry> {
         self.outputs.get(index)
     }
 
     fn surface_of(&self, surface: &wl_surface::WlSurface) -> Option<SurfaceId> {
         self.surface_ids.get(&surface.id()).copied()
+    }
+
+    /// 当前工作区的一致快照：剔除已删除的，并按合成器给的坐标排序。
+    fn workspace_snapshot(&self) -> Vec<WorkspaceInfo> {
+        let mut list: Vec<WorkspaceInfo> = self
+            .workspaces
+            .values()
+            .filter(|entry| !entry.removed)
+            .map(|entry| entry.info.clone())
+            .collect();
+        // 同位置时用对象号兜底，避免哈希顺序变化让胶囊左右乱跳。
+        list.sort_by_key(|info| (info.position, info.position_y, info.serial));
+        list
     }
 }
 
@@ -336,6 +566,9 @@ pub struct App {
     conn: Connection,
     queue: EventQueue<State>,
     state: State,
+    /// 额外唤醒 fd（IPC 监听线程的管道读端）。没有它，组件静止时会一直
+    /// 阻塞到超时，热重载要等到下一次时钟跳变才生效。
+    wake: Option<RawFd>,
 }
 
 impl App {
@@ -365,7 +598,12 @@ impl App {
             return Err(Error::MissingGlobal("zwlr_layer_shell_v1"));
         }
         state.push(Event::Ready);
-        Ok(Self { conn, queue, state })
+        Ok(Self {
+            conn,
+            queue,
+            state,
+            wake: None,
+        })
     }
 
     /// 当前已知的 output 列表。
@@ -409,6 +647,81 @@ impl App {
     /// 合成器是否提供 `xdg_wm_base`。组件据此决定用窗口还是退回 layer 表面。
     pub fn supports_windows(&self) -> bool {
         self.state.xdg_shell.is_some()
+    }
+
+    /// 让合成器接管一次窗口拖动（按住标题栏拖动窗口）。
+    ///
+    /// `xdg_toplevel.move` 的 serial 必须是「发起这次交互的指针按下事件」的
+    /// serial：合成器用它确认拖动由真实点击引起，伪造或过期的值会被直接忽略。
+    /// 因此本方法只能在处理指针按下事件的那一轮里调用。
+    ///
+    /// 请求只是入队，之后窗口位置完全由合成器决定；这里额外刷一次队列，让
+    /// 拖动立刻跟手，不必等到下一次 `pump`。
+    pub fn start_move(&mut self, id: SurfaceId) -> Result<(), Error> {
+        let serial = self.state.pointer_serial.ok_or_else(|| {
+            Error::Protocol(String::from("没有可用的指针 serial"))
+        })?;
+        let seat = self
+            .state
+            .seats
+            .iter()
+            .find_map(|entry| entry.wl.clone())
+            .ok_or(Error::MissingGlobal("wl_seat"))?;
+        let toplevel = match self.state.surfaces.get(&id) {
+            Some(entry) => match &entry.role {
+                SurfaceRole::Window { toplevel, .. } => toplevel.clone(),
+                _ => {
+                    return Err(Error::Protocol(format!(
+                        "表面 {id} 不是普通窗口，不能拖动"
+                    )))
+                }
+            },
+            None => return Err(Error::Protocol(format!("表面 {id} 不存在"))),
+        };
+        toplevel._move(&seat, serial);
+        self.queue.flush().map_err(wayland_err)?;
+        Ok(())
+    }
+
+    /// 合成器是否提供 `ext_workspace_manager_v1`。
+    ///
+    /// 不提供时状态栏应当隐藏工作区指示器而不是显示一排点不动的占位块。
+    pub fn supports_workspaces(&self) -> bool {
+        self.state.workspace_manager.is_some()
+    }
+
+    /// 当前工作区快照，按显示顺序排列。
+    pub fn workspaces(&self) -> Vec<WorkspaceInfo> {
+        self.state.workspace_snapshot()
+    }
+
+    /// 激活某个工作区。
+    ///
+    /// 请求只是入队，调用方应当继续 `pump`，由下一轮把请求刷给合成器；
+    /// 这里额外刷一次，是为了让点击后立刻生效、不必等下一次事件。
+    pub fn activate_workspace(&mut self, serial: u32) -> Result<(), Error> {
+        let manager = self
+            .state
+            .workspace_manager
+            .clone()
+            .ok_or(Error::MissingGlobal("ext_workspace_manager_v1"))?;
+        let entry = self
+            .state
+            .workspaces
+            .values()
+            .find(|entry| {
+                !entry.removed
+                    && entry.info.serial == serial
+                    && entry.info.can_activate
+            })
+            .ok_or_else(|| {
+                Error::Protocol(format!("工作区 {serial} 不存在或不可激活"))
+            })?;
+        entry.handle.activate();
+        // 协议要求改动由 `commit` 收尾，合成器才会把它当成一次原子切换。
+        manager.commit();
+        self.queue.flush().map_err(wayland_err)?;
+        Ok(())
     }
 
     /// 开始会话锁：为每个已连接的 output 建一个锁表面，然后请求合成器锁定。
@@ -462,10 +775,21 @@ impl App {
             return Err(Error::MissingGlobal("zwlr_gamma_control_manager_v1"));
         }
         let qh = self.queue.handle();
-        self.state.ensure_gamma_controls(&qh);
-        // 控制对象刚建好时还没收到 `gamma_size`，同步一轮把它取回来。
-        // 只有首次写入会走到这里，之后的表长都已知。
-        if self.state.gamma.iter().any(|entry| entry.size == 0) {
+        // 控制对象要为每个 output 各建一个，而 output 可能是在首轮同步之后
+        // 才枚举到的：所以每轮同步后都要补建一次，直到表长都拿到。
+        // 只有首次写入会走多轮，之后表长已知，一次都不会多等。
+        let mut waits = 0;
+        loop {
+            self.state.ensure_gamma_controls(&qh);
+            let pending = self
+                .state
+                .gamma
+                .iter()
+                .any(|entry| entry.size == 0 && !entry.failed);
+            if !pending || waits >= 3 {
+                break;
+            }
+            waits += 1;
             self.queue
                 .roundtrip(&mut self.state)
                 .map_err(|error| Error::Protocol(error.to_string()))?;
@@ -474,15 +798,13 @@ impl App {
         let mut files = Vec::new();
         let mut applied = 0;
         for entry in &self.state.gamma {
-            if entry.size == 0 {
+            if entry.size == 0 || entry.failed {
                 // 这个 output 明确拿不到 gamma 控制（多为驱动未实现），跳过。
                 continue;
             }
             let table = yl_core::night::ramp(kelvin, entry.size as usize);
-            let bytes: Vec<u8> = table
-                .iter()
-                .flat_map(|value| value.to_le_bytes())
-                .collect();
+            let bytes: Vec<u8> =
+                table.iter().flat_map(|value| value.to_le_bytes()).collect();
             let mut file = create_memfd("yl-gamma", bytes.len())?;
             file.write_all(&bytes).map_err(io_err)?;
             entry.control.set_gamma(file.as_fd());
@@ -496,6 +818,7 @@ impl App {
         drop(files);
 
         if applied == 0 {
+            // 带上数量便于区分「没建出控制对象」和「表长一直没下发」。
             return Err(Error::MissingGlobal("gamma ramp"));
         }
         Ok(())
@@ -521,6 +844,42 @@ impl App {
         }
     }
 
+    /// 把表面的输入区域裁到 `(x, y, 宽, 高)`，单位是表面局部逻辑像素。
+    ///
+    /// 表面可以比可见内容大：Dock 两侧和上方留了一圈透明区域给悬停图标
+    /// 放大。若整块表面都接指针，贴着 Dock 上沿点一下会被它吃掉，底下的
+    /// 窗口就收不到点击。裁掉之后，透明部分对指针完全不存在。
+    ///
+    /// 区域在提交时才生效，这里顺手提交一次；之后再提交帧沿用同一块区域。
+    pub fn set_input_region(
+        &mut self,
+        id: SurfaceId,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) -> Result<(), Error> {
+        let compositor = self
+            .state
+            .compositor
+            .clone()
+            .ok_or(Error::MissingGlobal("wl_compositor"))?;
+        let Some(entry) = self.state.surfaces.get(&id) else {
+            return Ok(());
+        };
+        let surface = entry.surface.clone();
+        let qh = self.queue.handle();
+        let region = compositor.create_region(&qh, ());
+        region.add(x, y, width, height);
+        surface.set_input_region(Some(&region));
+        // 先提交再销毁：合成器在处理 set_input_region 时就把区域内容抄走了，
+        // 但两个请求必须按顺序送到，否则可能先看到 destroy。
+        surface.commit();
+        region.destroy();
+        self.queue.flush().map_err(wayland_err)?;
+        Ok(())
+    }
+
     /// 提交一帧预乘 ARGB8888 像素。
     pub fn commit_frame(
         &mut self,
@@ -531,10 +890,61 @@ impl App {
     ) -> Result<(), Error> {
         crate::check_argb(width, height, pixels)?;
         let qh = self.queue.handle();
-        self.state.commit_frame(&qh, id, pixels, width, height)
+        self.state
+            .commit_frame(&qh, id, pixels, width, height, None)
+    }
+
+    /// 提交一帧，并声明只有 `damage` 覆盖的区域是新的。
+    ///
+    /// `damage` 是 `(x, y, 宽, 高)`；传 `None` 表示整帧都变了。空矩形
+    /// 表示「和上一帧完全一致」——此时直接跳过提交，连一次 buffer 交换
+    /// 都不做，合成器那边什么都不会发生。
+    ///
+    /// 像素缓冲仍然整帧写入：两个 buffer 轮流使用，各自都得保持完整内容，
+    /// 否则换到另一个 buffer 时未被声明的区域会闪出两帧前的旧画面。省下
+    /// 的是合成器一侧的重新合成面积，不是我们这边的拷贝量。
+    pub fn commit_frame_damaged(
+        &mut self,
+        id: SurfaceId,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        damage: Option<(i32, i32, i32, i32)>,
+    ) -> Result<(), Error> {
+        crate::check_argb(width, height, pixels)?;
+        let qh = self.queue.handle();
+        self.state
+            .commit_frame(&qh, id, pixels, width, height, damage)
+    }
+
+    /// 增量提交一帧：`pixels` 是完整镜像，但只有 `area` 是新内容。
+    ///
+    /// 与 [`App::commit_frame_damaged`] 的分工不同：那个方法仍然把整帧写进
+    /// 共享内存（调用方每帧都给了完整新像素），这里只写 `area` 覆盖的行，
+    /// 其余字节沿用上一次写入的内容。调用方必须保证脏区外的像素与上一帧
+    /// 完全一致，否则那些「没声明的变化」会被合成器忽略，画面就对不上。
+    pub fn commit_frame_incremental(
+        &mut self,
+        id: SurfaceId,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        area: (i32, i32, i32, i32),
+    ) -> Result<(), Error> {
+        crate::check_argb(width, height, pixels)?;
+        let qh = self.queue.handle();
+        self.state
+            .commit_frame_incremental(&qh, id, pixels, width, height, area)
     }
 
     /// 派发事件，最多等待 `timeout_ms` 毫秒；返回本轮产生的事件。
+    /// 挂一个额外唤醒 fd：写入后 `pump` 立刻返回，不必等超时走完。
+    ///
+    /// fd 由调用方持有并保证存活；`None` 表示取消。
+    pub fn set_wake_fd(&mut self, fd: Option<RawFd>) {
+        self.wake = fd;
+    }
+
     pub fn pump(&mut self, timeout_ms: u32) -> Result<Vec<Event>, Error> {
         // socket 是非阻塞的：发送缓冲满时 flush 会返回 EAGAIN，此时数据仍在
         // 内部队列里，下一轮继续发送即可，不能当致命错误。
@@ -544,9 +954,18 @@ impl App {
                 if error.kind() == ErrorKind::WouldBlock => {}
             Err(error) => return Err(wayland_err(error)),
         }
+        // 长按重复由客户端补发：先把已经到点的补进队列，再把等待时间压到
+        // 下一次重复时刻，否则一次 poll 睡到兜底唤醒才动一格。
+        let now = Instant::now();
+        self.state.emit_repeats(now);
+        let wait_ms = match self.state.repeat_wait_ms(now) {
+            Some(wait) => timeout_ms.min(wait),
+            None => timeout_ms,
+        };
         let raw = self.queue.as_fd().as_raw_fd();
+        let wake = self.wake;
         if let Some(guard) = self.queue.prepare_read() {
-            if poll_readable(raw, timeout_ms) {
+            if poll_pair(raw, wake, wait_ms) {
                 // poll 报可读并不保证 recvmsg 一定拿到数据（可能被别处读走或
                 // 只是错误/挂断标志）。与上游 `blocking_read` 保持一致：EAGAIN
                 // 视为「本轮没有消息」，直接进入 dispatch。
@@ -559,11 +978,24 @@ impl App {
                     }
                 }
             }
+            if let Some(fd) = wake {
+                drain_wake(fd);
+            }
         }
         self.queue
             .dispatch_pending(&mut self.state)
             .map_err(|e| Error::Protocol(e.to_string()))?;
+        // 等待期间也可能又到点了，收尾再补一次，事件在同一个返回里给上层。
+        self.state.emit_repeats(Instant::now());
         Ok(self.state.take_events())
+    }
+
+    /// 长按重复还有多少毫秒到点；没有待重复的按键时返回 `None`。
+    ///
+    /// 组件把 PTY 等额外 fd 并进自己的一次 `poll` 时用它压短超时，否则长按
+    /// 方向键要等到下一次兜底唤醒才动一格。
+    pub fn repeat_wait_ms(&self) -> Option<u32> {
+        self.state.repeat_wait_ms(Instant::now())
     }
 
     /// 取走尚未消费的事件。
@@ -592,14 +1024,48 @@ impl App {
     }
 }
 
-fn poll_readable(fd: i32, timeout_ms: u32) -> bool {
-    let mut pfd = libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
+/// 修饰键：不参与长按重复。
+fn is_modifier(code: u32) -> bool {
+    matches!(
+        code,
+        // 左右 Ctrl / Shift / Alt / Super
+        29 | 42 | 54 | 56 | 97 | 100 | 125 | 126
+    )
+}
+
+/// 等 Wayland 连接或唤醒 fd 任意一个可读。
+fn poll_pair(fd: RawFd, wake: Option<RawFd>, timeout_ms: u32) -> bool {
+    let mut fds = [
+        libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: wake.unwrap_or(-1),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    let count = match wake {
+        Some(_) => 2,
+        None => 1,
     };
-    let result = unsafe { libc::poll(&mut pfd, 1, timeout_ms as i32) };
+    let result =
+        unsafe { libc::poll(fds.as_mut_ptr(), count, timeout_ms as i32) };
     result > 0
+}
+
+/// 清空唤醒管道；读端非阻塞，读空即返回。
+fn drain_wake(fd: RawFd) {
+    let mut buf = [0u8; 64];
+    loop {
+        let read =
+            unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+        if read <= 0 {
+            break;
+        }
+    }
 }
 
 fn wayland_err(error: WaylandError) -> Error {
@@ -692,6 +1158,7 @@ impl State {
                 output: index,
                 control,
                 size: 0,
+                failed: false,
             });
         }
     }
@@ -737,7 +1204,11 @@ impl State {
             options.margin.left,
         );
         let exclusive = if options.exclusive {
-            options.height as i32
+            // 0 表示「按表面高度预留」；表面比可见部分大时才需要显式给值。
+            match options.reserved {
+                0 => options.height as i32,
+                reserved => reserved as i32,
+            }
         } else if matches!(options.layer, Layer::Background) {
             -1
         } else {
@@ -832,7 +1303,8 @@ impl State {
             let id = self.next_surface;
             self.next_surface += 1;
             let surface = compositor.create_surface(qh, ());
-            let lock_surface = lock.get_lock_surface(&surface, &output.wl, qh, id);
+            let lock_surface =
+                lock.get_lock_surface(&surface, &output.wl, qh, id);
             // 首次 configure 之前提交表面属于协议错误，因此这里不 commit。
             self.surface_ids.insert(surface.id(), id);
             self.surfaces.insert(
@@ -888,7 +1360,8 @@ impl State {
             return Ok(Vec::new());
         };
         let lock = entry.lock.clone();
-        let covered: Vec<usize> = entry.surfaces.iter().map(|(index, _)| *index).collect();
+        let covered: Vec<usize> =
+            entry.surfaces.iter().map(|(index, _)| *index).collect();
         let pending: Vec<(usize, wl_output::WlOutput)> = self
             .outputs
             .iter()
@@ -936,11 +1409,57 @@ impl State {
         pixels: &[u8],
         width: u32,
         height: u32,
+        damage: Option<(i32, i32, i32, i32)>,
+    ) -> Result<(), Error> {
+        self.commit_frame_impl(qh, id, pixels, width, height, damage, false)
+    }
+
+    /// 增量提交：`pixels` 是完整镜像，但只有 `area` 是新内容。
+    ///
+    /// 与整帧写入的差别只在共享内存那一侧：这里只搬脏区，其余字节沿用
+    /// 上一次写入的内容。调用方必须保证脏区外的像素与上一帧完全一致。
+    fn commit_frame_incremental(
+        &mut self,
+        qh: &QueueHandle<State>,
+        id: SurfaceId,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        area: (i32, i32, i32, i32),
+    ) -> Result<(), Error> {
+        self.commit_frame_impl(qh, id, pixels, width, height, Some(area), true)
+    }
+
+    fn commit_frame_impl(
+        &mut self,
+        qh: &QueueHandle<State>,
+        id: SurfaceId,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        damage: Option<(i32, i32, i32, i32)>,
+        incremental: bool,
     ) -> Result<(), Error> {
         let shm = self.shm.clone().ok_or(Error::MissingGlobal("wl_shm"))?;
         let entry = match self.surfaces.get_mut(&id) {
             Some(entry) => entry,
             None => return Err(Error::Protocol(format!("未知表面 {id}"))),
+        };
+
+        // 先把 damage 夹到表面范围内；夹完是空的就说明这一帧什么都没变，
+        // 连 attach 都不必做。
+        let area = match damage {
+            Some((x, y, w, h)) => {
+                let x0 = x.max(0).min(width as i32);
+                let y0 = y.max(0).min(height as i32);
+                let x1 = x.saturating_add(w).max(0).min(width as i32);
+                let y1 = y.saturating_add(h).max(0).min(height as i32);
+                if x1 <= x0 || y1 <= y0 {
+                    return Ok(());
+                }
+                (x0, y0, x1 - x0, y1 - y0)
+            }
+            None => (0, 0, width as i32, height as i32),
         };
 
         let rebuild = match &entry.shm {
@@ -956,14 +1475,186 @@ impl State {
             .shm
             .as_mut()
             .ok_or_else(|| Error::Protocol("共享内存槽未就绪".to_string()))?;
-        let index = slot.write_frame(pixels)?;
+        // 新分配的槽里什么都没有，增量写入只会在脏区外留下一片黑。
+        let index = if incremental && !rebuild {
+            slot.write_damage(pixels, area)?
+        } else {
+            slot.write_frame(pixels)?
+        };
         let buffer = slot.buffer(index);
 
         entry.surface.attach(Some(&buffer), 0, 0);
-        entry.surface.damage(0, 0, width as i32, height as i32);
+        entry.surface.damage(area.0, area.1, area.2, area.3);
         entry.surface.commit();
         Ok(())
     }
+}
+
+impl Dispatch<ext_workspace_manager_v1::ExtWorkspaceManagerV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _proxy: &ext_workspace_manager_v1::ExtWorkspaceManagerV1,
+        event: ext_workspace_manager_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_workspace_manager_v1::Event::WorkspaceGroup {
+                workspace_group,
+            } => {
+                // 分组对象必须持有：一旦丢弃，合成器会销毁它并连带停发事件。
+                state.workspace_groups.push(workspace_group);
+            }
+            ext_workspace_manager_v1::Event::Workspace { workspace } => {
+                // 没有坐标时用到达顺序兜底，排序时才能稳定。
+                let position = state.workspaces.len() as i32;
+                let info = WorkspaceInfo {
+                    position,
+                    serial: workspace.id().protocol_id(),
+                    ..WorkspaceInfo::default()
+                };
+                state.workspaces.insert(
+                    workspace.id(),
+                    WorkspaceEntry {
+                        handle: workspace,
+                        info,
+                        removed: false,
+                        has_coords: false,
+                    },
+                );
+                state.workspaces_dirty = true;
+            }
+            ext_workspace_manager_v1::Event::Done => {
+                // `done` 可能只是收尾一批无关变更，只有真的变了才下发快照。
+                if state.workspaces_dirty {
+                    state.workspaces_dirty = false;
+                    let workspaces = state.workspace_snapshot();
+                    state.push(Event::WorkspacesChanged { workspaces });
+                }
+            }
+            ext_workspace_manager_v1::Event::Finished => {
+                state.workspace_manager = None;
+                state.workspace_groups.clear();
+                state.workspaces.clear();
+                state.workspaces_dirty = false;
+                state.push(Event::WorkspacesChanged {
+                    workspaces: Vec::new(),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    // `workspace_group` / `workspace` 两个事件的参数都是 new_id：子对象由后端
+    // 在这里创建。漏掉这段的话，niri 一发事件 wayland-client 就直接 panic
+    // （"Missing event_created_child specialization"），表现为守护进程刚启动就退出。
+    wayland_client::event_created_child!(State, ext_workspace_manager_v1::ExtWorkspaceManagerV1, [
+        ext_workspace_manager_v1::EVT_WORKSPACE_GROUP_OPCODE => (ext_workspace_group_handle_v1::ExtWorkspaceGroupHandleV1, ()),
+        ext_workspace_manager_v1::EVT_WORKSPACE_OPCODE => (ext_workspace_handle_v1::ExtWorkspaceHandleV1, ()),
+    ]);
+}
+
+impl Dispatch<ext_workspace_group_handle_v1::ExtWorkspaceGroupHandleV1, ()>
+    for State
+{
+    fn event(
+        _state: &mut Self,
+        _proxy: &ext_workspace_group_handle_v1::ExtWorkspaceGroupHandleV1,
+        _event: ext_workspace_group_handle_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        // 分组只用来把工作区按 output 归堆，状态栏展示的是扁平列表，
+        // 因此这里只维持对象存活，不解释任何事件。
+    }
+}
+
+impl Dispatch<ext_workspace_handle_v1::ExtWorkspaceHandleV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        proxy: &ext_workspace_handle_v1::ExtWorkspaceHandleV1,
+        event: ext_workspace_handle_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        let key = proxy.id();
+        let mut dirty = false;
+        if let Some(entry) = state.workspaces.get_mut(&key) {
+            match event {
+                ext_workspace_handle_v1::Event::Id { id } => {
+                    entry.info.id = id;
+                    dirty = true;
+                }
+                ext_workspace_handle_v1::Event::Name { name } => {
+                    // 合成器不给坐标时退回「序号名」排序：niri 把工作区命名为
+                    // 1、2、3，按名字排就是用户心里的自然顺序。
+                    if !entry.has_coords {
+                        if let Ok(index) = name.trim().parse::<i32>() {
+                            entry.info.position = index;
+                        }
+                    }
+                    entry.info.name = name;
+                    dirty = true;
+                }
+                ext_workspace_handle_v1::Event::Coordinates { coordinates } => {
+                    // 协议里的 `coordinates` 是 u32 数组，wayland-client 原样给成
+                    // 字节序列，必须自己按小端拼回 u32 再比较，否则只会读到 0。
+                    if let Some((x, y)) = decode_coords(&coordinates) {
+                        entry.info.position = x as i32;
+                        entry.info.position_y = y as i32;
+                        entry.has_coords = true;
+                        dirty = true;
+                    }
+                }
+                ext_workspace_handle_v1::Event::State { state: flags } => {
+                    if let WEnum::Value(flags) = flags {
+                        entry.info.active = flags
+                            .contains(ext_workspace_handle_v1::State::Active);
+                        entry.info.urgent = flags
+                            .contains(ext_workspace_handle_v1::State::Urgent);
+                        entry.info.hidden = flags
+                            .contains(ext_workspace_handle_v1::State::Hidden);
+                        dirty = true;
+                    }
+                }
+                ext_workspace_handle_v1::Event::Capabilities {
+                    capabilities: flags,
+                } => {
+                    if let WEnum::Value(flags) = flags {
+                        entry.info.can_activate = flags.contains(
+                            ext_workspace_handle_v1::WorkspaceCapabilities::Activate,
+                        );
+                        dirty = true;
+                    }
+                }
+                ext_workspace_handle_v1::Event::Removed => {
+                    entry.removed = true;
+                    dirty = true;
+                }
+                _ => {}
+            }
+        }
+        if dirty {
+            state.workspaces_dirty = true;
+        }
+    }
+}
+
+/// 把 `coordinates` 事件的字节序列解成网格坐标。
+///
+/// 协议定义是 `array`，元素类型 u32，小端打包。只要有一个分量就返回，
+/// 缺第二个分量时按 0 处理（一维布局的合成器只发一个）。
+fn decode_coords(bytes: &[u8]) -> Option<(u32, u32)> {
+    let x = bytes.get(..4)?;
+    let x = u32::from_le_bytes([x[0], x[1], x[2], x[3]]);
+    let y = match bytes.get(4..8) {
+        Some(y) => u32::from_le_bytes([y[0], y[1], y[2], y[3]]),
+        None => 0,
+    };
+    Some((x, y))
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
@@ -1022,6 +1713,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     state.gamma_manager = Some(proxy);
                     // 与空闲通知同理：全局对象可能晚于 output 到达。
                     state.ensure_gamma_controls(qh);
+                }
+                "ext_workspace_manager_v1" => {
+                    let proxy: ext_workspace_manager_v1::ExtWorkspaceManagerV1 =
+                        registry.bind(name, version.min(1), qh, ());
+                    state.workspace_manager = Some(proxy);
                 }
                 "wl_seat" => {
                     let index = state.seats.len();
@@ -1172,6 +1868,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 }
             }
             wl_pointer::Event::Button {
+                serial,
                 button,
                 state: key_state,
                 ..
@@ -1181,6 +1878,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                         key_state,
                         WEnum::Value(wl_pointer::ButtonState::Pressed)
                     );
+                    // 记住按下时的 serial：`xdg_toplevel.move` 要求「触发本次
+                    // 交互的那个事件」的 serial，合成器据此确认这次拖动是被
+                    // 真实点击发起的。
+                    if pressed {
+                        state.pointer_serial = Some(serial);
+                    }
                     let (x, y) = state.pointer_xy;
                     state.push(Event::Input {
                         id,
@@ -1220,7 +1923,13 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 state.keyboard_focus = state.surface_of(&surface);
             }
             wl_keyboard::Event::Leave { .. } => {
-                state.keyboard_focus = None;
+                // 焦点被别的表面拿走：除了清掉记录，还要通知上层，
+                // 浮层才能像原生弹出层那样自动收起。
+                if let Some(id) = state.keyboard_focus.take() {
+                    // 焦点走了就不该继续往这个表面补发重复。
+                    state.repeat = None;
+                    state.push(Event::FocusLost { id });
+                }
             }
             wl_keyboard::Event::Key {
                 key,
@@ -1232,10 +1941,24 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                         key_state,
                         WEnum::Value(wl_keyboard::KeyState::Pressed)
                     );
+                    // niri（smithay）转发给客户端的就是原始 evdev 码，keymap 表
+                    // 也按 evdev 码索引，因此这里原样传递，不做任何偏移换算。
+                    // 若再减 8，所有按键都会往前错位八格（a→u、b→'），修饰键
+                    // 也会失效。
+                    match pressed {
+                        true => state.start_repeat(key),
+                        false => state.stop_repeat(key),
+                    }
                     state.push(Event::Input {
                         id,
                         event: InputEvent::Key { code: key, pressed },
                     });
+                }
+            }
+            wl_keyboard::Event::RepeatInfo { rate, delay } => {
+                state.repeat_info = Some((rate, delay));
+                if rate <= 0 {
+                    state.repeat = None;
                 }
             }
             wl_keyboard::Event::Modifiers {
@@ -1300,7 +2023,9 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, SurfaceId> for State {
     }
 }
 
-impl Dispatch<ext_session_lock_manager_v1::ExtSessionLockManagerV1, ()> for State {
+impl Dispatch<ext_session_lock_manager_v1::ExtSessionLockManagerV1, ()>
+    for State
+{
     fn event(
         _state: &mut Self,
         _proxy: &ext_session_lock_manager_v1::ExtSessionLockManagerV1,
@@ -1338,7 +2063,9 @@ impl Dispatch<ext_session_lock_v1::ExtSessionLockV1, ()> for State {
     }
 }
 
-impl Dispatch<ext_session_lock_surface_v1::ExtSessionLockSurfaceV1, SurfaceId> for State {
+impl Dispatch<ext_session_lock_surface_v1::ExtSessionLockSurfaceV1, SurfaceId>
+    for State
+{
     fn event(
         state: &mut Self,
         proxy: &ext_session_lock_surface_v1::ExtSessionLockSurfaceV1,
@@ -1403,7 +2130,9 @@ impl Dispatch<ext_idle_notification_v1::ExtIdleNotificationV1, u32> for State {
 }
 
 /// 管理器本身没有事件，绑定成功即可创建控制对象。
-impl Dispatch<zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1, ()> for State {
+impl Dispatch<zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1, ()>
+    for State
+{
     fn event(
         _state: &mut Self,
         _proxy: &zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1,
@@ -1434,10 +2163,16 @@ impl Dispatch<zwlr_gamma_control_v1::ZwlrGammaControlV1, usize> for State {
                 }
             }
             zwlr_gamma_control_v1::Event::Failed => {
-                // 这个 output 拿不到 gamma 控制（多为驱动不支持或别的客户端
-                // 已独占）。丢掉对象，之后写表时直接跳过这块屏。
+                // 这个 output 拿不到 gamma 调色（虚拟输出、驱动不支持，或别
+                // 的客户端已独占）。对象留着只当占位：`ensure_gamma_controls`
+                // 看见它就不会再建，写表时也跳过，避免反复重建换来一串失败。
                 proxy.destroy();
-                state.gamma.retain(|entry| entry.output != *index);
+                if let Some(entry) =
+                    state.gamma.iter_mut().find(|entry| entry.output == *index)
+                {
+                    entry.failed = true;
+                    entry.size = 0;
+                }
             }
             _ => {}
         }
@@ -1499,9 +2234,7 @@ impl Dispatch<xdg_toplevel::XdgToplevel, SurfaceId> for State {
         _qh: &QueueHandle<Self>,
     ) {
         match event {
-            xdg_toplevel::Event::Configure {
-                width, height, ..
-            } => {
+            xdg_toplevel::Event::Configure { width, height, .. } => {
                 // 0 表示「客户端自己决定」，此时保留原来的尺寸。
                 if let Some(entry) = state.surfaces.get_mut(id) {
                     if width > 0 {
@@ -1537,6 +2270,18 @@ impl Dispatch<wl_compositor::WlCompositor, ()> for State {
         _state: &mut Self,
         _proxy: &wl_compositor::WlCompositor,
         _event: <wl_compositor::WlCompositor as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_region::WlRegion, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _proxy: &wl_region::WlRegion,
+        _event: <wl_region::WlRegion as Proxy>::Event,
         _data: &(),
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
@@ -1589,5 +2334,83 @@ impl Dispatch<wl_surface::WlSurface, ()> for State {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coordinates_decode_as_little_endian_u32_pairs() {
+        // niri 竖排工作区：1 在 (0,0)，2 在 (0,1)。
+        assert_eq!(decode_coords(&[0, 0, 0, 0, 0, 0, 0, 0]), Some((0, 0)));
+        assert_eq!(decode_coords(&[0, 0, 0, 0, 1, 0, 0, 0]), Some((0, 1)));
+        // 一维布局只发一个分量。
+        assert_eq!(decode_coords(&[3, 0, 0, 0]), Some((3, 0)));
+        // 空数组或残片忽略。
+        assert_eq!(decode_coords(&[]), None);
+        assert_eq!(decode_coords(&[1, 2]), None);
+    }
+
+    #[test]
+    fn modifiers_are_excluded_from_repeat() {
+        // 按住 Shift / Ctrl / Alt / Super 不该刷重复事件。
+        for code in [29, 42, 54, 56, 97, 100, 125, 126] {
+            assert!(is_modifier(code));
+        }
+        assert!(!is_modifier(108));
+        assert!(!is_modifier(30));
+    }
+
+    #[test]
+    fn holding_arrow_repeats_until_released() {
+        let mut state = State::default();
+        // 25 次/秒、首延迟 1ms：这是最常见的终端节奏。
+        state.repeat_info = Some((25, 1));
+        state.keyboard_focus = Some(7);
+        state.start_repeat(108);
+
+        let now = Instant::now();
+        state.emit_repeats(now + Duration::from_millis(200));
+        let events = state.take_events();
+        assert!(!events.is_empty());
+        assert!(events.iter().all(|event| matches!(
+            event,
+            Event::Input {
+                id: 7,
+                event: InputEvent::Key {
+                    code: 108,
+                    pressed: true
+                }
+            }
+        )));
+
+        state.stop_repeat(108);
+        state.emit_repeats(now + Duration::from_secs(2));
+        assert!(state.take_events().is_empty());
+    }
+
+    #[test]
+    fn repeat_waits_for_the_delay_before_firing() {
+        let mut state = State::default();
+        state.repeat_info = Some((25, 400));
+        state.keyboard_focus = Some(1);
+        state.start_repeat(108);
+
+        // 还没到首延迟，什么都不该发，等待时间应落在剩余延迟附近。
+        state.emit_repeats(Instant::now());
+        assert!(state.take_events().is_empty());
+        let wait = state.repeat_wait_ms(Instant::now()).unwrap();
+        assert!(wait <= 400);
+    }
+
+    #[test]
+    fn no_repeat_info_means_no_repeat() {
+        let mut state = State::default();
+        state.keyboard_focus = Some(1);
+        state.start_repeat(108);
+        assert!(state.repeat.is_none());
+        assert!(state.repeat_wait_ms(Instant::now()).is_none());
     }
 }

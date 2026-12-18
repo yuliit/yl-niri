@@ -67,9 +67,10 @@ impl Actor {
     }
 
     fn dim(&mut self) -> Result<String, String> {
-        let dir = backlight_dir().ok_or_else(|| String::from("没有可用的背光设备，无法变暗"))?;
-        let percent =
-            read_percent(&dir).ok_or_else(|| format!("读取 {} 亮度失败", dir.display()))?;
+        let dir = backlight_dir()
+            .ok_or_else(|| String::from("没有可用的背光设备，无法变暗"))?;
+        let percent = read_percent(&dir)
+            .ok_or_else(|| format!("读取 {} 亮度失败", dir.display()))?;
         // 只记第一次的值：连续两次变暗（例如改配置后重新触发）不能把
         // 「已经变暗的亮度」当成原始亮度存下来。
         if self.dimmed.is_none() {
@@ -83,35 +84,46 @@ impl Actor {
         let Some(previous) = self.dimmed.take() else {
             return Ok(String::new());
         };
-        let dir = backlight_dir().ok_or_else(|| String::from("背光设备已消失，无法恢复亮度"))?;
+        let dir = backlight_dir()
+            .ok_or_else(|| String::from("背光设备已消失，无法恢复亮度"))?;
         write_percent(&dir, previous)?;
         Ok(format!("亮度已恢复到 {previous}%"))
     }
 
     fn lock(&mut self) -> Result<String, String> {
-        let binary = sibling_binary("yl-lock")
-            .ok_or_else(|| String::from("未找到 yl-lock，请先构建 workspace"))?;
-        Command::new(binary)
+        let binary = sibling_binary("yl-lock").ok_or_else(|| {
+            String::from("未找到 yl-lock，请先构建 workspace")
+        })?;
+        let child = Command::new(binary)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|error| format!("拉起 yl-lock 失败：{error}"))?;
+        reap(child);
         Ok(String::from("已拉起锁屏"))
     }
 
     fn suspend(&mut self) -> Result<String, String> {
         // 用 spawn 而不是 status：`systemctl suspend` 会一直挂到系统唤醒之后
         // 才返回，同步等待会把整个事件循环卡住一整个睡眠周期。
-        Command::new("systemctl")
+        let child = Command::new("systemctl")
             .arg("suspend")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|error| format!("调用 systemctl suspend 失败：{error}"))?;
+        reap(child);
         Ok(String::from("已请求挂起"))
     }
+}
+
+/// 后台等子进程退出，把它收掉，避免在进程表里留下 `<defunct>`。
+fn reap(mut child: std::process::Child) {
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
 }
 
 /// 取第一个可用的背光设备。
@@ -137,7 +149,8 @@ fn read_percent(dir: &Path) -> Option<u32> {
 
 fn write_percent(dir: &Path, percent: u32) -> Result<(), String> {
     let path = dir.join("max_brightness");
-    let max = read_u32(&path).ok_or_else(|| format!("读取 {} 失败", path.display()))?;
+    let max = read_u32(&path)
+        .ok_or_else(|| format!("读取 {} 失败", path.display()))?;
     if max == 0 {
         return Err(String::from("背光最大值为 0，无法换算"));
     }

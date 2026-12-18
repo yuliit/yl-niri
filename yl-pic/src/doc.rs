@@ -87,7 +87,8 @@ impl Document {
 
     /// 从 PNG 文件打开。文件不存在、不是 PNG 或结构损坏都返回可读的错误。
     pub fn open(path: &Path) -> Result<Self, String> {
-        let bytes = std::fs::read(path).map_err(|err| format!("读取失败：{err}"))?;
+        let bytes =
+            std::fs::read(path).map_err(|err| format!("读取失败：{err}"))?;
         let source = png::decode(&bytes).map_err(|err| err.to_string())?;
         Ok(Self {
             preview: source.clone(),
@@ -146,7 +147,9 @@ impl Document {
 
     /// 设置裁剪框。传入的框会先与源图像求交。
     pub fn set_crop(&mut self, crop: Option<Crop>) {
-        let crop = crop.and_then(|area| area.clamped(self.source.width, self.source.height));
+        let crop = crop.and_then(|area| {
+            area.clamped(self.source.width, self.source.height)
+        });
         if crop == self.crop {
             return;
         }
@@ -200,10 +203,12 @@ impl Document {
             (None, None) => default_target(),
         };
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败：{err}"))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|err| format!("创建目录失败：{err}"))?;
         }
         let bytes = self.encode();
-        std::fs::write(&target, &bytes).map_err(|err| format!("写入失败：{err}"))?;
+        std::fs::write(&target, &bytes)
+            .map_err(|err| format!("写入失败：{err}"))?;
         self.export_path = Some(target.clone());
         self.dirty = false;
         self.message = Some(format!("已导出 {}", target.display()));
@@ -212,10 +217,9 @@ impl Document {
 
     /// 按当前参数重算预览。调整参数为恒等时只做裁剪拷贝。
     fn rebuild(&mut self) {
-        let base = match self
-            .crop
-            .and_then(|area| area.clamped(self.source.width, self.source.height))
-        {
+        let base = match self.crop.and_then(|area| {
+            area.clamped(self.source.width, self.source.height)
+        }) {
             Some(area) => crop(&self.source, area),
             None => self.source.clone(),
         };
@@ -249,8 +253,12 @@ impl Document {
 fn crop(image: &Image, area: Crop) -> Image {
     let mut pixels = Vec::with_capacity((area.w * area.h * 4) as usize);
     for row in 0..area.h {
-        let start = ((area.y + row) as usize * image.width as usize + area.x as usize) * 4;
-        pixels.extend_from_slice(&image.pixels[start..start + area.w as usize * 4]);
+        let start = ((area.y + row) as usize * image.width as usize
+            + area.x as usize)
+            * 4;
+        pixels.extend_from_slice(
+            &image.pixels[start..start + area.w as usize * 4],
+        );
     }
     Image {
         width: area.w,
@@ -291,7 +299,12 @@ mod tests {
         let mut pixels = Vec::with_capacity((width * height * 4) as usize);
         for y in 0..height {
             for x in 0..width {
-                pixels.extend_from_slice(&[(x % 256) as u8, (y % 256) as u8, 0, 255]);
+                pixels.extend_from_slice(&[
+                    (x % 256) as u8,
+                    (y % 256) as u8,
+                    0,
+                    255,
+                ]);
             }
         }
         Image {

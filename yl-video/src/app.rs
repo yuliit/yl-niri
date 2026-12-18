@@ -13,8 +13,13 @@ use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
-use yl_ui::{load_config, palette_from, text_engine_for, Frame, Shape, TextEngine, Tokens};
-use yl_wayland::{App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions};
+use yl_ui::{
+    load_config, palette_from, text_engine_for, FeedbackSet, Frame,
+    FrameUpload, MotionSpec, Shape, TextEngine, Tokens, TypeScale,
+};
+use yl_wayland::{
+    App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions,
+};
 
 use crate::audio::{self, Output};
 use crate::decode::{Decoder, MediaInfo};
@@ -38,6 +43,7 @@ struct VideoApp {
     config: Config,
     tokens: Tokens,
     shape: Shape,
+    scale: TypeScale,
     font: String,
     size: (u32, u32),
     timeline: Timeline,
@@ -54,6 +60,13 @@ struct VideoApp {
     unmute: f64,
     bar_alpha: f32,
     hover: f64,
+    hover_close: bool,
+    press_close: bool,
+    close: FeedbackSet,
+    /// 控制条按钮的悬停 / 按下落点与进度。
+    hover_control: Option<Control>,
+    press_control: Option<Control>,
+    controls: FeedbackSet,
     drag_progress: bool,
     message: Option<String>,
     quit: bool,
@@ -63,11 +76,17 @@ impl VideoApp {
     fn new() -> Self {
         let config = load_config();
         let palette = palette_from(&config);
-        let tokens = Tokens::from_palette(&palette);
+        let tokens =
+            Tokens::from_palette(&palette).frosted(paint::WINDOW_ALPHA);
+        let motion = MotionSpec::from_config(&config.motion);
         let mut app = Self {
             fit: config.video.fit,
             timeline: Timeline::new(0.0, config.video.volume),
-            shape: Shape::from_bar(config.bar.island_radius, config.bar.chip_radius),
+            shape: Shape::from_bar(
+                config.bar.island_radius,
+                config.bar.chip_radius,
+            ),
+            scale: TypeScale::from_base(config.bar.font_size),
             font: config.bar.font.clone(),
             unmute: config.video.volume,
             config,
@@ -84,6 +103,12 @@ impl VideoApp {
             origin: 0.0,
             bar_alpha: 1.0,
             hover: HIDE_DELAY,
+            hover_close: false,
+            press_close: false,
+            close: FeedbackSet::new(motion),
+            hover_control: None,
+            press_control: None,
+            controls: FeedbackSet::new(motion),
             drag_progress: false,
             message: None,
             quit: false,
@@ -101,13 +126,21 @@ impl VideoApp {
     fn reload(&mut self) {
         self.config = load_config();
         let palette = palette_from(&self.config);
-        self.tokens = Tokens::from_palette(&palette);
-        self.shape = Shape::from_bar(self.config.bar.island_radius, self.config.bar.chip_radius);
+        self.tokens =
+            Tokens::from_palette(&palette).frosted(paint::WINDOW_ALPHA);
+        self.shape = Shape::from_bar(
+            self.config.bar.island_radius,
+            self.config.bar.chip_radius,
+        );
+        self.scale = TypeScale::from_base(self.config.bar.font_size);
         self.font = self.config.bar.font.clone();
         self.fit = self.config.video.fit;
         self.timeline.set_volume(self.config.video.volume);
         self.unmute = self.config.video.volume;
         self.subtitles_on = self.config.video.subtitles;
+        let spec = MotionSpec::from_config(&self.config.motion);
+        self.close = FeedbackSet::new(spec);
+        self.controls = FeedbackSet::new(spec);
     }
 
     /// 打开一个视频文件；`yl video <路径>` 与 IPC 的 Show 都走这里。
@@ -158,7 +191,8 @@ impl VideoApp {
         };
         self.origin = self.timeline.position();
         let area = self.layout().video;
-        let (width, height) = frame::decode_size(area, media.width, media.height, self.fit);
+        let (width, height) =
+            frame::decode_size(area, media.width, media.height, self.fit);
         match Decoder::spawn(
             &path,
             self.origin,
@@ -177,10 +211,11 @@ impl VideoApp {
         let Some(path) = self.path.clone() else {
             return;
         };
-        if let Err(error) =
-            self.output
-                .play(&path, self.timeline.position(), self.timeline.volume())
-        {
+        if let Err(error) = self.output.play(
+            &path,
+            self.timeline.position(),
+            self.timeline.volume(),
+        ) {
             self.message = Some(audio::describe_error(&error));
         }
     }
@@ -195,7 +230,8 @@ impl VideoApp {
         let mut animating = self.timeline.state() == PlayState::Playing;
         if let Some(decoder) = self.decoder.as_mut() {
             let fps = self.media.map(|media| media.fps).unwrap_or(25.0);
-            let target = ((self.timeline.position() - self.origin) * fps).max(0.0) as u64;
+            let target = ((self.timeline.position() - self.origin) * fps)
+                .max(0.0) as u64;
             if let Some(frame) = decoder.poll(target) {
                 self.current = Some(frame);
                 animating = true;
@@ -203,11 +239,12 @@ impl VideoApp {
         }
 
         self.hover = (self.hover - dt).max(0.0);
-        let target_alpha = if self.hover > 0.0 || self.drag_progress || !animating {
-            1.0
-        } else {
-            0.0
-        };
+        let target_alpha =
+            if self.hover > 0.0 || self.drag_progress || !animating {
+                1.0
+            } else {
+                0.0
+            };
         if (target_alpha - self.bar_alpha).abs() > 0.01 {
             let step = (dt * 6.0).min(1.0) as f32;
             self.bar_alpha += (target_alpha - self.bar_alpha) * step;
@@ -364,6 +401,10 @@ impl VideoApp {
         }
         let (x, y) = (x as f32, y as f32);
         let layout = self.layout();
+        if layout::close_at(&layout, x, y) {
+            self.quit = true;
+            return true;
+        }
         if let Some(control) = layout::control_at(&layout, x, y) {
             return self.activate(control);
         }
@@ -378,19 +419,76 @@ impl VideoApp {
         false
     }
 
-    fn on_motion(&mut self, x: f64, _y: f64) -> bool {
+    fn on_motion(&mut self, x: f64, y: f64) -> bool {
         self.hover = HIDE_DELAY;
-        if !self.drag_progress {
+        let layout = self.layout();
+        let close = layout::close_at(&layout, x as f32, y as f32);
+        // 关闭按钮与控制条按钮互斥：同一时刻只有一个控件处于悬停态。
+        let control = match close {
+            true => None,
+            false => layout::control_at(&layout, x as f32, y as f32),
+        };
+        let changed =
+            close != self.hover_close || control != self.hover_control;
+        self.hover_close = close;
+        self.hover_control = control;
+        if self.drag_progress {
+            self.seek_to(layout::progress_at(&layout, x as f32));
+            return true;
+        }
+        changed
+    }
+
+    /// 指针按下：记录关闭按钮与控制条按钮的落点，松手清空。
+    ///
+    /// 返回是否请求拖动窗口：顶栏空白处是窗口唯一的拖动把手，命中时由调用方
+    /// 交给合成器接管（`xdg_toplevel.move`），组件自己不再处理这次按下。
+    fn on_press(&mut self, button: PointerButton, x: f64, y: f64) -> bool {
+        if button != PointerButton::Left {
             return false;
         }
-        self.seek_to(layout::progress_at(&self.layout(), x as f32));
-        true
+        let (x, y) = (x as f32, y as f32);
+        let layout = self.layout();
+        self.press_close = layout::close_at(&layout, x, y);
+        self.press_control = match self.press_close {
+            true => None,
+            false => layout::control_at(&layout, x, y),
+        };
+        layout::title_at(&layout, x, y)
+    }
+
+    /// 把关闭按钮与控制条按钮的悬停 / 按下落点推给进度集，返回是否还有过渡在跑。
+    fn sync_feedback(&mut self, now: Instant) -> bool {
+        let close = self.close.sync(
+            1,
+            self.hover_close.then_some(0),
+            self.press_close.then_some(0),
+            now,
+        );
+        let controls = self.controls.sync(
+            layout::CONTROL_COUNT,
+            self.hover_control.map(Control::index),
+            self.press_control.map(Control::index),
+            now,
+        );
+        close || controls
+    }
+
+    /// 清空悬停 / 按下状态与进度，用于指针离开。
+    fn reset_feedback(&mut self) {
+        self.hover_close = false;
+        self.press_close = false;
+        self.hover_control = None;
+        self.press_control = None;
+        self.close.clear();
+        self.controls.clear();
     }
 
     fn on_release(&mut self) -> bool {
         let was = self.drag_progress;
         self.drag_progress = false;
-        was
+        let control = self.press_control.take().is_some();
+        std::mem::take(&mut self.press_close) || control || was
     }
 
     fn on_scroll(&mut self, value: f64) -> bool {
@@ -419,19 +517,41 @@ impl VideoApp {
             .map(|text| text.to_string())
     }
 
-    fn scene<'a>(&'a self, subtitle: Option<&'a str>) -> Scene<'a> {
+    /// 顶栏副标题：播放状态与分辨率。
+    ///
+    /// 和音乐播放器的「状态 · 副标题」同构：标题行讲「是什么」，副标题讲
+    /// 「现在怎么样」，不打开文件时只显示状态。
+    fn header_info(&self) -> String {
+        let state = self.timeline.state().label();
+        match self.media {
+            Some(media) => {
+                format!("{state} · {}×{}", media.width, media.height)
+            }
+            None => state.to_string(),
+        }
+    }
+
+    fn scene<'a>(
+        &'a self,
+        subtitle: Option<&'a str>,
+        info: &'a str,
+    ) -> Scene<'a> {
         Scene {
             tokens: &self.tokens,
             shape: &self.shape,
+            scale: self.scale,
             layout: self.layout(),
             timeline: &self.timeline,
             frame: self.current.as_ref(),
             fit: self.fit,
             subtitle,
             title: &self.title,
+            info: Some(info),
             message: self.message.as_deref(),
             bar_alpha: self.bar_alpha,
             subtitle_size: self.subtitle_size(),
+            close: self.close.get(0),
+            controls: &self.controls,
         }
     }
 }
@@ -450,9 +570,11 @@ fn main_loop() -> Result<(), String> {
     let mut state = VideoApp::new();
     let mut app = App::connect().map_err(|error| error.to_string())?;
     let listener = Listener::spawn(Component::Video);
+    app.set_wake_fd(listener.wake_fd());
 
     let mut surface: Option<SurfaceId> = None;
     let mut frame: Option<Frame> = None;
+    let mut upload = FrameUpload::new();
     let mut engine: Option<TextEngine> = Some(text_engine_for(&state.font));
     let mut dirty = true;
     let mut last = Instant::now();
@@ -473,9 +595,8 @@ fn main_loop() -> Result<(), String> {
             match request {
                 ComponentRequest::Reload => {
                     state.reload();
-                    engine = Some(text_engine_for(&state.font));
                     if let Some(frame) = frame.as_mut() {
-                        frame.tokens = state.tokens;
+                        frame.restyle(state.tokens, &state.font);
                     }
                     dirty = true;
                 }
@@ -485,20 +606,32 @@ fn main_loop() -> Result<(), String> {
                         dirty = true;
                     }
                 }
-                ComponentRequest::Quit | ComponentRequest::Hide => return Ok(()),
-                ComponentRequest::Ping => {}
+                ComponentRequest::Quit | ComponentRequest::Hide => {
+                    return Ok(())
+                }
+                ComponentRequest::Ping
+                | ComponentRequest::ShowAnchored { .. } => {}
             }
         }
 
         for event in &events {
             match event {
-                Event::Configured { id, width, height } if Some(*id) == surface => {
+                Event::Configured { id, width, height }
+                    if Some(*id) == surface =>
+                {
                     let resized = state.size != (*width, *height);
                     state.size = (*width, *height);
-                    let text = engine
-                        .take()
-                        .unwrap_or_else(|| text_engine_for(&state.font));
-                    frame = Some(Frame::new(*width, *height, state.tokens, text));
+                    frame = Some(yl_ui::reuse_frame(
+                        frame.take(),
+                        *width,
+                        *height,
+                        state.tokens,
+                        || {
+                            engine
+                                .take()
+                                .unwrap_or_else(|| text_engine_for(&state.font))
+                        },
+                    ));
                     if resized && state.media.is_some() {
                         state.start_decoder();
                     }
@@ -527,11 +660,24 @@ fn main_loop() -> Result<(), String> {
                             y,
                         },
                 } if Some(*id) == surface => {
-                    dirty |= if *pressed {
-                        state.on_click(*button, *x, *y)
+                    if *pressed {
+                        // 顶栏空白处按下即请求拖动：交给合成器接管之后，
+                        // 这次按下不再当成界面点击处理。
+                        if state.on_press(*button, *x, *y) {
+                            let _ = app.start_move(*id);
+                        } else {
+                            dirty |= state.on_click(*button, *x, *y);
+                        }
                     } else {
-                        state.on_release()
-                    };
+                        dirty |= state.on_release();
+                    }
+                }
+                Event::Input {
+                    id,
+                    event: InputEvent::PointerLeave,
+                } if Some(*id) == surface => {
+                    state.reset_feedback();
+                    dirty = true;
                 }
                 Event::Input {
                     id,
@@ -546,7 +692,8 @@ fn main_loop() -> Result<(), String> {
         let now = Instant::now();
         let dt = now.saturating_duration_since(last).as_secs_f64();
         last = now;
-        let animating = state.tick(dt);
+        let feedback_animating = state.sync_feedback(now);
+        let animating = state.tick(dt) || feedback_animating;
 
         let Some(frame) = frame.as_mut() else {
             continue;
@@ -561,17 +708,26 @@ fn main_loop() -> Result<(), String> {
         };
 
         let subtitle = state.subtitle_text();
-        let scene = state.scene(subtitle.as_deref());
+        let info = state.header_info();
+        let scene = state.scene(subtitle.as_deref(), &info);
         paint::draw(&mut frame.canvas, &mut frame.text, &scene);
 
-        let pixels = frame.to_argb8888();
         let width = frame.canvas.width();
         let height = frame.canvas.height();
         let Some(id) = surface else {
             continue;
         };
-        app.commit_frame(id, &pixels, width, height)
+        // 只把真正变化的那一块转成预乘像素，并且只写脏区覆盖的行。
+        if let Some(area) = upload.update(&frame.canvas) {
+            app.commit_frame_incremental(
+                id,
+                upload.pixels(),
+                width,
+                height,
+                area.to_area(),
+            )
             .map_err(|error| error.to_string())?;
+        }
 
         if state.quit {
             return Ok(());
@@ -594,10 +750,15 @@ mod tests {
         let config = Config::default();
         let palette = palette_from(&config);
         let tokens = Tokens::from_palette(&palette);
+        let motion = MotionSpec::from_config(&config.motion);
         VideoApp {
             fit: config.video.fit,
             timeline: Timeline::new(100.0, config.video.volume),
-            shape: Shape::from_bar(config.bar.island_radius, config.bar.chip_radius),
+            shape: Shape::from_bar(
+                config.bar.island_radius,
+                config.bar.chip_radius,
+            ),
+            scale: TypeScale::from_base(config.bar.font_size),
             font: config.bar.font.clone(),
             unmute: config.video.volume,
             config,
@@ -614,6 +775,12 @@ mod tests {
             origin: 0.0,
             bar_alpha: 1.0,
             hover: HIDE_DELAY,
+            hover_close: false,
+            press_close: false,
+            close: FeedbackSet::new(motion),
+            hover_control: None,
+            press_control: None,
+            controls: FeedbackSet::new(motion),
             drag_progress: false,
             message: None,
             quit: false,
@@ -673,6 +840,61 @@ mod tests {
             layout.play.center_y() as f64
         ));
         assert_eq!(app.timeline.state(), PlayState::Playing);
+    }
+
+    #[test]
+    fn hovering_play_control_animates_and_settles() {
+        let mut app = test_app();
+        let layout = app.layout();
+        assert!(app.on_motion(
+            layout.play.center_x() as f64,
+            layout.play.center_y() as f64
+        ));
+        assert_eq!(app.hover_control, Some(Control::Play));
+        let mut now = Instant::now();
+        assert!(app.sync_feedback(now), "悬停过渡应请求下一帧");
+        let mut animating = true;
+        let mut frames = 0;
+        while animating && frames < 120 {
+            now += std::time::Duration::from_millis(16);
+            animating = app.sync_feedback(now);
+            frames += 1;
+        }
+        assert!(!animating, "{frames} 帧后仍未收敛");
+        assert_eq!(app.controls.get(Control::Play.index()).hover, 1.0);
+        assert_eq!(app.controls.get(Control::Prev.index()).hover, 0.0);
+    }
+
+    #[test]
+    fn pressing_control_tracks_press_and_release_clears_it() {
+        let mut app = test_app();
+        let layout = app.layout();
+        app.on_press(
+            PointerButton::Left,
+            layout.next.center_x() as f64,
+            layout.next.center_y() as f64,
+        );
+        assert_eq!(app.press_control, Some(Control::Next));
+        assert!(app.on_release(), "松手应清掉按下落点");
+        assert_eq!(app.press_control, None);
+    }
+
+    #[test]
+    fn close_and_controls_are_mutually_exclusive_on_hover() {
+        let mut app = test_app();
+        let layout = app.layout();
+        app.on_motion(
+            layout.close.center_x() as f64,
+            layout.close.center_y() as f64,
+        );
+        assert!(app.hover_close);
+        assert_eq!(app.hover_control, None);
+        app.on_motion(
+            layout.play.center_x() as f64,
+            layout.play.center_y() as f64,
+        );
+        assert!(!app.hover_close);
+        assert_eq!(app.hover_control, Some(Control::Play));
     }
 
     #[test]

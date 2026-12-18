@@ -18,7 +18,8 @@ pub fn read() -> Option<Battery> {
     if batteries.is_empty() {
         return None;
     }
-    let snapshot = sysfs::summarize(&batteries, sysfs::scan_ac_online(), false, false);
+    let snapshot =
+        sysfs::summarize(&batteries, sysfs::scan_ac_online(), false, false);
     Some(Battery {
         percent: snapshot.percent,
         charging: snapshot.charging,

@@ -2,9 +2,21 @@
 //!
 //! 自研 1024 点迭代 FFT（基 2 蝶形），不引入第三方依赖；柱高用 dB 映射到
 //! 0..1，并带峰值保持，掉柱速度由配置的 `spectrum_decay` 控制。
+//!
+//! 时间维度上做了两件事，都是为了让画面「像音乐」而不是「像噪声」：
+//!
+//! - 上升不是瞬时跳到新值，而是按固定时间常数逼近：单帧 FFT 的抖动不再
+//!   直接变成柱高抖动，鼓点依然有力，但不会被一帧的毛刺带飞；
+//! - 衰减按真实帧间隔换算：`decay` 的语义是「1/60 秒的保持系数」，帧率
+//!   变成 30 或 120 时，落柱速度仍然一致。
 
 /// FFT 点数，固定 1024：48kHz 下频率分辨率约 47Hz，足够画 48 根柱。
 pub const FFT_SIZE: usize = 1024;
+
+/// `decay` 的参考帧间隔：60fps。
+const REF_DT: f32 = 1.0 / 60.0;
+/// 上升时间常数（秒）：越小越跟手。
+const RISE_SEC: f32 = 0.045;
 
 pub struct Spectrum {
     bars: Vec<f32>,
@@ -36,10 +48,15 @@ impl Spectrum {
         &self.peaks
     }
 
-    /// 用最近 `FFT_SIZE` 个单声道样本更新柱高。
+    /// 用最近 `FFT_SIZE` 个单声道样本更新柱高（按 60fps 的参考帧间隔）。
     pub fn update(&mut self, samples: &[f32], sample_rate: u32) {
+        self.update_dt(samples, sample_rate, REF_DT);
+    }
+
+    /// 用真实帧间隔更新柱高。
+    pub fn update_dt(&mut self, samples: &[f32], sample_rate: u32, dt: f32) {
         if samples.is_empty() {
-            self.idle();
+            self.idle_dt(dt);
             return;
         }
         let n = FFT_SIZE;
@@ -63,6 +80,9 @@ impl Spectrum {
         let max_hz = (rate * 0.5).min(16_000.0);
         let ratio = max_hz / min_hz;
         let bars = self.bars.len();
+        let frames = (dt.max(0.0) / REF_DT).clamp(0.0, 8.0);
+        let keep = self.decay.powf(frames);
+        let rise = 1.0 - (-dt.max(0.0) / RISE_SEC).exp();
 
         for b in 0..bars {
             let lo = min_hz * ratio.powf(b as f32 / bars as f32);
@@ -71,32 +91,41 @@ impl Spectrum {
             let i1 = ((hi / bin_hz) as usize).clamp(i0 + 1, n / 2);
             let mut mag = 0.0_f32;
             for i in i0..i1 {
-                let m = (self.re[i] * self.re[i] + self.im[i] * self.im[i]).sqrt();
+                let m =
+                    (self.re[i] * self.re[i] + self.im[i] * self.im[i]).sqrt();
                 if m > mag {
                     mag = m;
                 }
             }
             let level = db_level(mag);
             let prev = self.bars[b];
+            // 上升按时间常数逼近、下降按 decay 保持：鼓点照样顶起来，
+            // 但单帧的毛刺不会再让柱子一帧一个样地乱跳。
             self.bars[b] = if level > prev {
-                level
+                prev + (level - prev) * rise
             } else {
-                (prev * self.decay).max(level)
+                (prev * keep).max(level)
             };
             let peak = self.peaks[b];
             self.peaks[b] = if self.bars[b] > peak {
                 self.bars[b]
             } else {
-                (peak * self.decay).max(self.bars[b])
+                (peak * keep).max(self.bars[b])
             };
         }
     }
 
-    /// 暂停/停止时让柱子自然落下。
+    /// 暂停/停止时让柱子自然落下（按 60fps 的参考帧间隔）。
     pub fn idle(&mut self) {
+        self.idle_dt(REF_DT);
+    }
+
+    /// 按真实帧间隔让柱子落下。
+    pub fn idle_dt(&mut self, dt: f32) {
+        let keep = self.decay.powf((dt.max(0.0) / REF_DT).clamp(0.0, 8.0));
         for i in 0..self.bars.len() {
-            self.bars[i] *= self.decay;
-            self.peaks[i] = (self.peaks[i] * self.decay).max(self.bars[i]);
+            self.bars[i] *= keep;
+            self.peaks[i] = (self.peaks[i] * keep).max(self.bars[i]);
         }
     }
 
@@ -107,7 +136,8 @@ impl Spectrum {
 
     /// 柱子是否全部归零，用于判定可以停帧。
     pub fn is_silent(&self) -> bool {
-        self.bars.iter().all(|v| *v < 0.01) && self.peaks.iter().all(|v| *v < 0.01)
+        self.bars.iter().all(|v| *v < 0.01)
+            && self.peaks.iter().all(|v| *v < 0.01)
     }
 }
 
@@ -179,7 +209,8 @@ mod tests {
     fn sine(freq: f32, rate: f32, n: usize) -> Vec<f32> {
         (0..n)
             .map(|i| {
-                (std::f64::consts::TAU * freq as f64 * i as f64 / rate as f64).sin() as f32
+                (std::f64::consts::TAU * freq as f64 * i as f64 / rate as f64)
+                    .sin() as f32
             })
             .collect()
     }
@@ -198,7 +229,15 @@ mod tests {
     fn detects_a_pure_tone() {
         let mut spectrum = Spectrum::new(32, 0.5);
         let samples = sine(1000.0, 48_000.0, FFT_SIZE);
+        // 上升是按时间常数逼近的：单帧只走一小段，多帧之后才落到满格。
         spectrum.update(&samples, 48_000);
+        assert!(
+            spectrum.bars()[loudest_bar(&spectrum)] < 0.6,
+            "单帧不该直接跳到满格"
+        );
+        for _ in 0..12 {
+            spectrum.update(&samples, 48_000);
+        }
         let loud = loudest_bar(&spectrum);
         assert!(
             (15..=19).contains(&loud),

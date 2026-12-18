@@ -1,0 +1,23 @@
+[package]
+name = "yl-monitor"
+description = "yl-niri 的任务管理器：/proc 采样 + 软件渲染"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "yl_monitor"
+path = "src/lib.rs"
+
+[[bin]]
+name = "yl-monitor"
+path = "src/main.rs"
+
+[dependencies]
+yl-core.workspace = true
+yl-ipc.workspace = true
+yl-ui.workspace = true
+yl-wayland.workspace = true
+libc = "0.2"

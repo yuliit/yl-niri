@@ -134,7 +134,11 @@ impl Message {
             write_field(writer, FIELD_PATH, &Value::ObjPath(path.clone()));
         }
         if let Some(interface) = &self.interface {
-            write_field(writer, FIELD_INTERFACE, &Value::Str(interface.clone()));
+            write_field(
+                writer,
+                FIELD_INTERFACE,
+                &Value::Str(interface.clone()),
+            );
         }
         if let Some(member) = &self.member {
             write_field(writer, FIELD_MEMBER, &Value::Str(member.clone()));
@@ -157,11 +161,7 @@ impl Message {
         }
         let signature = self.signature();
         if !signature.is_empty() {
-            write_field(
-                writer,
-                FIELD_SIGNATURE,
-                &Value::Signature(signature),
-            );
+            write_field(writer, FIELD_SIGNATURE, &Value::Signature(signature));
         }
     }
 
@@ -211,7 +211,9 @@ impl Message {
                 FIELD_REPLY_SERIAL => message.reply_serial = as_number(&value),
                 FIELD_DESTINATION => message.destination = as_text(&value),
                 FIELD_SENDER => message.sender = as_text(&value),
-                FIELD_SIGNATURE => signature = as_text(&value).unwrap_or_default(),
+                FIELD_SIGNATURE => {
+                    signature = as_text(&value).unwrap_or_default()
+                }
                 _ => {}
             }
         }
@@ -233,12 +235,7 @@ fn write_field(writer: &mut Writer, code: u8, value: &Value) {
 }
 
 fn read_u32_at(bytes: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([
-        bytes[at],
-        bytes[at + 1],
-        bytes[at + 2],
-        bytes[at + 3],
-    ])
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
 fn pad8(value: usize) -> usize {
@@ -341,7 +338,8 @@ mod tests {
 
     #[test]
     fn error_message_keeps_name() {
-        let mut failure = Message::error("org.freedesktop.DBus.Error.UnknownMethod", 9);
+        let mut failure =
+            Message::error("org.freedesktop.DBus.Error.UnknownMethod", 9);
         failure.destination = Some(":1.5".into());
         let bytes = failure.encode();
         let (decoded, _) = Message::decode(&bytes).unwrap().unwrap();

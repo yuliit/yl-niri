@@ -141,7 +141,7 @@ yl-niri/
 │   │       ├── lib.rs            # Frame：画布 + 文本引擎 + 令牌 + 帧驱动（已实现）
 │   │       ├── style.rs          # 由 yl-core::Palette 生成 M3 令牌（已实现）
 │   │       ├── paint.rs          # Canvas 图元：圆角/渐变/环形/弧线 + 脏区追踪（已实现）
-│   │       ├── text.rs           # fontdue 字形光栅 + 字形缓存 + 排版缓存（已实现）
+│   │       ├── text.rs           # ab_glyph 字形光栅 + 字形缓存 + 排版缓存（已实现）
 │   │       ├── icon.rs           # 几何图元画图标，不依赖图标字体（已实现）
 │   │       ├── config.rs         # 读 generated/ 派生配置（已实现）
 │   │       ├── geom.rs           # Rect / Insets / Radii + union / to_pixels（已实现）
@@ -435,7 +435,7 @@ timeout = 3              # 0 | 3 | 5 | 8 秒
 [music]
 backend = "yl-music"     # yl-music | mpd
 library = "~/Music"      # 曲库根目录，启动时递归扫描
-view = "vinyl"           # vinyl | spectrum | list
+view = "vinyl"           # vinyl | spectrum | lyrics | list
 spectrum_bars = 48
 spectrum_decay = 0.72
 theme_from_cover = true  # 界面配色取自专辑封面
@@ -622,8 +622,8 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 | 组件 | 关键 crate | 说明 |
 | --- | --- | --- |
 | 全部 Wayland | `wayland-client`、`wayland-protocols`、`wayland-protocols-wlr` | 协议绑定 |
-| **渲染（浮层档）** | `yl-ui` 自研 `Canvas` + `fontdue` | 纯软件光栅化 + `wl_shm`，已实现；零 GPU 驱动依赖，小表面最省内存 |
-| **渲染（窗口档）** | `wgpu`（Vulkan 后端）+ `yl-ui` 同一套图元 API | 全屏窗口走 GPU 四边形批处理；字体仍由 `fontdue` 光栅化进字形图集 |
+| **渲染（浮层档）** | `yl-ui` 自研 `Canvas` + `ab_glyph` | 纯软件光栅化 + `wl_shm`，已实现；零 GPU 驱动依赖，小表面最省内存 |
+| **渲染（窗口档）** | `wgpu`（Vulkan 后端）+ `yl-ui` 同一套图元 API | 全屏窗口走 GPU 四边形批处理；字体仍由 `ab_glyph` 光栅化进字形图集 |
 | **动画** | `yl-ui::motion`（自研，无 crate） | 弹簧 / 阻尼 / 缓动 + 120 Hz 单调时钟 + 脏区调度，见 §5.2 |
 | yl-bar / yl-panel / yl-notify | `yl-ui` + `yl-wayland` | Material 风格 UI，自研软件渲染，增量重绘 |
 | 终端 yl-term | `alacritty_terminal`、`vte`、`portable-pty`、`cosmic-text`、`softbuffer` | 复用 alacritty 的终端内核，**无需自写 VT 解析** |
@@ -649,7 +649,7 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 
 ### 5.1 渲染分层：为什么要分两档
 
-当前 `yl-ui` 是**纯软件光栅化**（自研 `Canvas` + `fontdue` 字形覆盖率位图），一次 `commit_frame` 对整个表面打 `damage(0, 0, w, h)`。这在浮层上完全够用，在全屏窗口上会成为瓶颈。算一下每帧要碰的像素量：
+当前 `yl-ui` 是**纯软件光栅化**（自研 `Canvas` + `ab_glyph` 字形覆盖率位图），一次 `commit_frame` 对整个表面打 `damage(0, 0, w, h)`。这在浮层上完全够用，在全屏窗口上会成为瓶颈。算一下每帧要碰的像素量：
 
 | 表面 | 尺寸 | 单帧字节 | 软件绘制耗时（单核估算） | 结论 |
 | --- | --- | --- | --- | --- |
@@ -669,7 +669,7 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 
 1. **脏矩形**：`Canvas` 记录本次绘制实际触碰的包围盒（`damage()` / `take_damage()` / `add_damage()` 已实现），`commit_frame` 只对脏区打 damage，静止时完全不提交。全屏重画只发生在尺寸变化或整页切换。
 2. **图层缓存**：底板（背景、卡片、静态文字）光栅化一次存成像素层，动画期间只重画变化的层（高亮条、滑块、频谱）。列表滚动时复用离屏层做位移拷贝（`LayerCache` 已实现，带字节预算与 LRU 淘汰，`Canvas::draw_layer` 做带偏移合成）。
-3. **字形图集**：`TextEngine` 的 `fontdue` 字形缓存已在位，布局结果也缓存（`layout(text, size, mono)` → 逐字前进宽度 + 总宽，默认 512 条上限，`measure` / `draw` 都走它）。
+3. **字形图集**：`TextEngine` 的 `ab_glyph` 字形缓存已在位，布局结果也缓存（`layout(text, size, mono)` → 逐字前进宽度 + 总宽，默认 512 条上限，`measure` / `draw` 都走它）。
 4. **不透明优先**：能不透明就不透明。半透明表面要合成器做混合，`wl_shm` 格式也从 XRGB 降级到 ARGB，带宽翻倍。
 
 **毛玻璃的取舍**：niri 不提供背景模糊（`niri.kdl` 里已有注释说明）。自研做法是打开浮层时用 `ext-image-copy-capture`（回落 `wlr-screencopy`）抓一次浮层背后的区域，降到 1/4 尺寸做三次 box blur，再放大成贴图缓存。一次成本约 3–6 ms，只在打开瞬间付一次。**不做实时模糊**：每帧重新抓屏 + 模糊会直接吃掉整个帧预算。浮层关闭后释放贴图，不常驻内存。
@@ -683,6 +683,8 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 - `FrameDriver`：持有「脏标记 + 是否在动」。**有未稳定的动画时**才请求下一帧（`wl_surface::frame` callback，采样率取 `motion.fps`）；`set_animating(false)` 且无脏标记后 `idle()` 为真，**停止请求帧**，进程回到纯事件阻塞（CPU ≈ 0%）。
 
 `MotionSpec::from_config(&config.motion)` 把配置翻译成上面这些原语，并提供 `spring()` / `tween()` / `follow()` 三个工厂：`motion.reduce_motion = true` 时前者直接返回已停稳的原语，后者直接写终值。
+
+**唤醒 fd**：组件静止时唯一阻塞点是 `App::pump` 里的 `poll`。IPC 监听线程把指令入队后往一条唤醒管道写一个字节，`App::set_wake_fd` 把管道读端并进同一次 `poll`，于是「完全阻塞」与「热重载秒级生效」两件事同时成立；没有它，`yl reload` 要等到下一次时钟跳变（最长 60 s）才真正重绘。
 
 关键设计点：
 
@@ -791,6 +793,8 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 | **M18** | `yl-files`：三视图、缩略图、Quick Look、拖放、标签页 | 1 万文件目录首屏 < 300 ms；缩略图不阻塞滚动 |
 | **M19** | `yl-settings`：分类页（外观/壁纸/显示器/光标/顶栏/输入/终端/通知/媒体/录屏/电源/关于）、卡片控件、即时应用 | 改任意项 300 ms 内全桌面生效；不产生第二配置源 |
 | **M20+** | 动态壁纸：已明确不做视频壁纸（常驻解码会吃掉一个核与显存带宽），只保留静态轮播 | 不阻塞前序阶段 |
+| **M21** | 界面打磨：`yl-ui` 令牌 + `chrome` 窗口外壳 + 真投影 + 控件全量迁移（第 11 节） | 12 个组件视觉同源；所有窗口都有统一标题栏与关闭按钮 |
+| **M22（暂定）** | `yl-ime`：协议前端（input-method-v2 + 候选窗）+ 轻量拼音引擎（第 12 节） | **暂缓，不排期**。待 M21 界面打磨完成后再评估 |
 
 > 顺序原则：**先能进桌面（M3），再逐步替换**。这样每个里程碑都在真机上可验证。
 
@@ -855,7 +859,11 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 1. 缓存一律设上限：缩略图 LRU、字形图集、封面、频谱缓冲都有明确上限，超限即淘汰，不做无界增长。
 2. 大缓冲按需分配、用完即释放：壁纸双缓冲只在过渡动画期间存在；视频帧池按显示器尺寸复用，尺寸变化才重建。
 3. 半透明表面按需开启：不透明就用 XRGB8888，省一半带宽也省合成器开销。
-4. `yl doctor --mem` 打印各组件实际 RSS 与本表目标的对比，超预算算缺陷。
+4. **字体只解析一次**：`yl-ui::text` 用 `ab_glyph` 按需光栅，字体文件只保留原始字节与 `cmap`，不再把几万个字形轮廓预先展开；同一路径的字体走全局缓存，多组件、多引擎通过 `Arc` 共享解析结果。中日韩回退字体只登记候选路径，真正遇到缺字才读盘加载。
+5. **表面重配置复用帧**：`yl_ui::reuse_frame` 在窗口缩放 / 重新映射时保留原画布与文本引擎，只按新尺寸重建像素缓冲；配置重载走 `Frame::restyle`，字体家族没变就不重建引擎。
+6. `yl doctor --mem` 打印各组件实际 RSS 与本表目标的对比，超预算算缺陷。
+
+**实测（本机 2026-12，优化后静止 RSS）**：`yl-bar` ≈ 7 MB、`yl-notify` ≈ 6.5 MB、`yl-panel` ≈ 7 MB、`yl-settings` / `yl-monitor` / `yl-term` ≈ 21–27 MB（含窗口像素缓冲），全部远低于上表目标；优化前同口径为 180–380 MB。静止 CPU 为 0（10 秒内 0 tick）。
 
 对比：原 GTK4 方案约 250–400 MB，原第三方 Rust 方案约 260 MB。
 
@@ -884,5 +892,175 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 19. **鼠标主题可换但由合成器选择**：光标主题名写进 `config.toml` 的 `[cursor]`，渲染成 niri 的 `environment` 段。`yl cursor list` 扫描 `~/.local/share/icons` 与 `/usr/share/icons`，只认带 `cursors/` 子目录的目录，避免把图标主题误当光标主题。✔
 20. **静态壁纸轮播，不做视频壁纸**：轮播逻辑是纯函数（`yl-core::wallpaper`），随机模式保证不连续两张相同，空列表保留当前壁纸不清空。视频壁纸常驻解码会吃掉一个核与显存带宽，与「静止时 CPU ≈ 0」直接冲突，明确不做。✔
 21. **配置写回不重排文件**：`yl-core::toml_patch` 只做行级最小改动，保留用户注释、空行与段落顺序，不引入 `toml_edit` 第三方依赖；新键插在对应段落内而非文件末尾。✔
+22. **界面打磨分阶段推进**：先把 `yl-ui` 的令牌、窗口外壳、投影补齐，再逐组件迁移，最后做字体与主题预设。顺序见第 11 节。⏳
+23. **输入法暂定，不阻塞主线**：协议前端 + 轻量拼音引擎方案已验证可行（本机 niri 26.04 支持 `zwp_input_method_v2`），但引擎词库调优周期长、XWayland 应用不兼容、与 fcitx5 冲突，**本轮不启动**。先保留现有 fcitx5，等界面打磨完成后再评估。详见第 12 节。⏸
 
-> 下一步：从 **M1** 开始，建立 workspace 与 `yl-core`。
+---
+
+## 11. 界面打磨计划（从「毛坯房」到精装）
+
+> 现状：功能链路已打通，但视觉表现参差。本章把问题按根因归类，给出分阶段、可验收的打磨路线。所有改动都落在 `yl-ui`（纯绘制库），不新增常驻进程，不改变第 0 节的设计原则。
+
+### 11.1 现状诊断
+
+| 现象 | 证据 | 根因 |
+| --- | --- | --- |
+| 组件外观各自为政 | `yl_ui::widget` 已有 15 类控件，但只有 `yl-bar` / `yl-files` / `yl-lock` / `yl-notify` / `yl-settings` 调用；`yl-music` / `yl-video` / `yl-pic` / `yl-note` / `yl-term` / `yl-record` / `yl-panel` 全部手写矩形 | 控件库未强制收敛 |
+| 浮层「贴」在背景上 | 全仓库无投影实现；`Tokens::elevated` 只是叠 5%~14% 主色 | 缺 elevation 令牌 |
+| 每个窗口顶栏都不一样 | music 画 `layout.top`、video 画半透明 overlay、settings 画 header；关闭按钮只在 settings 里临时加 | 缺窗口外壳抽象 |
+| 字号混乱 | `FONT_SIZE`：music 15 / note 14 / pic 13；`TITLE_SIZE`：files 14 / settings 20 | 缺排版刻度 |
+| 字体全部回退 | 默认配置写 `Inter` + `JetBrainsMono Nerd Font`，本机 `fc-list` 只有 Nimbus / 思源黑体 / Adwaita，启动日志实际解析到 `NimbusSans-Regular.otf` | 默认字体不可靠，且缺探测 |
+| 窗口尺寸写死 | `WIDTH/HEIGHT` 为常量（1000×640 / 1100×720 / 1280×720…） | 缺尺寸档位 |
+| 动效基本未用 | `motion.rs` 的 Spring / Tween 仅零散使用 | 缺统一动效规范 |
+
+### 11.2 目标与非目标
+
+- 目标：12 个组件视觉同源（同一套排版、间距、圆角、投影、状态层）；每个窗口都有统一的标题栏与关闭方式（按钮 + Esc）；保持「静止时 CPU ≈ 0%」约束，动画不得退化为定时重绘。
+- 非目标：不引入 GPU 依赖（软件光栅仍是默认档）；不追求复刻某个设计系统，只要求内部一致。
+
+### 11.3 阶段划分
+
+| 阶段 | 内容 | 交付物 | 验收标准 |
+| --- | --- | --- | --- |
+| **P0-A 令牌补全** | `yl-ui::style` 增 `TypeScale` / `Spacing` / `Elevation` / `Radius` / `MotionSpec` | 令牌模块 + 单测 | 组件源码不再出现裸字号 / 裸间距常量 |
+| **P0-B 窗口外壳** | `yl-ui::chrome`：标题栏 + 关闭按钮 + 内容区 | `Chrome` 结构 + 命中区 | 12 组件统一标题栏；关闭按钮 44×44 命中；Esc 语义统一 |
+| **P0-C 真投影** | 多层半透明圆角矩形近似高斯；玻璃底板加内高光 | `Canvas::soft_shadow` | 浮层与背景可辨；1080p 阴影 < 2 ms |
+| **P1 控件迁移** | 7 个手写组件迁到 `yl_ui::widget`；补下拉 / 对话框 / tooltip / toast / 空状态 | 控件 + 迁移 diff | 组件里只剩画面 / 频谱 / 封面类裸图元 |
+| **P2 动效** | 入场缩放淡入、hover / press 曲线、焦点环、切页共享轴 | 接入 `motion` | 浮层 120 Hz 不掉帧；`reduce_motion` 生效 |
+| **P3 字体与主题** | 字体家族链 + 缺失探测；`theme.preset`（nord / catppuccin / gruvbox / m3） | `yl doctor` 字体项 + 预设 | 纯净 Arch 上不落回退字体；预设一键切换 |
+| **P4 窗口能力** | 尺寸档位（紧凑 / 标准 / 宽松）+ 拖拽缩放 + 记住尺寸 | 状态文件 | 窗口可缩放且下次打开保持 |
+
+> 顺序：P0-A 与 P0-B 必须同批落地（共用令牌）；P0-C 独立；P1 依赖 P0 完成。
+
+#### 11.3.1 落地进度
+
+| 阶段 | 状态 | 说明 |
+| --- | --- | --- |
+| P0-A 令牌补全 | ✅ 完成 | `TypeScale` / `Spacing` / `Elevation` / `Shape` / `MotionSpec` 已落地，全部组件按 `bar.font_size` 派生字号 |
+| P0-B 窗口外壳 | ✅ 完成 | `yl-ui::chrome` 已覆盖所有无标题栏组件，关闭按钮与 Esc 语义统一 |
+| P0-C 真投影 | ✅ 完成 | `Canvas::soft_shadow` 已接入通知卡片、启动器/快捷设置/日历面板、状态栏独立岛屿 |
+| P1 控件迁移 | 🚧 进行中 | `yl-files` 已改用 `TypeScale`；其余组件仍有个别手写矩形 |
+| P2 动效 | ✅ 完成 | 通知卡片入场（滑入 + 淡入）、通知卡片退场（淡出 + 滑出）、启动器/日历/快捷设置/剪贴板面板入场淡入与退场淡出、全部 9 个独立窗口（面板 / 设置 / 文件 / 笔记 / 图片 / 音乐 / 视频 / 终端 / 录屏）的入场淡入、所有可交互控件的悬停 / 按下双曲线（`FeedbackSet`，含音乐播放器顶栏标签与关闭按钮）、键盘焦点环、侧栏 / 标签栏选中高亮滑动（`Slide`）、开关与快捷磁贴的启用进度（`ValueSet`）均已落地 |
+| P3 字体与主题 | 🚧 进行中 | 字体家族链、`fc-match` 严格校验、`yl doctor` 字体项已完成；主题预设未开始 |
+| P4 窗口能力 | ⬜ 未开始 | 尺寸档位与拖拽缩放未开始 |
+
+### 11.4 令牌清单（草案）
+
+| 令牌 | 取值 | 用途 |
+| --- | --- | --- |
+| `TypeScale` | display 32 / title 20 / subtitle 16 / body 14 / label 12 / caption 11 | 全部文字 |
+| 行高 | 正文 = 字号 × 1.45；标题 = 字号 × 1.2 | 多行排版 |
+| `Spacing` | 4 / 8 / 12 / 16 / 24 / 32 | 内边距、间隔 |
+| `Radius` | 沿用 `Shape`（extra_small … full） | 保持 |
+| `Elevation` | 0 无 / 1 2px / 2 4px / 3 8px / 4 12px / 5 16px 模糊半径 | 浮层、卡片、对话框 |
+| `Motion` | 入场 180ms ease-out-cubic / hover 200ms / press 120ms / 切页 240ms | 统一手感 |
+
+### 11.5 组件迁移清单
+
+| 组件 | 当前 | 目标 |
+| --- | --- | --- |
+| `yl-settings` | 已接 `chrome` + widget | 剩余：控件全部换成 widget 原语 |
+| `yl-files` | 已用 widget，标题栏手写 | 接 `chrome` |
+| `yl-notify` | 已用 widget | 投影与入场动效已完成 |
+| `yl-bar` | 已用 widget | 仅令牌替换 |
+| `yl-lock` | 已用 widget | 仅令牌替换 |
+| `yl-music` | 已接 `chrome` + widget | 顶栏标签 / 关闭按钮的悬停 / 按下双曲线、入场淡入已完成；剩余：个别手写矩形 |
+| `yl-video` | 全手写 overlay | 接 `chrome`（沉浸时隐藏，hover 浮现） |
+| `yl-pic` | 已用 widget 原语 | 剩余：工具栏手写矩形 |
+| `yl-note` | 已用 widget 原语 | 剩余：工具栏手写矩形 |
+| `yl-term` | 已接 `chrome` + 令牌 | 终端内容必须自绘，其余已收敛 |
+| `yl-record` | 已用 widget 原语 | 剩余：状态 / 计时区手写 |
+| `yl-panel` | 已用 widget | 入场淡入、行悬停 / 按下过渡、磁贴启用进度均已落地 |
+
+### 11.6 字体策略
+
+- 默认家族链按「本机实际可用」排序：`Inter` → `Noto Sans` → `Adwaita Sans` → `思源黑体` → `DejaVu Sans` → `Liberation Sans`
+- 等宽：`JetBrainsMono Nerd Font` → `Fira Code` → `Adwaita Mono` → `DejaVu Sans Mono` → `Nimbus Mono PS`
+- 默认值取 `Adwaita Sans` / `Adwaita Mono`：GNOME 系发行版随桌面自带，纯净 Arch 上也由 `adwaita-fonts` 提供，不再是「配置写 A、实际渲染 B」
+- `fc-match` 是模糊匹配，必须回读 `%{family}` 做严格比对，否则回退链第一个候选就会「命中」不相干字体，后面全部轮空
+- `yl doctor` 已新增 `字体` 项：打印配置家族实际解析到的文件与中文回退数量
+- 配置保留用户可改的 `[bar].font`，但默认值不再写可能不存在的家族
+
+### 11.7 风险
+
+| 风险 | 应对 |
+| --- | --- |
+| 投影是逐像素运算，可能吃满帧预算 | 阴影只在尺寸 / 层级变化时重算并缓存为图层；小面积用 2 层近似 |
+| 统一外壳会改动 7 个组件的绘制入口 | 分组件提交、逐个验证；`chrome` 先在 `yl-settings` 试点 |
+| 控件迁移可能改变现有命中区 | 命中区由控件返回，替换时同步更新 layout 单测 |
+
+---
+
+## 12. 输入法组件（`yl-ime`）可行性评估（暂定，不排期）
+
+> 结论先行：**协议层可行，引擎层很难**。建议做「够用版」自研拼音输入法（分两个里程碑），不建议追求对标 RIME / 搜狗。
+>
+> **当前状态：暂定（⏸）**。本轮不启动，先保留现有 fcitx5。原因：引擎词库调优周期长、XWayland 应用不兼容、与 fcitx5 冲突、内存预算增加。待第 11 节界面打磨完成后再评估是否启动。
+
+### 12.1 协议前提（已在本机验证）
+
+Wayland 输入法必须由合成器实现 `zwp_input_method_v2`，输入法客户端才有资格接管键盘、提交文本、摆放候选窗。本机实测：
+
+```
+niri 26.04 (8ed0da4)
+strings $(command -v niri) | grep input_method
+  zwp_input_method_manager_v2
+  zwp_input_method_v2
+  zwp_input_method_keyboard_grab_v2
+  zwp_input_popup_surface_v2
+  zwp_text_input_manager_v3
+```
+
+说明 niri 26.04 已编入 input-method-v2 全套接口（含 IME 专用的 `zwp_input_popup_surface_v2`）。这是自研 IME 能成立的前提；换到不支持该协议的合成器，组件直接不可用。
+
+### 12.2 客户端要做的事
+
+| 环节 | 协议 / 动作 | 难度 |
+| --- | --- | --- |
+| 绑定 | `registry` → `zwp_input_method_manager_v2` → `get_input_method(seat)` | A |
+| 生命周期 | 处理 `activate` / `deactivate` / `available` / `unavailable` | A |
+| 上下文 | `surrounding_text` / `text_change_cause` / `content_type` | B |
+| 抓键盘 | `grab_keyboard` → `zwp_input_method_keyboard_grab_v2`，监听 `key` / `modifiers` / `repeat_info`，回 `set_keymap` | B |
+| 上屏 | `commit_string` / `set_preedit_string` / `delete_surrounding_text` + `commit` | B |
+| 候选窗 | `get_input_popup_surface(text_input_rectangle)` → `zwp_input_popup_surface_v2`，由合成器摆放 | B |
+| 按键路由 | 中英切换、候选翻页 / 选择、退格、标点 | B |
+
+合计约 1500–3000 行 Wayland 客户端代码，可复用 `yl-wayland` 现有连接与事件循环。
+
+### 12.3 引擎选项
+
+| 方案 | 能力 | 工作量 | 依赖 | 评价 |
+| --- | --- | --- | --- | --- |
+| **A 自研轻量拼音** | 单字 + 常用词、简拼、模糊音、用户词频 | 3–6 周 | 无（内置词库，数据源 `pinyin-data` / `phrase-pinyin-data`，公共领域） | 推荐：够日常使用，完全自研 |
+| **B librime FFI** | 接近 RIME 全功能（方案、用户词典、云拼音插件） | 2–3 周（含 bindgen 与打包） | `librime`（C++，Arch 有包） | 能力最强，但引入 C++ 依赖，与「全自研」原则冲突，只能作为可选后端 |
+| **C 自研完整引擎** | 对标搜狗：整句语言模型、云输入、多音字消歧 | 数月–一年 | 语言模型数据 | 不建议 |
+| **D 不做，美化 fcitx5** | 沿用现有引擎 | 1–2 周 | `fcitx5` | 只改候选窗主题，无法与 `yl-ui` 同源 |
+
+### 12.4 建议的里程碑
+
+| 里程碑 | 内容 | 验收标准 |
+| --- | --- | --- |
+| **M-IME-1** | 协议骨架：绑定、抓键盘、commit / preedit、候选窗（`yl-ui` 绘制） | GTK4 / Qt6 应用中能用候选窗上屏，中英切换正常 |
+| **M-IME-2** | 轻量拼音引擎：切分、词典、词频、简拼、模糊音、用户词典持久化 | 常用短句命中率可接受；连续输入不丢字 |
+| **M-IME-3（可选）** | `librime` 后端切换（`ime.backend = "yl" / "rime"`） | 两套后端共用同一协议前端，切换不改配置结构 |
+
+### 12.5 风险与坑
+
+| 风险 | 说明 | 应对 |
+| --- | --- | --- |
+| **XWayland 应用** | X11 应用不认 `text-input-v3`，Wayland IME 对其无效，需要 XIM 桥 | 优先支持原生 Wayland 应用；X11 应用回退 fcitx5，或后续做 XIM |
+| **工具包差异** | GTK3 / Qt5 / Electron 对 text-input-v3 支持不一，部分需 `GTK_IM_MODULE=wayland` | 实测矩阵 + `yl doctor` 提示 |
+| **候选窗定位** | 依赖合成器摆放 popup surface；niri 实现若有偏差，候选窗会飘 | 以 `text_input_rectangle` 为准，兜底固定在光标下方 |
+| **与 fcitx5 冲突** | 同一 seat 只能一个 IME 持有 keyboard grab；本机已装 fcitx5 且 `GTK/QT/SDL_IM_MODULE=fcitx` | 启用 `yl-ime` 时停用 fcitx5 并清空这些环境变量，由 `yl doctor` 检测冲突 |
+| **词库质量** | 内置词库质量决定「好用」与否，调优是长期工作 | 先内置常用词，用户词典持久化补足；不承诺整句智能 |
+| **输入法切换** | Wayland 无全局快捷键；未激活 IME 的应用无法切换 | 与 fcitx5 行为一致，接受该限制 |
+| **内存预算** | 词库常驻内存 | 目标 ≤ 60 MB；词典按需 mmap 或分片加载 |
+
+### 12.6 结论
+
+- 可以做，但**难度集中在引擎，不在协议**。
+- 建议先做 **M-IME-1 + M-IME-2**（协议前端 + 轻量拼音），预期 4–8 周达到「日常够用」；不建议一步到位做完整引擎。
+- 若目标是「立刻改善手感」，方案 D（美化 fcitx5）成本最低，但只能治标。
+- 输入法与界面打磨可并行：`yl-ime` 的候选窗直接复用 P0 阶段产出的 `chrome` 与令牌，无需另建一套视觉。
+
+> 下一步：按第 11 节从 **P0-A 令牌补全 + P0-B 窗口外壳** 同批开工，一次性解决「所有窗口没有统一标题栏与关闭按钮」的问题。

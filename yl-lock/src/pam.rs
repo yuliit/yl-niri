@@ -67,8 +67,9 @@ unsafe extern "C" fn conversation(
     if num_msg <= 0 || msg.is_null() || resp.is_null() {
         return PAM_CONV_ERR;
     }
-    let replies = libc::calloc(num_msg as usize, std::mem::size_of::<PamResponse>())
-        as *mut PamResponse;
+    let replies =
+        libc::calloc(num_msg as usize, std::mem::size_of::<PamResponse>())
+            as *mut PamResponse;
     if replies.is_null() {
         return PAM_BUF_ERR;
     }
@@ -138,14 +139,21 @@ pub fn current_user() -> String {
 }
 
 /// 用 PAM 验证 `user` 的密码。`service` 一般是 `login`。
-pub fn authenticate(service: &str, user: &str, password: &str) -> Result<(), String> {
+pub fn authenticate(
+    service: &str,
+    user: &str,
+    password: &str,
+) -> Result<(), String> {
     // 空密码交给 PAM 只是白白多一次失败尝试，这里先挡掉
     if password.is_empty() {
         return Err("密码不能为空".to_string());
     }
-    let service = CString::new(service).map_err(|_| "服务名包含非法字符".to_string())?;
-    let user = CString::new(user).map_err(|_| "用户名包含非法字符".to_string())?;
-    let password = CString::new(password).map_err(|_| "密码包含非法字符".to_string())?;
+    let service =
+        CString::new(service).map_err(|_| "服务名包含非法字符".to_string())?;
+    let user =
+        CString::new(user).map_err(|_| "用户名包含非法字符".to_string())?;
+    let password =
+        CString::new(password).map_err(|_| "密码包含非法字符".to_string())?;
 
     let conv = PamConv {
         conv: Some(conversation),
@@ -156,7 +164,8 @@ pub fn authenticate(service: &str, user: &str, password: &str) -> Result<(), Str
     // SAFETY: 三个 `CString` 在调用期间存活；`handle` 由 `pam_start` 分配，
     // 只要 `pam_start` 成功，后面每条返回路径都会调用 `pam_end` 释放它。
     unsafe {
-        let started = pam_start(service.as_ptr(), user.as_ptr(), &conv, &mut handle);
+        let started =
+            pam_start(service.as_ptr(), user.as_ptr(), &conv, &mut handle);
         if started != PAM_SUCCESS {
             return Err(describe(started, "无法初始化认证"));
         }

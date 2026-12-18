@@ -32,13 +32,15 @@ impl EntryKind {
             return EntryKind::Dir;
         }
         match extension_of(name).as_str() {
-            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "svg" | "avif" | "tif" | "tiff" => {
-                EntryKind::Image
-            }
+            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "svg"
+            | "avif" | "tif" | "tiff" => EntryKind::Image,
             "txt" | "md" | "rst" | "log" | "org" => EntryKind::Text,
-            "rs" | "c" | "h" | "cpp" | "hpp" | "py" | "js" | "ts" | "go" | "sh" | "toml"
-            | "yaml" | "yml" | "json" | "kdl" | "html" | "css" | "lua" => EntryKind::Code,
-            "zip" | "tar" | "gz" | "xz" | "zst" | "bz2" | "7z" | "rar" => EntryKind::Archive,
+            "rs" | "c" | "h" | "cpp" | "hpp" | "py" | "js" | "ts" | "go"
+            | "sh" | "toml" | "yaml" | "yml" | "json" | "kdl" | "html"
+            | "css" | "lua" => EntryKind::Code,
+            "zip" | "tar" | "gz" | "xz" | "zst" | "bz2" | "7z" | "rar" => {
+                EntryKind::Archive
+            }
             _ => EntryKind::Other,
         }
     }
@@ -59,7 +61,9 @@ impl EntryKind {
 /// 小写扩展名；没有扩展名时返回空串。
 pub fn extension_of(name: &str) -> String {
     match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => ext.to_ascii_lowercase(),
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => {
+            ext.to_ascii_lowercase()
+        }
         _ => String::new(),
     }
 }
@@ -164,7 +168,11 @@ pub fn read_dir(dir: &Path) -> std::io::Result<Vec<FileEntry>> {
 }
 
 /// 就地排序。`dirs_first` 时目录永远排在最前，再按 `sort` 指定的键排序。
-pub fn sort_entries(entries: &mut [FileEntry], sort: FileSort, dirs_first: bool) {
+pub fn sort_entries(
+    entries: &mut [FileEntry],
+    sort: FileSort,
+    dirs_first: bool,
+) {
     entries.sort_by(|a, b| {
         if dirs_first {
             let by_dir = b.kind.is_dir().cmp(&a.kind.is_dir());
@@ -178,16 +186,16 @@ pub fn sort_entries(entries: &mut [FileEntry], sort: FileSort, dirs_first: bool)
             FileSort::Size => b.size.cmp(&a.size),
             FileSort::Kind => a.kind.cmp(&b.kind),
         };
-        primary.then_with(|| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-        })
+        primary.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
 }
 
 /// 过滤后的条目下标。隐藏文件与搜索词的过滤都在这里，视图只管按下标取条目。
-pub fn visible_indices(entries: &[FileEntry], show_hidden: bool, filter: &str) -> Vec<usize> {
+pub fn visible_indices(
+    entries: &[FileEntry],
+    show_hidden: bool,
+    filter: &str,
+) -> Vec<usize> {
     let needle = filter.trim().to_lowercase();
     entries
         .iter()
@@ -283,7 +291,10 @@ mod tests {
     fn age_text_buckets() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000_000);
         assert_eq!(age_text(Some(now - Duration::from_secs(10)), now), "刚刚");
-        assert_eq!(age_text(Some(now - Duration::from_secs(120)), now), "2 分钟前");
+        assert_eq!(
+            age_text(Some(now - Duration::from_secs(120)), now),
+            "2 分钟前"
+        );
         assert_eq!(
             age_text(Some(now - Duration::from_secs(7200)), now),
             "2 小时前"

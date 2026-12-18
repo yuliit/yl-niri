@@ -269,7 +269,8 @@ impl Parser {
             b'0'..=b'9' => {
                 let digit = (byte - b'0') as u16;
                 let value = self.current.unwrap_or(0);
-                self.current = Some(value.saturating_mul(10).saturating_add(digit));
+                self.current =
+                    Some(value.saturating_mul(10).saturating_add(digit));
                 self.has_param = true;
             }
             b';' | b':' => {
@@ -546,12 +547,20 @@ impl Parser {
                 27 => self.grid.set_flag(flags::REVERSE, false),
                 28 => self.grid.set_flag(flags::HIDDEN, false),
                 29 => self.grid.set_flag(flags::STRIKE, false),
-                30..=37 => self.grid.set_fg(PenColor::Indexed((param - 30) as u8)),
+                30..=37 => {
+                    self.grid.set_fg(PenColor::Indexed((param - 30) as u8))
+                }
                 39 => self.grid.set_fg(PenColor::Default),
-                40..=47 => self.grid.set_bg(PenColor::Indexed((param - 40) as u8)),
+                40..=47 => {
+                    self.grid.set_bg(PenColor::Indexed((param - 40) as u8))
+                }
                 49 => self.grid.set_bg(PenColor::Default),
-                90..=97 => self.grid.set_fg(PenColor::Indexed((param - 90 + 8) as u8)),
-                100..=107 => self.grid.set_bg(PenColor::Indexed((param - 100 + 8) as u8)),
+                90..=97 => {
+                    self.grid.set_fg(PenColor::Indexed((param - 90 + 8) as u8))
+                }
+                100..=107 => {
+                    self.grid.set_bg(PenColor::Indexed((param - 100 + 8) as u8))
+                }
                 38 | 48 => {
                     let (color, consumed) = self.extended_color(index);
                     match param {
@@ -569,10 +578,7 @@ impl Parser {
     /// 解析 `38;5;n` / `38;2;r;g;b`，返回颜色与消耗掉的参数个数。
     fn extended_color(&self, index: usize) -> (PenColor, usize) {
         match self.param(index + 1) {
-            5 => (
-                PenColor::Indexed(self.param(index + 2).min(255) as u8),
-                2,
-            ),
+            5 => (PenColor::Indexed(self.param(index + 2).min(255) as u8), 2),
             2 => {
                 let r = self.param(index + 2).min(255) as u8;
                 let g = self.param(index + 3).min(255) as u8;
@@ -618,8 +624,9 @@ fn decode_utf8(bytes: &[u8]) -> Option<char> {
             char::from_u32(value)
         }
         [b0, b1, b2] => {
-            let value =
-                ((*b0 as u32 & 0x0F) << 12) | ((*b1 as u32 & 0x3F) << 6) | (*b2 as u32 & 0x3F);
+            let value = ((*b0 as u32 & 0x0F) << 12)
+                | ((*b1 as u32 & 0x3F) << 6)
+                | (*b2 as u32 & 0x3F);
             char::from_u32(value)
         }
         [b0, b1, b2, b3] => {

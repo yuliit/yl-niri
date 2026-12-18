@@ -8,8 +8,8 @@
 //! Alt(2) + Ctrl(4)，这样 vim / emacs / readline 都能正确识别
 //! Shift+方向键、Ctrl+方向键这类组合。
 
-use yl_core::keymap::{self, NamedKey};
 use crate::vt::Modes;
+use yl_core::keymap::{self, NamedKey};
 
 /// 当前按住的修饰键。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -60,7 +60,11 @@ pub fn encode(code: u32, mods: Modifiers, modes: &Modes) -> Option<Vec<u8>> {
     Some(printable(ch, mods))
 }
 
-fn named_key(named: NamedKey, mods: Modifiers, modes: &Modes) -> Option<Vec<u8>> {
+fn named_key(
+    named: NamedKey,
+    mods: Modifiers,
+    modes: &Modes,
+) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     match named {
         NamedKey::Escape => out.push(0x1B),
@@ -107,7 +111,12 @@ fn named_key(named: NamedKey, mods: Modifiers, modes: &Modes) -> Option<Vec<u8>>
 }
 
 /// 方向键 / Home / End：应用光标模式下走 SS3，否则走 CSI。
-fn cursor_key(final_byte: u8, mods: Modifiers, modes: &Modes, out: &mut Vec<u8>) {
+fn cursor_key(
+    final_byte: u8,
+    mods: Modifiers,
+    modes: &Modes,
+    out: &mut Vec<u8>,
+) {
     if !mods.any() {
         if modes.app_cursor {
             out.extend_from_slice(&[0x1B, b'O', final_byte]);
@@ -225,73 +234,153 @@ mod tests {
 
     #[test]
     fn plain_letters() {
-        assert_eq!(encode(30, Modifiers::default(), &modes()), Some(b"a".to_vec()));
         assert_eq!(
-            encode(30, Modifiers { shift: true, ..Default::default() }, &modes()),
+            encode(30, Modifiers::default(), &modes()),
+            Some(b"a".to_vec())
+        );
+        assert_eq!(
+            encode(
+                30,
+                Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+                &modes()
+            ),
             Some(b"A".to_vec())
         );
     }
 
     #[test]
     fn ctrl_letters_become_control_codes() {
-        let mods = Modifiers { ctrl: true, ..Default::default() };
+        let mods = Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
         assert_eq!(encode(30, mods, &modes()), Some(vec![0x01]));
         assert_eq!(encode(46, mods, &modes()), Some(vec![0x03]));
     }
 
     #[test]
     fn alt_prefixes_escape() {
-        let mods = Modifiers { alt: true, ..Default::default() };
+        let mods = Modifiers {
+            alt: true,
+            ..Default::default()
+        };
         assert_eq!(encode(30, mods, &modes()), Some(vec![0x1B, b'a']));
     }
 
     #[test]
     fn arrows_switch_with_app_cursor_mode() {
-        assert_eq!(encode(103, Modifiers::default(), &modes()), Some(b"\x1b[A".to_vec()));
-        let app = Modes { app_cursor: true, ..Default::default() };
-        assert_eq!(encode(103, Modifiers::default(), &app), Some(b"\x1bOA".to_vec()));
+        assert_eq!(
+            encode(103, Modifiers::default(), &modes()),
+            Some(b"\x1b[A".to_vec())
+        );
+        let app = Modes {
+            app_cursor: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            encode(103, Modifiers::default(), &app),
+            Some(b"\x1bOA".to_vec())
+        );
     }
 
     #[test]
     fn modified_arrows_use_csi_modifier() {
-        let mods = Modifiers { ctrl: true, ..Default::default() };
+        let mods = Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
         assert_eq!(encode(106, mods, &modes()), Some(b"\x1b[1;5C".to_vec()));
-        let mods = Modifiers { shift: true, ..Default::default() };
+        let mods = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
         assert_eq!(encode(105, mods, &modes()), Some(b"\x1b[1;2D".to_vec()));
     }
 
     #[test]
     fn navigation_keys_use_tilde() {
-        assert_eq!(encode(110, Modifiers::default(), &modes()), Some(b"\x1b[2~".to_vec()));
-        assert_eq!(encode(111, Modifiers::default(), &modes()), Some(b"\x1b[3~".to_vec()));
-        assert_eq!(encode(104, Modifiers::default(), &modes()), Some(b"\x1b[5~".to_vec()));
-        assert_eq!(encode(109, Modifiers::default(), &modes()), Some(b"\x1b[6~".to_vec()));
+        assert_eq!(
+            encode(110, Modifiers::default(), &modes()),
+            Some(b"\x1b[2~".to_vec())
+        );
+        assert_eq!(
+            encode(111, Modifiers::default(), &modes()),
+            Some(b"\x1b[3~".to_vec())
+        );
+        assert_eq!(
+            encode(104, Modifiers::default(), &modes()),
+            Some(b"\x1b[5~".to_vec())
+        );
+        assert_eq!(
+            encode(109, Modifiers::default(), &modes()),
+            Some(b"\x1b[6~".to_vec())
+        );
     }
 
     #[test]
     fn function_keys() {
-        assert_eq!(encode(59, Modifiers::default(), &modes()), Some(b"\x1bOP".to_vec()));
-        assert_eq!(encode(62, Modifiers::default(), &modes()), Some(b"\x1bOS".to_vec()));
-        assert_eq!(encode(63, Modifiers::default(), &modes()), Some(b"\x1b[15~".to_vec()));
-        assert_eq!(encode(68, Modifiers::default(), &modes()), Some(b"\x1b[21~".to_vec()));
-        assert_eq!(encode(87, Modifiers::default(), &modes()), Some(b"\x1b[23~".to_vec()));
-        assert_eq!(encode(88, Modifiers::default(), &modes()), Some(b"\x1b[24~".to_vec()));
+        assert_eq!(
+            encode(59, Modifiers::default(), &modes()),
+            Some(b"\x1bOP".to_vec())
+        );
+        assert_eq!(
+            encode(62, Modifiers::default(), &modes()),
+            Some(b"\x1bOS".to_vec())
+        );
+        assert_eq!(
+            encode(63, Modifiers::default(), &modes()),
+            Some(b"\x1b[15~".to_vec())
+        );
+        assert_eq!(
+            encode(68, Modifiers::default(), &modes()),
+            Some(b"\x1b[21~".to_vec())
+        );
+        assert_eq!(
+            encode(87, Modifiers::default(), &modes()),
+            Some(b"\x1b[23~".to_vec())
+        );
+        assert_eq!(
+            encode(88, Modifiers::default(), &modes()),
+            Some(b"\x1b[24~".to_vec())
+        );
     }
 
     #[test]
     fn enter_tab_backspace() {
-        assert_eq!(encode(28, Modifiers::default(), &modes()), Some(b"\r".to_vec()));
-        assert_eq!(encode(15, Modifiers::default(), &modes()), Some(b"\t".to_vec()));
         assert_eq!(
-            encode(15, Modifiers { shift: true, ..Default::default() }, &modes()),
+            encode(28, Modifiers::default(), &modes()),
+            Some(b"\r".to_vec())
+        );
+        assert_eq!(
+            encode(15, Modifiers::default(), &modes()),
+            Some(b"\t".to_vec())
+        );
+        assert_eq!(
+            encode(
+                15,
+                Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+                &modes()
+            ),
             Some(b"\x1b[Z".to_vec())
         );
-        assert_eq!(encode(14, Modifiers::default(), &modes()), Some(vec![0x7F]));
+        assert_eq!(
+            encode(14, Modifiers::default(), &modes()),
+            Some(vec![0x7F])
+        );
     }
 
     #[test]
     fn bracketed_paste_wraps_content() {
-        let on = Modes { bracketed_paste: true, ..Default::default() };
+        let on = Modes {
+            bracketed_paste: true,
+            ..Default::default()
+        };
         assert_eq!(paste("ls", &on), b"\x1b[200~ls\x1b[201~".to_vec());
         assert_eq!(paste("ls", &modes()), b"ls".to_vec());
     }

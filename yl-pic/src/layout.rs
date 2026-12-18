@@ -2,16 +2,20 @@
 //!
 //! 布局与命中检测都是纯几何运算，可以脱离 Wayland 单测。
 
-use yl_ui::Rect;
+use yl_ui::{Rect, Spacing};
 
-pub const TOOLBAR_H: f32 = 48.0;
-pub const STATUS_H: f32 = 26.0;
+pub const TOOLBAR_H: f32 = Spacing::standard().toolbar();
+pub const STATUS_H: f32 = Spacing::standard().lg;
 pub const PANEL_W: f32 = 224.0;
 pub const BUTTON_W: f32 = 68.0;
-pub const BUTTON_GAP: f32 = 6.0;
-pub const BUTTON_MARGIN: f32 = 14.0;
-pub const SLIDER_ROW_H: f32 = 56.0;
+pub const BUTTON_GAP: f32 = Spacing::standard().xs;
+pub const BUTTON_MARGIN: f32 = Spacing::standard().sm;
+pub const SLIDER_ROW_H: f32 = Spacing::standard().toolbar();
 pub const TOGGLE_H: f32 = 30.0;
+/// 关闭按钮边长。
+pub const CLOSE_SIZE: f32 = 32.0;
+/// 关闭按钮外扩命中区。
+pub const CLOSE_HIT: f32 = 44.0;
 
 /// 工具栏与面板里的可点击控件。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +59,34 @@ impl Button {
 
     /// 面板下方的两个开关。
     pub const TOGGLES: [Button; 2] = [Button::Grayscale, Button::Invert];
+
+    /// 全部按钮，用于反馈集下标索引。
+    pub const ALL: [Button; 9] = [
+        Button::Open,
+        Button::Save,
+        Button::Undo,
+        Button::Redo,
+        Button::Grayscale,
+        Button::Invert,
+        Button::Crop,
+        Button::Fit,
+        Button::Actual,
+    ];
+
+    /// 在 [`Button::ALL`] 中的下标。
+    pub fn index(self) -> usize {
+        match self {
+            Button::Open => 0,
+            Button::Save => 1,
+            Button::Undo => 2,
+            Button::Redo => 3,
+            Button::Grayscale => 4,
+            Button::Invert => 5,
+            Button::Crop => 6,
+            Button::Fit => 7,
+            Button::Actual => 8,
+        }
+    }
 }
 
 /// 调整面板里的滑块。
@@ -75,7 +107,8 @@ impl Slider {
     }
 }
 
-pub const SLIDERS: [Slider; 3] = [Slider::Brightness, Slider::Contrast, Slider::Saturation];
+pub const SLIDERS: [Slider; 3] =
+    [Slider::Brightness, Slider::Contrast, Slider::Saturation];
 
 /// 一帧的静态布局。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,6 +117,8 @@ pub struct Layout {
     pub canvas: Rect,
     pub panel: Rect,
     pub status: Rect,
+    /// 工具栏右上角关闭按钮。
+    pub close: Rect,
 }
 
 pub fn compute(width: f32, height: f32) -> Layout {
@@ -92,14 +127,46 @@ pub fn compute(width: f32, height: f32) -> Layout {
     let status = Rect::new(0.0, status_y, width, (height - status_y).max(0.0));
     let body_h = (status_y - toolbar.bottom()).max(0.0);
     let panel_w = PANEL_W.min(width);
-    let panel = Rect::new((width - panel_w).max(0.0), toolbar.bottom(), panel_w, body_h);
-    let canvas = Rect::new(0.0, toolbar.bottom(), (width - panel_w).max(0.0), body_h);
+    let panel = Rect::new(
+        (width - panel_w).max(0.0),
+        toolbar.bottom(),
+        panel_w,
+        body_h,
+    );
+    let canvas =
+        Rect::new(0.0, toolbar.bottom(), (width - panel_w).max(0.0), body_h);
+    let close = Rect::new(
+        (width - BUTTON_MARGIN - CLOSE_SIZE).max(0.0),
+        (toolbar.center_y() - CLOSE_SIZE * 0.5).max(0.0),
+        CLOSE_SIZE,
+        CLOSE_SIZE,
+    );
     Layout {
         toolbar,
         canvas,
         panel,
         status,
+        close,
     }
+}
+
+/// 命中工具栏右上角关闭按钮（含外扩命中区）。
+pub fn close_at(layout: &Layout, x: f32, y: f32) -> bool {
+    let grow = ((CLOSE_HIT - layout.close.w) * 0.5).max(0.0);
+    layout.close.expand(grow).contains(x, y)
+}
+
+/// 工具栏空白处是否是拖动把手：工具栏内，且不在关闭按钮与任何工具按钮上。
+///
+/// 无边框窗口没有服务端标题栏，工具栏就是拖动把手；按钮上必须排除，
+/// 否则「点按钮」会变成「拖窗口」。
+pub fn title_at(layout: &Layout, x: f32, y: f32) -> bool {
+    if !layout.toolbar.contains(x, y) || close_at(layout, x, y) {
+        return false;
+    }
+    button_rects(layout)
+        .iter()
+        .all(|(_, rect)| !rect.contains(x, y))
 }
 
 /// 工具栏按钮的位置，从左往右等宽排布。
@@ -171,7 +238,12 @@ pub fn slider_at(layout: &Layout, x: f32, y: f32) -> Option<(Slider, f32)> {
 }
 
 /// 图像在画布里的显示矩形，已考虑缩放与平移。
-pub fn image_rect(view: Rect, size: (u32, u32), zoom: f32, pan: (f32, f32)) -> Rect {
+pub fn image_rect(
+    view: Rect,
+    size: (u32, u32),
+    zoom: f32,
+    pan: (f32, f32),
+) -> Rect {
     let w = size.0 as f32 * zoom;
     let h = size.1 as f32 * zoom;
     Rect::new(
@@ -183,7 +255,12 @@ pub fn image_rect(view: Rect, size: (u32, u32), zoom: f32, pan: (f32, f32)) -> R
 }
 
 /// 屏幕坐标换算成源图像像素，超出图像时钳位到边缘。
-pub fn screen_to_image(rect: Rect, size: (u32, u32), x: f32, y: f32) -> (u32, u32) {
+pub fn screen_to_image(
+    rect: Rect,
+    size: (u32, u32),
+    x: f32,
+    y: f32,
+) -> (u32, u32) {
     if size.0 == 0 || size.1 == 0 {
         return (0, 0);
     }
@@ -228,6 +305,24 @@ mod tests {
     }
 
     #[test]
+    fn toolbar_blank_is_the_drag_handle() {
+        let layout = compute(1000.0, 700.0);
+        // 按钮排完后、关闭键之前的空白处可以拖动窗口。
+        assert!(title_at(&layout, 700.0, layout.toolbar.center_y()));
+        // 工具按钮与关闭键上不能拖动，否则点它们会变成拖窗口。
+        let rect = button_rects(&layout)[0].1;
+        assert!(!title_at(&layout, rect.center_x(), rect.center_y()));
+        let close = layout.close;
+        assert!(!title_at(&layout, close.center_x(), close.center_y()));
+        // 画布不是拖动区。
+        assert!(!title_at(
+            &layout,
+            layout.canvas.center_x(),
+            layout.canvas.center_y()
+        ));
+    }
+
+    #[test]
     fn button_hit_test_finds_open() {
         let layout = compute(1000.0, 700.0);
         let rect = button_rects(&layout)[0].1;
@@ -247,7 +342,9 @@ mod tests {
     fn slider_midpoint_is_zero() {
         let layout = compute(1000.0, 700.0);
         let rect = slider_rects(&layout)[0].1;
-        let (slider, value) = slider_at(&layout, rect.center_x(), rect.center_y()).expect("应命中");
+        let (slider, value) =
+            slider_at(&layout, rect.center_x(), rect.center_y())
+                .expect("应命中");
         assert_eq!(slider, Slider::Brightness);
         assert!(value.abs() < 0.02);
     }
@@ -256,8 +353,10 @@ mod tests {
     fn slider_edges_map_to_extremes() {
         let layout = compute(1000.0, 700.0);
         let rect = slider_rects(&layout)[1].1;
-        let (_, low) = slider_at(&layout, rect.x + 1.0, rect.center_y()).expect("左端");
-        let (_, high) = slider_at(&layout, rect.right() - 1.0, rect.center_y()).expect("右端");
+        let (_, low) =
+            slider_at(&layout, rect.x + 1.0, rect.center_y()).expect("左端");
+        let (_, high) = slider_at(&layout, rect.right() - 1.0, rect.center_y())
+            .expect("右端");
         assert!(low < -0.9);
         assert!(high > 0.9);
     }

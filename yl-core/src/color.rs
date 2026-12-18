@@ -101,11 +101,7 @@ impl Rgb {
         } else {
             (hsv.v - l) / l.min(1.0 - l)
         };
-        Hsl {
-            h: hsv.h,
-            s,
-            l,
-        }
+        Hsl { h: hsv.h, s, l }
     }
 
     /// 是否近似相等（逐通道容差）。

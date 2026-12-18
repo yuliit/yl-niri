@@ -19,8 +19,14 @@ use std::time::Instant;
 use yl_core::generated::NotifyFile;
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
-use yl_ui::{load_notify, text_engine_for, Frame, TextEngine, Tokens};
-use yl_wayland::{Anchors, App, Event, LayerOptions, Margin, SurfaceId};
+use yl_ui::{
+    load_config, load_notify, text_engine_for, FeedbackSet, Frame, MotionSpec,
+    TextEngine, Tokens,
+};
+use yl_wayland::{
+    Anchors, App, Event, InputEvent, LayerOptions, Margin, PointerButton,
+    SurfaceId,
+};
 
 use crate::paint::CARD_ALPHA;
 use crate::stack::Stack;
@@ -29,6 +35,8 @@ use crate::stack::Stack;
 const TICK_MS: u32 = 400;
 /// 唤醒间隔下限，避免到期时刻极近时忙转。
 const MIN_WAIT_MS: u32 = 50;
+/// 入场动画期间的唤醒间隔，约 60 fps；动画一停立刻回到事件阻塞。
+const ANIM_FRAME_MS: u32 = 16;
 /// `NotificationClosed` 的关闭原因：到期。
 const REASON_EXPIRED: u32 = 1;
 /// `NotificationClosed` 的关闭原因：被 `CloseNotification` 关掉。
@@ -42,6 +50,12 @@ struct Painted {
     width: u32,
     height: u32,
     items: Vec<(u32, String, String, String)>,
+    /// 各卡片的入场进度（百分数），动画帧靠它触发重绘。
+    enter: Vec<u8>,
+    /// 各卡片的退场进度（百分数），退场动画帧靠它触发重绘。
+    leave: Vec<u8>,
+    /// 各卡片的悬停 / 按下进度（百分数），反馈动画靠它触发重绘。
+    feedback: Vec<(u8, u8)>,
 }
 
 fn main() -> ExitCode {
@@ -60,6 +74,7 @@ fn run() -> Result<(), String> {
 
     let mut app = App::connect().map_err(|error| error.to_string())?;
     let listener = Listener::spawn(Component::Notify);
+    app.set_wake_fd(listener.wake_fd());
     let bus = bus::Bus::spawn();
 
     let mut stack = Stack::default();
@@ -68,10 +83,26 @@ fn run() -> Result<(), String> {
     // 画布不存在时文本引擎放在这里，保证同一时刻只有一份字体被加载。
     let mut idle_engine: Option<TextEngine> = Some(text_engine_for(&file.font));
     let mut painted: Option<Painted> = None;
+    // 指针悬停 / 按下命中的通知 id；反馈进度按下标索引，下标由这两项换算。
+    let mut hover: Option<u32> = None;
+    let mut press: Option<u32> = None;
+    let mut feedback =
+        FeedbackSet::new(MotionSpec::from_config(&load_config().motion));
+    // 上一帧排出的卡片：指针事件到达时用它命中测试，与屏幕上看到的一致。
+    let mut cards: Vec<card::Card> = Vec::new();
+    // 反馈进度按下标索引，因此必须记住这些下标对应哪几条通知。
+    let mut card_ids: Vec<u32> = Vec::new();
 
     loop {
+        let now = Instant::now();
+        let animating = feedback.sync(
+            cards.len(),
+            card_index(&cards, hover),
+            card_index(&cards, press),
+            now,
+        );
         let events = app
-            .pump(wait_timeout(&stack))
+            .pump(wait_timeout(&stack, now, animating))
             .map_err(|error| error.to_string())?;
 
         let mut dirty = false;
@@ -81,6 +112,12 @@ fn run() -> Result<(), String> {
                     let old_position = file.position.clone();
                     file = load_notify();
                     tokens = Tokens::from_notify(&file.colors, CARD_ALPHA);
+                    // 动效参数也跟着配置走，重载后从静止重新开始，避免旧进度残留。
+                    feedback = FeedbackSet::new(MotionSpec::from_config(
+                        &load_config().motion,
+                    ));
+                    hover = None;
+                    press = None;
                     // 位置变了，锚点跟着变，旧表面必须重建，否则还停在原来的角。
                     if file.position != old_position {
                         if let Some(id) = surface.take() {
@@ -101,10 +138,14 @@ fn run() -> Result<(), String> {
                     for id in stack.take_all() {
                         bus.closed(id, REASON_CLOSED_BY_CALL);
                     }
+                    hover = None;
+                    press = None;
+                    feedback.clear();
                     dirty = true;
                 }
                 ComponentRequest::Quit => return Ok(()),
-                ComponentRequest::Ping => {}
+                ComponentRequest::Ping
+                | ComponentRequest::ShowAnchored { .. } => {}
             }
         }
 
@@ -123,7 +164,9 @@ fn run() -> Result<(), String> {
                     stack.push_with_id(id, replaces, app, title, body, ttl);
                     dirty = true;
                 }
-                bus::Event::Close { id } => dirty |= stack.remove(id),
+                bus::Event::Close { id } => {
+                    dirty |= stack.dismiss(id, Instant::now())
+                }
             }
         }
 
@@ -136,10 +179,18 @@ fn run() -> Result<(), String> {
             dirty = true;
         }
 
+        // 退场动画播完的条目此时才真正移除，卡片列表与表面高度随之收缩。
+        if stack.sweep(Instant::now()) {
+            dirty = true;
+        }
+
         for event in &events {
             match event {
-                Event::Configured { id, width, height } if Some(*id) == surface => {
-                    let engine = take_engine(&mut idle_engine, &mut frame, &file);
+                Event::Configured { id, width, height }
+                    if Some(*id) == surface =>
+                {
+                    let engine =
+                        take_engine(&mut idle_engine, &mut frame, &file);
                     frame = Some(Frame::new(*width, *height, tokens, engine));
                     dirty = true;
                 }
@@ -147,6 +198,54 @@ fn run() -> Result<(), String> {
                     surface = None;
                     park_engine(&mut idle_engine, &mut frame);
                     painted = None;
+                }
+                Event::Input {
+                    id,
+                    event: InputEvent::PointerLeave,
+                } if Some(*id) == surface => {
+                    hover = None;
+                    press = None;
+                    feedback.clear();
+                    dirty = true;
+                }
+                Event::Input {
+                    id,
+                    event: InputEvent::PointerMotion { x, y },
+                } if Some(*id) == surface => {
+                    let target = card::card_at(&cards, *x as f32, *y as f32);
+                    if target != hover {
+                        hover = target;
+                        dirty = true;
+                    }
+                }
+                Event::Input {
+                    id,
+                    event:
+                        InputEvent::PointerButton {
+                            button,
+                            pressed,
+                            x,
+                            y,
+                        },
+                } if Some(*id) == surface => {
+                    if *button == PointerButton::Left {
+                        let target =
+                            card::card_at(&cards, *x as f32, *y as f32);
+                        if *pressed {
+                            press = target;
+                            dirty = true;
+                        } else if let Some(dismissed) = press.take() {
+                            // 在同一张卡片上按下并松开才算点击：按下后拖开再松手
+                            // 不应该误关通知。
+                            if target == Some(dismissed) {
+                                // 点击不立刻移除，而是先播退场动画，卡片淡出滑走后才消失。
+                                stack.dismiss(dismissed, Instant::now());
+                                bus.closed(dismissed, REASON_CLOSED_BY_CALL);
+                                hover = None;
+                            }
+                            dirty = true;
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -158,13 +257,33 @@ fn run() -> Result<(), String> {
             }
             park_engine(&mut idle_engine, &mut frame);
             painted = None;
+            hover = None;
+            press = None;
+            feedback.clear();
+            cards.clear();
+            card_ids.clear();
             continue;
         }
 
-        let cards = match measure(&mut frame, &mut idle_engine, &file, &stack) {
+        cards = match measure(&mut frame, &mut idle_engine, &file, &stack, now)
+        {
             Some(cards) => cards,
             None => continue,
         };
+        // 条目集合变了，按下标索引的进度就会错位到别的卡片上，
+        // 因此直接归零、并把指向已消失条目的悬停 / 按下状态清掉。
+        let ids: Vec<u32> = cards.iter().map(|card| card.id).collect();
+        if ids != card_ids {
+            feedback.clear();
+            if hover.is_some_and(|id| !ids.contains(&id)) {
+                hover = None;
+            }
+            if press.is_some_and(|id| !ids.contains(&id)) {
+                press = None;
+            }
+            card_ids = ids;
+            dirty = true;
+        }
         let height = card::stack_height(&cards, &file);
 
         if needs_layer(&app, surface, height) {
@@ -185,12 +304,26 @@ fn run() -> Result<(), String> {
             width: frame.canvas.width(),
             height: frame.canvas.height(),
             items: stack.signature(),
+            enter: cards
+                .iter()
+                .map(|card| (card.enter * 100.0) as u8)
+                .collect(),
+            leave: cards
+                .iter()
+                .map(|card| (card.leave * 100.0) as u8)
+                .collect(),
+            feedback: (0..cards.len())
+                .map(|index| {
+                    let value = feedback.get(index);
+                    ((value.hover * 100.0) as u8, (value.press * 100.0) as u8)
+                })
+                .collect(),
         };
         if !dirty && painted.as_ref() == Some(&current) {
             continue;
         }
 
-        paint::draw(frame, &file, &cards);
+        paint::draw(frame, &file, &cards, &feedback);
         let pixels = frame.to_argb8888();
         let id = match surface {
             Some(id) => id,
@@ -214,12 +347,27 @@ fn resolve_timeout(file: &NotifyFile, timeout: i32) -> u32 {
 }
 
 /// 下一次唤醒间隔：取最近一条通知的到期时间，并夹在合理区间内。
-fn wait_timeout(stack: &Stack) -> u32 {
-    let now = Instant::now();
+///
+/// 有卡片还在入场动画里、或反馈进度还没收敛时按动画帧率唤醒，动画结束后
+/// 立刻回到事件阻塞，不会退化成固定帧率轮询。
+fn wait_timeout(stack: &Stack, now: Instant, animating: bool) -> u32 {
+    if animating
+        || stack.items().iter().any(|item| {
+            item.leaving.is_some() || card::enter_progress(item, now) < 1.0
+        })
+    {
+        return ANIM_FRAME_MS;
+    }
     let wait = stack
         .time_to_expiry(now)
         .map_or(u64::from(TICK_MS), |left| left.as_millis() as u64);
     wait.clamp(u64::from(MIN_WAIT_MS), u64::from(TICK_MS)) as u32
+}
+
+/// 通知 id 在卡片列表里的下标，用于按位索引反馈进度集。
+fn card_index(cards: &[card::Card], id: Option<u32>) -> Option<usize> {
+    let id = id?;
+    cards.iter().position(|card| card.id == id)
 }
 
 /// 按通知区域当前高度创建 overlay layer。
@@ -229,7 +377,8 @@ fn create_layer(
     height: f32,
 ) -> Result<SurfaceId, String> {
     let options = layer_options(file, height);
-    app.create_layer(&options).map_err(|error| error.to_string())
+    app.create_layer(&options)
+        .map_err(|error| error.to_string())
 }
 
 /// 把派生配置里的位置翻成锚点与边距。
@@ -238,7 +387,9 @@ fn create_layer(
 /// 就够了，不需要计算屏幕宽度。
 fn layer_options(file: &NotifyFile, height: f32) -> LayerOptions {
     let margin = file.margin as i32;
-    let mut options = LayerOptions::notification(file.width, margin);
+    // 卡片四周要留出投影边距，表面宽度因此比配置的卡片宽度大两圈。
+    let width = file.width + (card::SHADOW * 2.0) as u32;
+    let mut options = LayerOptions::notification(width, margin);
     options.height = height.round() as u32;
     match file.position.as_str() {
         "top-left" => {
@@ -310,12 +461,13 @@ fn measure(
     idle: &mut Option<TextEngine>,
     file: &NotifyFile,
     stack: &Stack,
+    now: Instant,
 ) -> Option<Vec<card::Card>> {
     let text = match frame.as_mut() {
         Some(frame) => &mut frame.text,
         None => idle.as_mut()?,
     };
-    Some(card::layout(text, file, stack.items()))
+    Some(card::layout(text, file, stack.items(), now))
 }
 
 #[cfg(test)]
@@ -326,23 +478,61 @@ mod tests {
     #[test]
     fn wait_is_clamped() {
         let stack = Stack::default();
-        assert_eq!(wait_timeout(&stack), TICK_MS);
+        assert_eq!(wait_timeout(&stack, Instant::now(), false), TICK_MS);
     }
 
     #[test]
     fn wait_shrinks_for_near_expiry() {
         let mut stack = Stack::default();
         stack.push("app", "标题", "", 1);
-        assert_eq!(wait_timeout(&stack), MIN_WAIT_MS);
+        // 刚压入的通知还在入场动画里，先按动画帧率唤醒。
+        assert_eq!(wait_timeout(&stack, Instant::now(), false), ANIM_FRAME_MS);
+        // 动画结束后，唤醒间隔回落到到期时间。
+        let later = Instant::now() + Duration::from_millis(card::ENTER_MS);
+        assert_eq!(wait_timeout(&stack, later, false), MIN_WAIT_MS);
     }
 
     #[test]
     fn wait_tracks_expiry_within_bounds() {
         let mut stack = Stack::default();
-        stack.push("app", "标题", "", 200);
-        let wait = wait_timeout(&stack);
+        stack.push("app", "标题", "", 400);
+        // 入场动画结束后还剩 200 ms，唤醒间隔应贴着剩余时长。
+        let later = Instant::now() + Duration::from_millis(card::ENTER_MS);
+        let wait = wait_timeout(&stack, later, false);
         assert!(wait >= MIN_WAIT_MS && wait <= TICK_MS);
-        assert!(wait >= 190 && wait <= 200);
+        assert!(wait >= 180 && wait <= 200, "实际：{wait}");
+    }
+
+    #[test]
+    fn feedback_animation_keeps_frames_coming() {
+        // 入场动画早已结束、也没有限期条目，此时只有反馈动画在跑，
+        // 唤醒间隔必须按动画帧率，否则悬停过渡会一格一格跳。
+        let stack = Stack::default();
+        assert_eq!(wait_timeout(&stack, Instant::now(), true), ANIM_FRAME_MS);
+    }
+
+    #[test]
+    fn card_index_maps_id_to_position() {
+        let file = yl_ui::load_notify();
+        let mut text = yl_ui::text_engine_for(&file.font);
+        let now = Instant::now() + Duration::from_millis(card::ENTER_MS);
+        let first = crate::stack::Notification {
+            id: 4,
+            app: "a".into(),
+            title: "一".into(),
+            body: String::new(),
+            created: Instant::now(),
+            ttl: None,
+            leaving: None,
+        };
+        let mut second = first.clone();
+        second.id = 11;
+        let cards = card::layout(&mut text, &file, &[first, second], now);
+        assert_eq!(card_index(&cards, Some(4)), Some(0));
+        assert_eq!(card_index(&cards, Some(11)), Some(1));
+        // 未知 id 与空指针都不产生下标，反馈集于是全部归零。
+        assert_eq!(card_index(&cards, Some(99)), None);
+        assert_eq!(card_index(&cards, None), None);
     }
 
     #[test]
@@ -356,8 +546,9 @@ mod tests {
     fn wait_is_never_zero() {
         let mut stack = Stack::default();
         stack.push("app", "标题", "", 1);
-        assert!(wait_timeout(&stack) >= MIN_WAIT_MS);
-        assert!(wait_timeout(&stack) <= TICK_MS);
+        let later = Instant::now() + Duration::from_millis(card::ENTER_MS);
+        assert!(wait_timeout(&stack, later, false) >= MIN_WAIT_MS);
+        assert!(wait_timeout(&stack, later, false) <= TICK_MS);
         assert_eq!(Duration::from_millis(0).as_millis(), 0);
     }
 
@@ -404,7 +595,7 @@ mod tests {
             assert_eq!(options.anchors.left, left, "{name} left");
             assert_eq!(options.anchors.right, right, "{name} right");
             assert_eq!(options.height, 120);
-            assert_eq!(options.width, 360);
+            assert_eq!(options.width, 360 + (card::SHADOW * 2.0) as u32);
         }
     }
 

@@ -40,21 +40,41 @@ pub enum ShotTarget {
 /// 音量增减与静音，走 PipeWire 的 `wpctl`。
 pub fn volume(step: VolumeStep) -> anyhow::Result<()> {
     match step {
-        VolumeStep::Up => support::run_quiet("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", "5%+"]),
-        VolumeStep::Down => {
-            support::run_quiet("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"])
-        }
-        VolumeStep::Mute => support::run_quiet("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]),
+        VolumeStep::Up => support::run_quiet(
+            "wpctl",
+            &["set-volume", "@DEFAULT_AUDIO_SINK@", "5%+"],
+        ),
+        VolumeStep::Down => support::run_quiet(
+            "wpctl",
+            &["set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"],
+        ),
+        VolumeStep::Mute => support::run_quiet(
+            "wpctl",
+            &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"],
+        ),
     }
 }
 
 /// 麦克风静音开关与状态查询。
 pub fn mic(step: MicStep) -> anyhow::Result<()> {
     match step {
-        MicStep::Toggle => support::run_quiet("wpctl", &["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"]),
+        MicStep::Toggle => support::run_quiet(
+            "wpctl",
+            &["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"],
+        ),
         MicStep::Status => {
-            let raw = support::run_capture("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"])?;
-            println!("{}", if raw.contains("[MUTED]") { "muted" } else { "unmuted" });
+            let raw = support::run_capture(
+                "wpctl",
+                &["get-volume", "@DEFAULT_AUDIO_SOURCE@"],
+            )?;
+            println!(
+                "{}",
+                if raw.contains("[MUTED]") {
+                    "muted"
+                } else {
+                    "unmuted"
+                }
+            );
             Ok(())
         }
     }
@@ -63,7 +83,9 @@ pub fn mic(step: MicStep) -> anyhow::Result<()> {
 /// 媒体播放控制，走 `playerctl`。
 pub fn media(step: MediaStep) -> anyhow::Result<()> {
     match step {
-        MediaStep::PlayPause => support::run_quiet("playerctl", &["play-pause"]),
+        MediaStep::PlayPause => {
+            support::run_quiet("playerctl", &["play-pause"])
+        }
         MediaStep::Next => support::run_quiet("playerctl", &["next"]),
         MediaStep::Prev => support::run_quiet("playerctl", &["previous"]),
         MediaStep::Status => {
@@ -100,8 +122,11 @@ pub fn brightness(step: BrightStep) -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("没有可用的背光设备"))?;
 
     let dir = entry.path();
-    let max: u32 = fs::read_to_string(dir.join("max_brightness"))?.trim().parse()?;
-    let current: u32 = fs::read_to_string(dir.join("brightness"))?.trim().parse()?;
+    let max: u32 = fs::read_to_string(dir.join("max_brightness"))?
+        .trim()
+        .parse()?;
+    let current: u32 =
+        fs::read_to_string(dir.join("brightness"))?.trim().parse()?;
     let percent = current as f64 / max as f64 * 100.0;
 
     let target = match step {

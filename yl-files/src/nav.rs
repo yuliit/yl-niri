@@ -38,7 +38,12 @@ pub struct Nav {
 }
 
 impl Nav {
-    pub fn new(dir: PathBuf, show_hidden: bool, sort: FileSort, dirs_first: bool) -> Self {
+    pub fn new(
+        dir: PathBuf,
+        show_hidden: bool,
+        sort: FileSort,
+        dirs_first: bool,
+    ) -> Self {
         let mut nav = Self {
             dir,
             entries: Vec::new(),
@@ -69,7 +74,8 @@ impl Nav {
             Err(error) => {
                 self.entries.clear();
                 self.cursor = 0;
-                self.message = Some(format!("无法读取 {}：{error}", self.dir.display()));
+                self.message =
+                    Some(format!("无法读取 {}：{error}", self.dir.display()));
                 false
             }
         }

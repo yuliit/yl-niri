@@ -38,9 +38,10 @@ pub struct Conn {
 impl Conn {
     /// 连接 `DBUS_SESSION_BUS_ADDRESS` 指向的会话总线，并完成 `Hello`。
     pub fn connect_session() -> Result<Self, String> {
-        let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").map_err(|_| {
-            "未设置 DBUS_SESSION_BUS_ADDRESS，无法连接会话总线".to_string()
-        })?;
+        let address =
+            std::env::var("DBUS_SESSION_BUS_ADDRESS").map_err(|_| {
+                "未设置 DBUS_SESSION_BUS_ADDRESS，无法连接会话总线".to_string()
+            })?;
         let stream = connect_address(&address)?;
         stream
             .set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
@@ -157,7 +158,8 @@ impl Conn {
                 Err(Failure::Timeout) => continue,
                 Err(Failure::Closed(error)) => return Err(error),
             };
-            if reply.kind == METHOD_RETURN && reply.reply_serial == Some(serial) {
+            if reply.kind == METHOD_RETURN && reply.reply_serial == Some(serial)
+            {
                 return Ok(());
             }
         }

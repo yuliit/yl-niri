@@ -9,9 +9,10 @@ set -euo pipefail
 
 BIN_DIR="${YL_BIN_DIR:-$HOME/.local/bin}"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 YL_DIR="$CONFIG_HOME/yl-niri"
 NIRI_CONFIG="$CONFIG_HOME/niri/config.kdl"
-BINARIES=(yl yld yl-bar yl-notify yl-panel yl-term yl-lock)
+BINARIES=(yl yld yl-bar yl-dock yl-notify yl-panel yl-term yl-lock)
 
 PURGE=0
 for arg in "$@"; do
@@ -32,7 +33,7 @@ log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 
 # 先停掉正在跑的组件，否则删了二进制它们还在内存里活着。
 if command -v pkill >/dev/null; then
-    for name in yld yl-bar yl-notify; do
+    for name in yld yl-bar yl-dock yl-notify; do
         pkill -x "$name" 2>/dev/null || true
     done
 fi
@@ -41,6 +42,9 @@ log "删除二进制"
 for name in "${BINARIES[@]}"; do
     rm -f "$BIN_DIR/$name"
 done
+
+log "删除启动器条目"
+rm -f "$DATA_HOME/applications"/yl-*.desktop
 
 if [[ -f "$NIRI_CONFIG" ]]; then
     include_line="include \"$YL_DIR/generated/niri.kdl\""

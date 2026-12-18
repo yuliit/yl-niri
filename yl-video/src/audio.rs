@@ -25,7 +25,12 @@ impl Output {
     }
 
     /// 从 `start` 秒开始播放音轨，音量在解码端用滤镜定下。
-    pub fn play(&mut self, path: &Path, start: f64, volume: f64) -> Result<(), String> {
+    pub fn play(
+        &mut self,
+        path: &Path,
+        start: f64,
+        volume: f64,
+    ) -> Result<(), String> {
         self.stop();
         let volume = format!("{:.2}", volume.clamp(0.0, 1.0));
         let rate = RATE.to_string();

@@ -8,10 +8,11 @@ use std::io;
 use std::path::PathBuf;
 
 use crate::color::Rgb;
-use crate::config::{BarBackend, Config};
+use crate::config::{BarBackend, Config, KeyMode};
 use crate::palette::Palette;
 use crate::paths;
 
+pub mod apps;
 pub mod bar;
 pub mod niri;
 pub mod notify;
@@ -72,6 +73,30 @@ pub fn render_all(input: &RenderInput<'_>) -> Vec<GeneratedFile> {
     files
 }
 
+/// 解析 `[keys].mode = "auto"`：主配置自己已有 `binds` 段时只输出 yl 专属键位，
+/// 否则输出完整桌面键位。
+///
+/// 同一份片段既要能追加进原厂配置（不产生重复键位），又要在 yl 接管整份配置时
+/// 提供完整桌面键位，所以判断必须在渲染前做，而不是写死在配置里。
+///
+/// 放在 `yl-core` 而不是命令行：`yld` 热重载时也要渲染，两处必须同源，否则
+/// 命令行与守护进程生成的 `niri.kdl` 会不一致。
+pub fn resolve_key_mode(config: &mut Config) {
+    if config.keys.mode != KeyMode::Auto {
+        return;
+    }
+    let niri_config = paths::config_home().join("niri/config.kdl");
+    let has_binds = paths::read_to_string(&niri_config).is_some_and(|text| {
+        text.lines()
+            .any(|line| line.trim_start().starts_with("binds"))
+    });
+    config.keys.mode = if has_binds {
+        KeyMode::Addon
+    } else {
+        KeyMode::Full
+    };
+}
+
 /// 原子写入全部派生文件。
 pub fn write_all(files: &[GeneratedFile]) -> io::Result<()> {
     paths::ensure_dirs()?;
@@ -81,9 +106,20 @@ pub fn write_all(files: &[GeneratedFile]) -> io::Result<()> {
     Ok(())
 }
 
+/// 写入启动器条目，返回条目数。
+///
+/// 与派生配置一起写：组件清单是静态的，但「装好了却搜不到」这种状态
+/// 只能靠每次渲染都补一遍来避免。
+pub fn write_app_entries() -> io::Result<usize> {
+    apps::write_all()
+}
+
 /// KDL / Waybar 用 `#rrggbbaa` 形式。
 pub(crate) fn hex_a(color: Rgb, alpha: u8) -> String {
-    format!("#{:02x}{:02x}{:02x}{:02x}", color.r, color.g, color.b, alpha)
+    format!(
+        "#{:02x}{:02x}{:02x}{:02x}",
+        color.r, color.g, color.b, alpha
+    )
 }
 
 /// 把十六进制色转成 `rgba(r, g, b, a)`，供 CSS 使用。

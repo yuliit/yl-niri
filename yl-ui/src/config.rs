@@ -37,16 +37,21 @@ impl LoadError {
     }
 }
 
-fn load_file<T: serde::de::DeserializeOwned>(name: &str) -> Result<T, LoadError> {
+fn load_file<T: serde::de::DeserializeOwned>(
+    name: &str,
+) -> Result<T, LoadError> {
     let path = paths::generated_dir().join(name);
     read_parse(&path)
 }
 
-fn read_parse<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, LoadError> {
-    let text = std::fs::read_to_string(path).map_err(|source| LoadError::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
+fn read_parse<T: serde::de::DeserializeOwned>(
+    path: &Path,
+) -> Result<T, LoadError> {
+    let text =
+        std::fs::read_to_string(path).map_err(|source| LoadError::Io {
+            path: path.display().to_string(),
+            source,
+        })?;
     toml::from_str(&text).map_err(|source| LoadError::Parse {
         path: path.display().to_string(),
         source,
@@ -96,7 +101,10 @@ pub fn load_config() -> Config {
                 config
             }
             Err(error) => {
-                eprintln!("[yl-ui] {} 解析失败：{error}，改用默认配置", path.display());
+                eprintln!(
+                    "[yl-ui] {} 解析失败：{error}，改用默认配置",
+                    path.display()
+                );
                 Config::default()
             }
         },
@@ -127,7 +135,9 @@ pub fn palette_from(config: &Config) -> Palette {
     })
 }
 
-fn fallback<T: serde::de::DeserializeOwned>(render: impl Fn(&RenderInput) -> String) -> T {
+fn fallback<T: serde::de::DeserializeOwned>(
+    render: impl Fn(&RenderInput) -> String,
+) -> T {
     let config = Config::default();
     let palette = palette_from(&config);
     let text = render(&RenderInput {

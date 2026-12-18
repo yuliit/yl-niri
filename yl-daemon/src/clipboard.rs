@@ -30,7 +30,8 @@ impl Store {
     /// 落盘会自动建目录。
     pub fn load() -> Self {
         let dir = paths::clip_dir();
-        let history = History::with_entries(read_entries(&dir), clipboard::MAX_ENTRIES);
+        let history =
+            History::with_entries(read_entries(&dir), clipboard::MAX_ENTRIES);
         Self { dir, history }
     }
 
@@ -46,8 +47,9 @@ impl Store {
 
     /// 从系统剪贴板抓取一次，成功时返回一句可以直接给用户看的结果。
     pub fn refresh(&mut self) -> Result<String, String> {
-        let text = paste_system()
-            .ok_or_else(|| String::from("读取系统剪贴板失败：请确认已安装 wl-clipboard"))?;
+        let text = paste_system().ok_or_else(|| {
+            String::from("读取系统剪贴板失败：请确认已安装 wl-clipboard")
+        })?;
         if text.trim().is_empty() {
             return Err(String::from("系统剪贴板是空的"));
         }
@@ -75,7 +77,9 @@ impl Store {
             .get(index)
             .ok_or_else(|| format!("剪贴板历史里没有第 {index} 条记录"))?;
         if !copy_system(&entry.text) {
-            return Err(String::from("写入系统剪贴板失败：请确认已安装 wl-clipboard"));
+            return Err(String::from(
+                "写入系统剪贴板失败：请确认已安装 wl-clipboard",
+            ));
         }
         Ok(format!("已放回剪贴板：{}", clipboard::preview(&entry.text)))
     }
@@ -166,11 +170,7 @@ fn copy_system(text: &str) -> bool {
         Some(mut stdin) => stdin.write_all(text.as_bytes()).is_ok(),
         None => false,
     };
-    written
-        && child
-            .wait()
-            .map(|status| status.success())
-            .unwrap_or(false)
+    written && child.wait().map(|status| status.success()).unwrap_or(false)
 }
 
 /// 当前时间，毫秒精度。取不到系统时间时退回 0：排序会退化，但不会崩。

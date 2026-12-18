@@ -7,6 +7,7 @@
 
 pub mod layout;
 pub mod library;
+pub mod lyrics;
 pub mod meta;
 pub mod paint;
 pub mod player;

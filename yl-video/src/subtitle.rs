@@ -30,7 +30,11 @@ impl Subtitles {
                 cues.push(cue);
             }
         }
-        cues.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
+        cues.sort_by(|a, b| {
+            a.start
+                .partial_cmp(&b.start)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         Self { cues }
     }
 
@@ -167,7 +171,9 @@ mod tests {
 
     #[test]
     fn skips_blocks_without_arrow() {
-        let subs = Subtitles::from_srt("这不是字幕\n\n1\n00:00:01,000 --> 00:00:02,000\n真的\n");
+        let subs = Subtitles::from_srt(
+            "这不是字幕\n\n1\n00:00:01,000 --> 00:00:02,000\n真的\n",
+        );
         assert_eq!(subs.len(), 1);
         assert_eq!(subs.active(1.5), Some("真的"));
     }

@@ -13,7 +13,9 @@ pub fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
     let era = if year >= 0 { year } else { year - 399 } / 400;
     let yoe = year - era * 400;
     let month = i64::from(month);
-    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5
+        + i64::from(day)
+        - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe - 719_468
 }
@@ -92,8 +94,18 @@ impl YearMonth {
     /// 月名，用于标题。
     pub fn month_name(self) -> &'static str {
         const NAMES: [&str; 12] = [
-            "一月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月",
-            "十月", "十一月", "十二月",
+            "一月",
+            "二月",
+            "三月",
+            "四月",
+            "五月",
+            "六月",
+            "七月",
+            "八月",
+            "九月",
+            "十月",
+            "十一月",
+            "十二月",
         ];
         NAMES[(self.month as usize).clamp(1, 12) - 1]
     }
@@ -154,7 +166,10 @@ mod tests {
     fn month_navigation_wraps_year() {
         let december = YearMonth::new(2026, 12);
         assert_eq!(december.next(), YearMonth::new(2027, 1));
-        assert_eq!(YearMonth::new(2026, 1).previous(), YearMonth::new(2025, 12));
+        assert_eq!(
+            YearMonth::new(2026, 1).previous(),
+            YearMonth::new(2025, 12)
+        );
     }
 
     #[test]

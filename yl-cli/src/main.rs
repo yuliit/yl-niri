@@ -99,6 +99,18 @@ enum Command {
     Panel {
         #[arg(value_enum, default_value = "launcher")]
         view: PanelView,
+        /// 浮层右缘距屏幕右缘的距离；与 `--top`、`--screen` 同时给出才贴边
+        #[arg(long)]
+        right: Option<i32>,
+        /// 改成左缘对齐：`--right` 记左缘距屏幕右缘的距离（开始菜单用）
+        #[arg(long)]
+        left: bool,
+        /// 浮层上缘距屏幕顶缘的距离
+        #[arg(long)]
+        top: Option<i32>,
+        /// 屏幕宽度，用来把浮层夹在屏幕内
+        #[arg(long)]
+        screen: Option<i32>,
     },
     /// 锁定屏幕
     Lock,
@@ -109,6 +121,8 @@ enum Command {
     },
     /// 打开系统设置
     Settings,
+    /// 打开任务管理器
+    Monitor,
     /// 打开文本编辑器
     Note {
         /// 要编辑的文件，缺省为新缓冲区
@@ -131,7 +145,8 @@ enum Command {
     },
     /// 录屏控制
     Record {
-        #[arg(value_enum, default_value = "toggle")]
+        /// 缺省只打开录制条；要开始录制需显式写 start / toggle
+        #[arg(value_enum, default_value = "show")]
         action: RecordAction,
     },
     /// 与 yld 守护通信
@@ -151,6 +166,8 @@ enum WallAction {
     Next,
     /// 列出目录中的图片
     List,
+    /// 重新铺一次当前壁纸（画面异常或换过显示器后用）
+    Reapply,
     /// 开关自动轮播
     Auto { enabled: bool },
     /// 设置轮播间隔（分钟，1–1440）
@@ -159,7 +176,8 @@ enum WallAction {
     Order { order: String },
     /// 生成一张程序化简约壁纸
     Generate {
-        /// 风格：aurora / dusk / grid / blocks / dune / mono
+        /// 风格：aurora / dusk / grid / blocks / dune / mist / deepsea /
+        /// rivernight / winter
         #[arg(long, default_value = "aurora")]
         style: String,
         /// 尺寸，形如 3840x2160；缺省取当前最大显示器
@@ -182,7 +200,9 @@ enum NightAction {
     On,
     Off,
     /// 设置色温
-    Temp { kelvin: u32 },
+    Temp {
+        kelvin: u32,
+    },
 }
 
 #[derive(Subcommand)]
@@ -229,7 +249,9 @@ enum BrightAction {
     Up,
     Down,
     /// 设为百分比
-    Set { percent: u32 },
+    Set {
+        percent: u32,
+    },
 }
 
 #[derive(Subcommand)]
@@ -242,6 +264,8 @@ enum ShotAction {
 /// 录屏动作，与 `yl-record` 的 `command` 视图一一对应。
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum RecordAction {
+    /// 只打开录制条，不开始录制
+    Show,
     /// 正在录就停，没在录就开始
     Toggle,
     Start,
@@ -253,6 +277,7 @@ enum RecordAction {
 impl RecordAction {
     fn as_str(self) -> &'static str {
         match self {
+            RecordAction::Show => "show",
             RecordAction::Toggle => "toggle",
             RecordAction::Start => "start",
             RecordAction::Stop => "stop",
@@ -271,28 +296,39 @@ enum IpcAction {
     Power,
     /// 打印已连接的显示器与支持的模式
     Outputs,
+    /// 在深色 / 浅色之间切换主题
+    Theme,
 }
 
-/// `yl-panel` 的四个视图，与 `yl-panel` 的 `View` 一一对应。
+/// `yl-panel` 的七个视图，与 `yl-panel` 的 `View` 一一对应。
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum PanelView {
-    /// 应用启动器
+    /// 应用启动器（居中搜索）
     Launcher,
+    /// 开始菜单（左上角网格 + 搜索）
+    Start,
     /// 日历
     Calendar,
     /// 快捷设置
     Quick,
     /// 剪贴板历史
     Clipboard,
+    /// 音量与麦克风
+    Audio,
+    /// 网络：网卡、连接状态与 IP 地址
+    Network,
 }
 
 impl PanelView {
     fn as_str(self) -> &'static str {
         match self {
             PanelView::Launcher => "launcher",
+            PanelView::Start => "start",
             PanelView::Calendar => "calendar",
             PanelView::Quick => "quick",
             PanelView::Clipboard => "clipboard",
+            PanelView::Audio => "audio",
+            PanelView::Network => "network",
         }
     }
 }
@@ -308,14 +344,21 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Command::Theme { json, wall, palette } => cmd_config::theme(json, wall, palette),
+        Command::Theme {
+            json,
+            wall,
+            palette,
+        } => cmd_config::theme(json, wall, palette),
         Command::Doctor => cmd_config::doctor(),
         Command::Wall { action } => match action {
             WallAction::Set { path } => cmd_state::wall_set(&path),
             WallAction::Next => cmd_state::wall_next(),
             WallAction::List => cmd_state::wall_list(),
+            WallAction::Reapply => cmd_state::wall_reapply(),
             WallAction::Auto { enabled } => cmd_state::wall_rotate(enabled),
-            WallAction::Interval { minutes } => cmd_state::wall_interval(minutes),
+            WallAction::Interval { minutes } => {
+                cmd_state::wall_interval(minutes)
+            }
             WallAction::Order { order } => cmd_state::wall_order(&order),
             WallAction::Generate {
                 style,
@@ -323,7 +366,13 @@ fn main() -> anyhow::Result<()> {
                 seed,
                 out,
                 set,
-            } => cmd_state::wall_generate(&style, size.as_deref(), seed, out.as_deref(), set),
+            } => cmd_state::wall_generate(
+                &style,
+                size.as_deref(),
+                seed,
+                out.as_deref(),
+                set,
+            ),
         },
         Command::Night { action } => match action {
             NightAction::On => cmd_state::night_enabled(true),
@@ -337,9 +386,15 @@ fn main() -> anyhow::Result<()> {
         },
         Command::Display { action } => match action {
             DisplayAction::List => cmd_state::display_list(),
-            DisplayAction::Set { name, mode } => cmd_state::display_set(&name, &mode),
-            DisplayAction::Scale { name, scale } => cmd_state::display_scale(&name, scale),
-            DisplayAction::Hdr { name, state } => cmd_state::display_hdr(&name, &state),
+            DisplayAction::Set { name, mode } => {
+                cmd_state::display_set(&name, &mode)
+            }
+            DisplayAction::Scale { name, scale } => {
+                cmd_state::display_scale(&name, scale)
+            }
+            DisplayAction::Hdr { name, state } => {
+                cmd_state::display_hdr(&name, &state)
+            }
         },
         Command::Audio { action } => match action {
             AudioAction::Up => cmd_sys::volume(cmd_sys::VolumeStep::Up),
@@ -365,10 +420,27 @@ fn main() -> anyhow::Result<()> {
             ShotAction::Region => cmd_sys::ShotTarget::Region,
         }),
         Command::Term { args } => cmd_sys::term(args),
-        Command::Panel { view } => cmd_state::panel(Some(view.as_str().to_string())),
+        Command::Panel {
+            view,
+            right,
+            top,
+            screen,
+            left,
+        } => cmd_state::panel(
+            Some(view.as_str().to_string()),
+            right.zip(top).zip(screen).map(|((right, top), screen)| {
+                yl_ipc::Anchor {
+                    right,
+                    top,
+                    screen,
+                    left,
+                }
+            }),
+        ),
         Command::Lock => cmd_state::lock(),
         Command::Files { path } => cmd_state::files(path),
         Command::Settings => cmd_state::settings(),
+        Command::Monitor => cmd_state::monitor(),
         Command::Note { path } => cmd_state::note(path),
         Command::Pic { path } => cmd_state::pic(path),
         Command::Music { path } => cmd_state::music(path),
@@ -382,13 +454,16 @@ fn main() -> anyhow::Result<()> {
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
                 match response {
                     yl_ipc::Response::Ok { message } => println!("{message}"),
-                    yl_ipc::Response::Error { message } => anyhow::bail!("{message}"),
+                    yl_ipc::Response::Error { message } => {
+                        anyhow::bail!("{message}")
+                    }
                     _ => println!("yld 已退出"),
                 }
                 Ok(())
             }
             IpcAction::Power => cmd_state::ipc_power(),
             IpcAction::Outputs => cmd_state::ipc_outputs(),
+            IpcAction::Theme => cmd_state::ipc_theme(),
         },
         Command::Reload => {
             cmd_config::render(false)?;

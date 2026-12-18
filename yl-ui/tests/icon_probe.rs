@@ -1,0 +1,32 @@
+use yl_ui::geom::Rect;
+use yl_ui::{icon, Canvas, Color};
+
+fn dump(name: &str, draw: impl Fn(&mut Canvas, Rect, Color)) {
+    let mut canvas = Canvas::new(16, 16);
+    draw(&mut canvas, Rect::new(0.0, 0.0, 16.0, 16.0), Color::WHITE);
+    println!("=== {name} ===");
+    for y in 0..16 {
+        let mut line = String::new();
+        for x in 0..16 {
+            let a = canvas.pixel(x, y)[3];
+            line.push(match a {
+                0 => '.',
+                1..=90 => '-',
+                91..=180 => '+',
+                _ => '#',
+            });
+        }
+        println!("{line}");
+    }
+}
+
+#[test]
+fn dump_icons() {
+    dump("bluetooth", icon::bluetooth);
+    dump("panel_tiles", icon::panel_tiles);
+    dump("tray_chip", icon::tray_chip);
+    dump("settings", icon::settings);
+    dump("grid", |c, r, col| {
+        icon::chevron_dir(c, r, (0.0, -1.0), col)
+    });
+}

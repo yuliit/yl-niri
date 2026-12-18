@@ -30,7 +30,8 @@ impl Rotator {
 
     /// 是否到了换图时刻。
     pub fn due(&self, now: Instant) -> bool {
-        self.enabled && now.saturating_duration_since(self.last) >= self.interval
+        self.enabled
+            && now.saturating_duration_since(self.last) >= self.interval
     }
 
     /// 距离下次换图还有多久；未启用轮播时返回 `None`，调用方据此不设超时。

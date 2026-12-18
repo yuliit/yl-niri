@@ -16,7 +16,9 @@ impl std::fmt::Display for WavError {
         match self {
             WavError::NotWav => write!(f, "不是 RIFF/WAVE 文件"),
             WavError::Malformed => write!(f, "WAV 头不完整"),
-            WavError::Unsupported(bits) => write!(f, "不支持的 WAV 采样格式（{bits} 位）"),
+            WavError::Unsupported(bits) => {
+                write!(f, "不支持的 WAV 采样格式（{bits} 位）")
+            }
         }
     }
 }
@@ -64,7 +66,10 @@ impl Pcm {
 }
 
 pub fn decode(bytes: &[u8]) -> Result<Pcm, WavError> {
-    if bytes.len() < 12 || !bytes.starts_with(b"RIFF") || &bytes[8..12] != b"WAVE" {
+    if bytes.len() < 12
+        || !bytes.starts_with(b"RIFF")
+        || &bytes[8..12] != b"WAVE"
+    {
         return Err(WavError::NotWav);
     }
     let mut pos = 12;
@@ -84,9 +89,14 @@ pub fn decode(bytes: &[u8]) -> Result<Pcm, WavError> {
                 return Err(WavError::Malformed);
             }
             let format = u16::from_le_bytes([bytes[body], bytes[body + 1]]);
-            let channels = u16::from_le_bytes([bytes[body + 2], bytes[body + 3]]);
-            let rate =
-                u32::from_le_bytes([bytes[body + 4], bytes[body + 5], bytes[body + 6], bytes[body + 7]]);
+            let channels =
+                u16::from_le_bytes([bytes[body + 2], bytes[body + 3]]);
+            let rate = u32::from_le_bytes([
+                bytes[body + 4],
+                bytes[body + 5],
+                bytes[body + 6],
+                bytes[body + 7],
+            ]);
             let bits = u16::from_le_bytes([bytes[body + 14], bytes[body + 15]]);
             fmt = Some((format, channels, rate, bits));
         } else if id == b"data" {
@@ -121,15 +131,23 @@ pub fn decode(bytes: &[u8]) -> Result<Pcm, WavError> {
     while i + bytes_per_sample <= data.len() {
         let chunk = &data[i..i + bytes_per_sample];
         let sample = match (format, bits) {
-            (3, _) => f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+            (3, _) => {
+                f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
+            }
             (1, 8) => (chunk[0] as f32 - 128.0) / 128.0,
-            (1, 16) => i16::from_le_bytes([chunk[0], chunk[1]]) as f32 / 32_768.0,
+            (1, 16) => {
+                i16::from_le_bytes([chunk[0], chunk[1]]) as f32 / 32_768.0
+            }
             (1, 24) => {
-                (i32::from_le_bytes([chunk[0], chunk[1], chunk[2], 0]) << 8) as f32
+                (i32::from_le_bytes([chunk[0], chunk[1], chunk[2], 0]) << 8)
+                    as f32
                     / 2_147_483_648.0
             }
-            (1, 32) => i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as f32
-                / 2_147_483_648.0,
+            (1, 32) => {
+                i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
+                    as f32
+                    / 2_147_483_648.0
+            }
             _ => return Err(WavError::Unsupported(bits)),
         };
         samples.push(sample.clamp(-1.0, 1.0));
@@ -151,7 +169,13 @@ pub fn decode(bytes: &[u8]) -> Result<Pcm, WavError> {
 mod tests {
     use super::*;
 
-    fn wav_bytes(format: u16, channels: u16, rate: u32, bits: u16, data: &[u8]) -> Vec<u8> {
+    fn wav_bytes(
+        format: u16,
+        channels: u16,
+        rate: u32,
+        bits: u16,
+        data: &[u8],
+    ) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(b"RIFF");
         let riff_size = 4 + 8 + 16 + 8 + data.len() as u32;
@@ -232,7 +256,10 @@ mod tests {
     #[test]
     fn rejects_non_wav_and_bad_headers() {
         assert_eq!(decode(b"ID3\x03\x00\x00"), Err(WavError::NotWav));
-        assert_eq!(decode(b"RIFF\x00\x00\x00\x00WAVE"), Err(WavError::Malformed));
+        assert_eq!(
+            decode(b"RIFF\x00\x00\x00\x00WAVE"),
+            Err(WavError::Malformed)
+        );
     }
 
     #[test]

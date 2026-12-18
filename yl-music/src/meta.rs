@@ -19,6 +19,8 @@ pub struct Tags {
     pub artist: Option<String>,
     pub album: Option<String>,
     pub cover: Option<Cover>,
+    /// 内嵌歌词（ID3 USLT 帧）。可能是带时间戳的 LRC，也可能只是纯文本。
+    pub lyrics: Option<String>,
 }
 
 /// 从文件读取标签；读不到或没有 ID3 头时返回全空。
@@ -61,6 +63,7 @@ pub fn parse(bytes: &[u8]) -> Tags {
             b"TPE1" => tags.artist = text_frame(data),
             b"TALB" => tags.album = text_frame(data),
             b"APIC" => tags.cover = apic_frame(data),
+            b"USLT" => tags.lyrics = uslt_frame(data),
             _ => {}
         }
         pos = body + size;
@@ -198,6 +201,37 @@ fn apic_frame(data: &[u8]) -> Option<Cover> {
     })
 }
 
+/// USLT 帧：编码字节、3 字节语言码、内容描述、正文。
+///
+/// 正文可能是 LRC（带 `[mm:ss.xx]` 时间戳）也可能只是纯文本，这里原样返回，
+/// 由 [`crate::lyrics`] 决定怎么解析。
+fn uslt_frame(data: &[u8]) -> Option<String> {
+    let (&encoding, rest) = data.split_first()?;
+    let rest = rest.get(3..)?;
+    let desc_len = if encoding == 1 || encoding == 2 {
+        let mut i = 0;
+        while i + 1 < rest.len() {
+            if rest[i] == 0 && rest[i + 1] == 0 {
+                break;
+            }
+            i += 2;
+        }
+        (i + 2).min(rest.len())
+    } else {
+        rest.iter()
+            .position(|byte| *byte == 0)
+            .map(|i| i + 1)
+            .unwrap_or(0)
+    };
+    let text = decode_text(encoding, &rest[desc_len.min(rest.len())..]);
+    let trimmed = text.trim_matches('\0').trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,6 +316,20 @@ mod tests {
     }
 
     #[test]
+    fn reads_embedded_lyrics() {
+        let mut payload = vec![3u8];
+        payload.extend_from_slice(b"chi");
+        payload.push(0);
+        payload
+            .extend_from_slice("[00:12.00]第一句\n[00:18.50]第二句".as_bytes());
+        let tags = parse(&id3(&[frame(b"USLT", &payload)]));
+        let lyrics = tags.lyrics.expect("应有歌词");
+        assert!(lyrics.contains("第一句"));
+        assert!(lyrics.contains("[00:18.50]"));
+        assert!(tags.cover.is_none());
+    }
+
+    #[test]
     fn ignores_files_without_id3() {
         assert_eq!(parse(b"RIFF\0\0\0\0WAVE"), Tags::default());
         assert_eq!(parse(&[0u8; 4]), Tags::default());
@@ -289,10 +337,10 @@ mod tests {
 
     #[test]
     fn ignores_truncated_frames() {
-        let mut bytes = id3(&[frame(b"TIT2", &text_payload(3, "abc")), frame(
-            b"TALB",
-            &text_payload(3, "x"),
-        )]);
+        let mut bytes = id3(&[
+            frame(b"TIT2", &text_payload(3, "abc")),
+            frame(b"TALB", &text_payload(3, "x")),
+        ]);
         bytes.truncate(24);
         let tags = parse(&bytes);
         assert_eq!(tags.title.as_deref(), Some("abc"));

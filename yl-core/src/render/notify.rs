@@ -74,7 +74,8 @@ pub fn render(input: &RenderInput<'_>) -> String {
         colors: colors(input.palette),
     };
 
-    let body = toml::to_string_pretty(&file).unwrap_or_else(|e| format!("# 序列化失败：{e}\n"));
+    let body = toml::to_string_pretty(&file)
+        .unwrap_or_else(|e| format!("# 序列化失败：{e}\n"));
     format!("{GENERATED_HEADER}{body}")
 }
 
@@ -108,8 +109,11 @@ mod tests {
 
     #[test]
     fn backend_name_is_kebab_case() {
-        assert!(rendered(NotifyBackend::YlNotify, 3).contains("backend = \"yl-notify\""));
-        assert!(rendered(NotifyBackend::Fnott, 3).contains("backend = \"fnott\""));
+        assert!(rendered(NotifyBackend::YlNotify, 3)
+            .contains("backend = \"yl-notify\""));
+        assert!(
+            rendered(NotifyBackend::Fnott, 3).contains("backend = \"fnott\"")
+        );
     }
 
     #[test]

@@ -14,6 +14,7 @@ use std::os::unix::io::RawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 /// 子进程终端环境。
 pub struct Pty {
@@ -25,9 +26,15 @@ pub struct Pty {
 
 impl Pty {
     /// 起一个子进程并接上 PTY。
-    pub fn spawn(program: &str, args: &[String], cols: usize, rows: usize) -> io::Result<Self> {
-        let cprogram = CString::new(program)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "程序名含 NUL"))?;
+    pub fn spawn(
+        program: &str,
+        args: &[String],
+        cols: usize,
+        rows: usize,
+    ) -> io::Result<Self> {
+        let cprogram = CString::new(program).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "程序名含 NUL")
+        })?;
         let cargs: Vec<CString> = args
             .iter()
             .map(|arg| CString::new(arg.as_str()).unwrap_or_default())
@@ -40,7 +47,8 @@ impl Pty {
         let program_key = CString::new("TERM_PROGRAM").unwrap();
         let program_value = CString::new("yl-term").unwrap();
 
-        let mut argv: Vec<*const libc::c_char> = Vec::with_capacity(cargs.len() + 2);
+        let mut argv: Vec<*const libc::c_char> =
+            Vec::with_capacity(cargs.len() + 2);
         argv.push(cprogram.as_ptr());
         for arg in &cargs {
             argv.push(arg.as_ptr());
@@ -169,7 +177,8 @@ impl Pty {
     /// 子进程是否已退出；退出时返回退出码。
     pub fn try_exit(&mut self) -> Option<i32> {
         let mut status: libc::c_int = 0;
-        let result = unsafe { libc::waitpid(self.pid, &mut status, libc::WNOHANG) };
+        let result =
+            unsafe { libc::waitpid(self.pid, &mut status, libc::WNOHANG) };
         if result <= 0 {
             return None;
         }
@@ -186,9 +195,31 @@ impl Pty {
 impl Drop for Pty {
     fn drop(&mut self) {
         unsafe {
-            libc::kill(self.pid, libc::SIGHUP);
             let mut status: libc::c_int = 0;
-            libc::waitpid(self.pid, &mut status, 0);
+            // 已经被 `try_exit` 回收过就别再发信号：pid 可能已经复用给别的进程。
+            if libc::waitpid(self.pid, &mut status, libc::WNOHANG) != 0 {
+                libc::close(self.master);
+                return;
+            }
+            // 子进程是 `setsid` 出来的会话首领，进程组号等于 pid，所以按组发
+            // 信号能连带它派生的 `vim`、`htop` 一起收走。
+            libc::kill(-self.pid, libc::SIGHUP);
+            // 被作业控制停住的进程收不到挂断信号，`SIGCONT` 先把它叫醒。
+            libc::kill(-self.pid, libc::SIGCONT);
+            // 交互式 shell 有可能忽略挂断信号，因此只等 150ms：超时就强杀。
+            // 关窗格的路径在主线程上，绝不能在这里无限期阻塞。
+            let deadline = Instant::now() + Duration::from_millis(150);
+            loop {
+                if libc::waitpid(self.pid, &mut status, libc::WNOHANG) != 0 {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    libc::kill(-self.pid, libc::SIGKILL);
+                    libc::waitpid(self.pid, &mut status, 0);
+                    break;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
             libc::close(self.master);
         }
     }
@@ -205,7 +236,9 @@ pub struct Reader {
 impl Reader {
     pub fn new(master: RawFd) -> io::Result<Self> {
         let mut fds = [0 as libc::c_int; 2];
-        let ok = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) };
+        let ok = unsafe {
+            libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC)
+        };
         if ok != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -233,14 +266,22 @@ impl Reader {
                         continue;
                     }
                     let read = unsafe {
-                        libc::read(master, buf.as_mut_ptr() as *mut libc::c_void, buf.len())
+                        libc::read(
+                            master,
+                            buf.as_mut_ptr() as *mut libc::c_void,
+                            buf.len(),
+                        )
                     };
                     if read > 0 {
                         if let Ok(mut queue) = thread_shared.lock() {
                             queue.extend_from_slice(&buf[..read as usize]);
                         }
                         unsafe {
-                            libc::write(wake_write, b"x".as_ptr() as *const libc::c_void, 1);
+                            libc::write(
+                                wake_write,
+                                b"x".as_ptr() as *const libc::c_void,
+                                1,
+                            );
                         }
                     } else if read == 0 {
                         break;
@@ -276,7 +317,11 @@ impl Reader {
         let mut buf = [0u8; 64];
         loop {
             let read = unsafe {
-                libc::read(self.wake_read, buf.as_mut_ptr() as *mut libc::c_void, buf.len())
+                libc::read(
+                    self.wake_read,
+                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.len(),
+                )
             };
             if read <= 0 {
                 break;
@@ -312,28 +357,30 @@ fn set_nonblocking(fd: RawFd) -> io::Result<()> {
     if flags < 0 {
         return Err(io::Error::last_os_error());
     }
-    let ok = unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    let ok =
+        unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
     if ok < 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
 }
 
-/// 同时等两个 fd，返回是否至少有一个可读。
-pub fn poll_pair(first: RawFd, second: RawFd, timeout_ms: i32) -> bool {
-    let mut pfds = [
-        libc::pollfd {
-            fd: first,
+/// 同时等多个 fd（Wayland 连接、PTY 唤醒、IPC 唤醒），任一可读即返回。
+///
+/// 三者合并进同一次 `poll`，所以静止时进程只挂在一个阻塞点上，
+/// 任意一路有事件都能立刻醒来，不需要固定频率轮询。
+pub fn poll_many(fds: &[RawFd], timeout_ms: i32) -> bool {
+    let mut pfds: Vec<libc::pollfd> = fds
+        .iter()
+        .map(|&fd| libc::pollfd {
+            fd,
             events: libc::POLLIN,
             revents: 0,
-        },
-        libc::pollfd {
-            fd: second,
-            events: libc::POLLIN,
-            revents: 0,
-        },
-    ];
-    let ready = unsafe { libc::poll(pfds.as_mut_ptr(), 2, timeout_ms) };
+        })
+        .collect();
+    let ready = unsafe {
+        libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, timeout_ms)
+    };
     ready > 0
 }
 

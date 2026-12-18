@@ -17,13 +17,17 @@ use yl_core::png::{self, Image};
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
 use yl_ui::{
-    load_config, palette_from, text_engine_for, Color, Frame, Shape, TextEngine, Tokens,
+    load_config, palette_from, text_engine_for, Canvas, Color, FeedbackSet,
+    Frame, MotionSpec, Shape, Slide, TextEngine, Tokens, TypeScale,
 };
-use yl_wayland::{App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions};
+use yl_wayland::{
+    App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions,
+};
 
 use crate::audio::{self, Output};
 use crate::layout::{self, Control, Layout, Tab};
 use crate::library::{self, Format, Queue, Track};
+use crate::lyrics::{self, Lyrics};
 use crate::meta;
 use crate::paint::{self, Scene};
 use crate::player::{clock, Advance, PlayState, Player};
@@ -43,11 +47,17 @@ const SEEK_STEP: f64 = 5.0;
 const VOLUME_STEP: f32 = 0.05;
 /// 滚轮一格滚动的行数。
 const SCROLL_STEP: i64 = 3;
+/// 唱片转速：一圈 10 秒。真黑胶 33⅓ 转/分约 1.8 秒一圈，照着转会让人眼晕，
+/// 这里放慢到「看得出在转、又不抢注意力」的节奏。
+const DISC_SPIN_DEG_PER_SEC: f32 = 36.0;
+/// 歌词滚动的平滑时间常数：约 0.35 秒滑到当前行，慢到看得见、快到不拖沓。
+const LYRIC_SMOOTH_SEC: f32 = 0.35;
 
 struct MusicApp {
     config: yl_core::config::Config,
     tokens: Tokens,
     shape: Shape,
+    scale: TypeScale,
     font: String,
     size: (u32, u32),
     player: Player,
@@ -61,8 +71,31 @@ struct MusicApp {
     pcm: Option<wav::Pcm>,
     fed: usize,
     drag_progress: bool,
+    hover_close: bool,
+    hover_tab: Option<Tab>,
+    hover_control: Option<Control>,
+    hover_row: Option<usize>,
+    pressed_control: Option<Control>,
+    pressed_row: Option<usize>,
+    /// 顶部条目按下进度：`0` 是关闭按钮，`1..` 是标签（与 `Tab::ALL` 对齐）。
+    pressed_top: Option<usize>,
+    top_fb: FeedbackSet,
+    bar_fb: FeedbackSet,
+    row_fb: FeedbackSet,
+    /// 标签栏选中指示的滑动位置，单位是「第几项」，可能是小数。
+    tab_slide: Slide,
     file_mode: bool,
     audio_ok: bool,
+    /// 唱片当前转角（度，顺时针）。播放时按真实时间累加，暂停即停。
+    spin: f32,
+    /// 当前曲目的歌词。切歌时整体替换，不会残留上一首。
+    lyrics: Lyrics,
+    /// 正在唱的行；`None` 表示前奏或纯文本歌词。
+    lyric_line: Option<usize>,
+    /// 平滑后的滚动中心（单位：行，可为小数），逐帧向当前行靠拢。
+    lyric_scroll: f32,
+    /// 预烘的整窗玻璃底图。只有尺寸或令牌变了才重建。
+    backdrop: Option<Canvas>,
     quit: bool,
 }
 
@@ -70,7 +103,9 @@ impl MusicApp {
     fn new() -> Self {
         let config = load_config();
         let palette = palette_from(&config);
-        let tokens = Tokens::from_palette(&palette);
+        let tokens =
+            Tokens::from_palette(&palette).frosted(paint::WINDOW_ALPHA);
+        let motion = MotionSpec::from_config(&config.motion);
         let mut app = Self {
             tab: tab_from_view(config.music.view),
             spectrum: Spectrum::new(
@@ -79,7 +114,11 @@ impl MusicApp {
             ),
             accent: tokens.primary,
             tokens,
-            shape: Shape::from_bar(config.bar.island_radius, config.bar.chip_radius),
+            shape: Shape::from_bar(
+                config.bar.island_radius,
+                config.bar.chip_radius,
+            ),
+            scale: TypeScale::from_base(config.bar.font_size),
             font: config.bar.font.clone(),
             config,
             size: (WIDTH, HEIGHT),
@@ -91,10 +130,29 @@ impl MusicApp {
             pcm: None,
             fed: 0,
             drag_progress: false,
+            hover_close: false,
+            hover_tab: None,
+            hover_control: None,
+            hover_row: None,
+            pressed_control: None,
+            pressed_row: None,
+            pressed_top: None,
+            top_fb: FeedbackSet::new(motion),
+            bar_fb: FeedbackSet::new(motion),
+            row_fb: FeedbackSet::new(motion),
+            tab_slide: Slide::new(motion),
             file_mode: false,
             audio_ok: false,
+            spin: 0.0,
+            lyrics: Lyrics::default(),
+            lyric_line: None,
+            lyric_scroll: 0.0,
+            backdrop: None,
             quit: false,
         };
+        app.rebuild_backdrop();
+        // 启动时的标签直接落到当前位置，不播一次滑动。
+        app.tab_slide.snap_to(app.tab.index() as f32);
         let root = paths::expand_tilde(&app.config.music.library);
         app.rescan(&root);
         if let Some(arg) = std::env::args().nth(1) {
@@ -107,16 +165,40 @@ impl MusicApp {
         layout::compute(self.size.0 as f32, self.size.1 as f32)
     }
 
+    /// 重建整窗玻璃底图。玻璃只取决于尺寸与令牌，两者不变就不必重算。
+    fn rebuild_backdrop(&mut self) {
+        self.backdrop = Some(yl_ui::widget::glass_backdrop(
+            self.size.0,
+            self.size.1,
+            &self.tokens,
+            paint::WINDOW_ALPHA,
+            paint::WINDOW_GRAIN,
+        ));
+    }
+
     fn reload(&mut self) {
         self.config = load_config();
         let palette = palette_from(&self.config);
-        self.tokens = Tokens::from_palette(&palette);
-        self.shape = Shape::from_bar(self.config.bar.island_radius, self.config.bar.chip_radius);
+        self.tokens =
+            Tokens::from_palette(&palette).frosted(paint::WINDOW_ALPHA);
+        self.shape = Shape::from_bar(
+            self.config.bar.island_radius,
+            self.config.bar.chip_radius,
+        );
         self.font = self.config.bar.font.clone();
         self.spectrum = Spectrum::new(
             self.config.music.spectrum_bars as usize,
             self.config.music.spectrum_decay as f32,
         );
+        let motion = MotionSpec::from_config(&self.config.motion);
+        self.top_fb = FeedbackSet::new(motion);
+        self.bar_fb = FeedbackSet::new(motion);
+        self.row_fb = FeedbackSet::new(motion);
+        // 动效配置可能变了，指示器直接落到当前标签，避免重建后再滑一遍。
+        self.tab_slide = Slide::new(motion);
+        self.tab_slide.snap_to(self.tab.index() as f32);
+        // 令牌换了，玻璃底图必须跟着重烘。
+        self.rebuild_backdrop();
         let root = paths::expand_tilde(&self.config.music.library);
         self.rescan(&root);
     }
@@ -164,8 +246,12 @@ impl MusicApp {
         self.file_mode = false;
         self.fed = 0;
         self.cover = None;
+        self.lyrics = Lyrics::default();
+        self.lyric_line = None;
+        self.lyric_scroll = 0.0;
         self.spectrum.reset();
-        self.tokens = Tokens::from_palette(&palette_from(&self.config));
+        self.tokens = Tokens::from_palette(&palette_from(&self.config))
+            .frosted(paint::WINDOW_ALPHA);
         self.accent = self.tokens.primary;
 
         let Some(track) = self.player.track() else {
@@ -175,6 +261,22 @@ impl MusicApp {
         let format = track.format;
 
         let tags = meta::read(&path);
+        // 歌词优先取 ID3 内嵌的 USLT，其次取同目录同名的 .lrc。
+        let lyrics = tags
+            .lyrics
+            .as_deref()
+            .map(Lyrics::parse)
+            .filter(|lyrics| !lyrics.is_empty())
+            .or_else(|| {
+                lyrics::sidecar(&path)
+                    .map(|text| Lyrics::parse(&text))
+                    .filter(|lyrics| !lyrics.is_empty())
+            });
+        if let Some(lyrics) = lyrics {
+            self.lyrics = lyrics;
+            // 新歌的第一帧就直接落在正确的那一行，不从第一句滚过来。
+            self.sync_lyrics(0.0);
+        }
         if let Some(track) = self.player.queue.track_mut() {
             if let Some(title) = tags.title.clone() {
                 track.title = title;
@@ -209,7 +311,10 @@ impl MusicApp {
                         self.player.queue.set_current_duration(pcm.duration());
                         self.pcm = Some(pcm);
                     }
-                    None => self.message = Some(format!("无法解码 {}", path.display())),
+                    None => {
+                        self.message =
+                            Some(format!("无法解码 {}", path.display()))
+                    }
                 }
             }
             _ => self.file_mode = true,
@@ -230,7 +335,8 @@ impl MusicApp {
             hsv.rotated(120.0).to_rgb().to_hex(),
             hsv.rotated(240.0).to_rgb().to_hex(),
         ];
-        self.tokens = Tokens::from_palette(&palette_from(&config));
+        self.tokens = Tokens::from_palette(&palette_from(&config))
+            .frosted(paint::WINDOW_ALPHA);
         self.accent = self.tokens.primary;
     }
 
@@ -244,7 +350,9 @@ impl MusicApp {
             let path = track.path.clone();
             match self.output.play_file(&path, self.player.volume()) {
                 Ok(()) => self.audio_ok = true,
-                Err(error) => self.message = Some(audio::describe_error(&error)),
+                Err(error) => {
+                    self.message = Some(audio::describe_error(&error))
+                }
             }
             return;
         }
@@ -256,7 +364,8 @@ impl MusicApp {
         match self.output.start(rate, channels) {
             Ok(()) => {
                 self.audio_ok = true;
-                let start = ((self.player.position() * rate as f64) as usize).min(frames);
+                let start = ((self.player.position() * rate as f64) as usize)
+                    .min(frames);
                 self.fed = start;
                 self.pump_audio();
             }
@@ -266,14 +375,18 @@ impl MusicApp {
 
     /// 把「当前位置 + 预读量」之前的样本写进管道。
     fn pump_audio(&mut self) {
-        if self.player.state() != PlayState::Playing || self.file_mode || !self.audio_ok {
+        if self.player.state() != PlayState::Playing
+            || self.file_mode
+            || !self.audio_ok
+        {
             return;
         }
         let Some(pcm) = self.pcm.as_ref() else {
             return;
         };
         let rate = pcm.rate.max(1) as f64;
-        let target = (((self.player.position() + AUDIO_LEAD) * rate) as usize).min(pcm.frames);
+        let target = (((self.player.position() + AUDIO_LEAD) * rate) as usize)
+            .min(pcm.frames);
         if target <= self.fed {
             return;
         }
@@ -291,26 +404,31 @@ impl MusicApp {
         }
     }
 
-    /// 用当前位置之前的单声道样本刷新频谱。
-    fn update_spectrum(&mut self) {
+    /// 用当前位置之前的单声道样本刷新频谱；`dt` 是真实帧间隔。
+    fn update_spectrum(&mut self, dt: f64) {
+        let dt = dt as f32;
         let Some(pcm) = self.pcm.as_ref() else {
-            self.spectrum.idle();
+            self.spectrum.idle_dt(dt);
             return;
         };
         let rate = pcm.rate.max(1);
-        let end = ((self.player.position() * rate as f64) as usize).min(pcm.frames);
+        let end =
+            ((self.player.position() * rate as f64) as usize).min(pcm.frames);
         let start = end.saturating_sub(FFT_SIZE);
         if end - start < FFT_SIZE / 2 {
-            self.spectrum.idle();
+            self.spectrum.idle_dt(dt);
             return;
         }
         let mono = pcm.mono(start, end);
-        self.spectrum.update(&mono, rate);
+        self.spectrum.update_dt(&mono, rate, dt);
     }
 
     /// 推进一帧；返回是否还有动画（播放或频谱未收敛）。
     fn tick(&mut self, dt: f64) -> bool {
         if self.player.state() == PlayState::Playing {
+            // 唱片跟着真实时间转：暂停就停在原地，切歌、拖动进度都不会让
+            // 盘面跳一下——角度是独立累加的，不挂在播放位置上。
+            self.spin = (self.spin + dt as f32 * DISC_SPIN_DEG_PER_SEC) % 360.0;
             match self.player.advance(dt) {
                 Advance::TrackChanged => self.load_current(),
                 Advance::Finished => {
@@ -320,15 +438,38 @@ impl MusicApp {
                 }
                 _ => {}
             }
+            self.sync_lyrics(dt);
             if self.file_mode && self.audio_ok && !self.output.active() {
                 self.advance_file();
             }
             self.pump_audio();
-            self.update_spectrum();
+            self.update_spectrum(dt);
         } else {
-            self.spectrum.idle();
+            self.spectrum.idle_dt(dt as f32);
+            // 暂停时不做滚动动画，直接落到当前行：否则在换行途中按下暂停，
+            // 歌词会停在半行高度上，而静止状态下又不会再有帧来把它补完。
+            self.sync_lyrics(0.0);
         }
         self.player.state() == PlayState::Playing || !self.spectrum.is_silent()
+    }
+
+    /// 按播放进度定位当前歌词行，并把滚动位置平滑过去。
+    ///
+    /// `dt` 为 0 时直接落到目标：切歌、暂停中拖动进度都不该看到滚动过程。
+    fn sync_lyrics(&mut self, dt: f64) {
+        let target = self.lyrics.active(self.player.position());
+        self.lyric_line = target;
+        let goal = target.map(|index| index as f32).unwrap_or(0.0);
+        if dt <= 0.0 {
+            self.lyric_scroll = goal;
+            return;
+        }
+        // 指数趋近，与帧率无关：帧间隔变了，滑到目标的时间也不变。
+        let k = 1.0 - (-dt as f32 / LYRIC_SMOOTH_SEC).exp();
+        self.lyric_scroll += (goal - self.lyric_scroll) * k;
+        if (goal - self.lyric_scroll).abs() < 0.02 {
+            self.lyric_scroll = goal;
+        }
     }
 
     /// 非 WAV 格式由外部进程播放，进程退出即视为放完。
@@ -388,7 +529,8 @@ impl MusicApp {
     fn toggle_shuffle(&mut self) -> bool {
         let on = !self.player.queue.shuffle();
         self.player.queue.set_shuffle(on);
-        self.message = Some(format!("{}随机", if on { "开启" } else { "关闭" }));
+        self.message =
+            Some(format!("{}随机", if on { "开启" } else { "关闭" }));
         true
     }
 
@@ -413,6 +555,8 @@ impl MusicApp {
         if !self.player.seek(delta) {
             return false;
         }
+        // 拖动进度是「跳」，歌词直接落到目标行，不滑过中间那些句子。
+        self.sync_lyrics(0.0);
         self.message = None;
         if self.player.state() == PlayState::Playing {
             self.start_audio();
@@ -425,8 +569,9 @@ impl MusicApp {
         if duration <= 0.0 {
             return;
         }
-        self.player
-            .set_position(fraction as f64 * duration);
+        self.player.set_position(fraction as f64 * duration);
+        // 拖进度条也是「跳」：暂停时没有下一帧来补，歌词必须当场对齐。
+        self.sync_lyrics(0.0);
         self.message = None;
         if self.player.state() == PlayState::Playing {
             self.start_audio();
@@ -494,7 +639,24 @@ impl MusicApp {
         }
         let (x, y) = (x as f32, y as f32);
         let layout = self.layout();
+        self.pressed_control = layout::control_at(&layout, x, y);
+        self.pressed_row = if self.tab == Tab::List {
+            layout::row_at(&layout, x, y)
+        } else {
+            None
+        };
+        self.pressed_top = if layout::close_at(&layout, x, y) {
+            Some(0)
+        } else {
+            layout::tab_at(&layout, x, y)
+                .and_then(|tab| Tab::ALL.iter().position(|item| *item == tab))
+                .map(|index| index + 1)
+        };
 
+        if layout::close_at(&layout, x, y) {
+            self.quit = true;
+            return true;
+        }
         if let Some(tab) = layout::tab_at(&layout, x, y) {
             if tab == self.tab {
                 return false;
@@ -522,18 +684,41 @@ impl MusicApp {
         false
     }
 
-    fn on_motion(&mut self, x: f64, _y: f64) -> bool {
-        if !self.drag_progress {
-            return false;
-        }
+    fn on_motion(&mut self, x: f64, y: f64) -> bool {
         let layout = self.layout();
-        self.seek_to(layout::progress_at(&layout, x as f32));
-        true
+        let (x, y) = (x as f32, y as f32);
+        let close = layout::close_at(&layout, x, y);
+        let tab = layout::tab_at(&layout, x, y);
+        let control = layout::control_at(&layout, x, y);
+        let row = if self.tab == Tab::List {
+            layout::row_at(&layout, x, y)
+        } else {
+            None
+        };
+        let changed = close != self.hover_close
+            || tab != self.hover_tab
+            || control != self.hover_control
+            || row != self.hover_row;
+        self.hover_close = close;
+        self.hover_tab = tab;
+        self.hover_control = control;
+        self.hover_row = row;
+        if self.drag_progress {
+            self.seek_to(layout::progress_at(&layout, x));
+            return true;
+        }
+        changed
     }
 
     fn on_release(&mut self) -> bool {
-        let was = self.drag_progress;
+        let was = self.drag_progress
+            || self.pressed_control.is_some()
+            || self.pressed_row.is_some()
+            || self.pressed_top.is_some();
         self.drag_progress = false;
+        self.pressed_control = None;
+        self.pressed_row = None;
+        self.pressed_top = None;
         was
     }
 
@@ -551,7 +736,8 @@ impl MusicApp {
         if self.tab == Tab::List {
             let visible = layout::visible_rows(&self.layout()).max(1);
             let max = self.player.queue.len().saturating_sub(visible);
-            let next = (self.scroll as i64 + step * SCROLL_STEP).clamp(0, max as i64) as usize;
+            let next = (self.scroll as i64 + step * SCROLL_STEP)
+                .clamp(0, max as i64) as usize;
             if next == self.scroll {
                 return false;
             }
@@ -573,7 +759,9 @@ impl MusicApp {
             Some(track) if !track.album.is_empty() => {
                 format!("{} · {}", track.album, track.format.label())
             }
-            Some(track) => format!("{} · {}", track.file_name(), track.format.label()),
+            Some(track) => {
+                format!("{} · {}", track.file_name(), track.format.label())
+            }
             None => String::from("把音频放进曲库目录"),
         }
     }
@@ -585,7 +773,11 @@ impl MusicApp {
             .iter()
             .map(|track| {
                 let sub = if track.duration > 0.0 {
-                    format!("{} · {}", track.format.label(), clock(track.duration))
+                    format!(
+                        "{} · {}",
+                        track.format.label(),
+                        clock(track.duration)
+                    )
                 } else {
                     String::from(track.format.label())
                 };
@@ -594,17 +786,25 @@ impl MusicApp {
             .collect()
     }
 
-    fn scene<'a>(&'a self, title: &'a str, subtitle: &'a str, rows: &'a [(String, String)]) -> Scene<'a> {
+    fn scene<'a>(
+        &'a self,
+        title: &'a str,
+        subtitle: &'a str,
+        rows: &'a [(String, String)],
+    ) -> Scene<'a> {
         Scene {
             tokens: &self.tokens,
             shape: &self.shape,
+            scale: self.scale,
             layout: self.layout(),
             tab: self.tab,
+            tab_slide: self.tab_slide.value(),
             title,
             subtitle,
             state: self.player.state(),
             progress: self.player.progress(),
             position: self.player.position(),
+            spin: self.spin,
             duration: self.player.duration(),
             volume: self.player.volume(),
             bars: self.spectrum.bars(),
@@ -616,8 +816,58 @@ impl MusicApp {
             repeat: self.player.repeat(),
             accent: self.accent,
             cover: self.cover.as_ref(),
+            lyrics: &self.lyrics,
+            lyric_line: self.lyric_line,
+            lyric_scroll: self.lyric_scroll,
             message: self.message.as_deref(),
+            close: self.top_fb.get(0),
+            tabs_hover: self.top_fb.hover().get(1..).unwrap_or(&[]),
+            tabs_press: self.top_fb.press().get(1..).unwrap_or(&[]),
+            controls: &self.bar_fb,
+            row_feedback: &self.row_fb,
+            backdrop: self.backdrop.as_ref(),
         }
+    }
+
+    /// 把指针落点推给各进度集，返回是否还有过渡在跑。
+    fn sync_feedback(&mut self, now: Instant) -> bool {
+        let hovered = if self.hover_close {
+            Some(0)
+        } else {
+            self.hover_tab
+                .and_then(|tab| Tab::ALL.iter().position(|item| *item == tab))
+                .map(|index| index + 1)
+        };
+        let top = self.top_fb.sync(
+            Tab::ALL.len() + 1,
+            hovered,
+            self.pressed_top,
+            now,
+        );
+
+        let hovered_control = self.hover_control.and_then(|control| {
+            Control::ALL.iter().position(|item| *item == control)
+        });
+        let pressed_control = self.pressed_control.and_then(|control| {
+            Control::ALL.iter().position(|item| *item == control)
+        });
+        let bar = self.bar_fb.sync(
+            Control::ALL.len(),
+            hovered_control,
+            pressed_control,
+            now,
+        );
+
+        let rows = if self.tab == Tab::List {
+            layout::visible_rows(&self.layout())
+        } else {
+            0
+        };
+        let row = self
+            .row_fb
+            .sync(rows, self.hover_row, self.pressed_row, now);
+        let tab = self.tab_slide.sync(self.tab.index() as f32, now);
+        top || bar || row || tab
     }
 }
 
@@ -625,6 +875,7 @@ fn tab_from_view(view: MusicView) -> Tab {
     match view {
         MusicView::Vinyl => Tab::Vinyl,
         MusicView::Spectrum => Tab::Spectrum,
+        MusicView::Lyrics => Tab::Lyrics,
         MusicView::List => Tab::List,
     }
 }
@@ -632,9 +883,88 @@ fn tab_from_view(view: MusicView) -> Tab {
 fn next_tab(tab: Tab) -> Tab {
     match tab {
         Tab::Vinyl => Tab::Spectrum,
-        Tab::Spectrum => Tab::List,
+        Tab::Spectrum => Tab::Lyrics,
+        Tab::Lyrics => Tab::List,
         Tab::List => Tab::Vinyl,
     }
+}
+
+/// 比较两帧预乘 ARGB 像素，返回「确实变了」的包围盒 `(x, y, 宽, 高)`。
+///
+/// 返回 `None` 表示没法比较（缓冲比声明的尺寸短），调用方按整帧提交；
+/// 返回空矩形表示两帧完全一致，这次提交可以直接跳过。
+///
+/// 逐行先比一整行：没变的行直接跳过，静止画面（只有一两个控件在动）几乎
+/// 不花时间。有差异的行再从两端向中间找第一个不同的像素，并按 4 像素一档
+/// 粗扫——宽窗口左侧那一大片没动的区域不会被逐像素走一遍。
+fn frame_damage(
+    previous: &[u8],
+    current: &[u8],
+    width: u32,
+    height: u32,
+) -> Option<(i32, i32, i32, i32)> {
+    let stride = width as usize * 4;
+    let cols = width as usize;
+    let len = stride * height as usize;
+    if previous.len() < len || current.len() < len || len == 0 {
+        return None;
+    }
+    let mut first_row: Option<usize> = None;
+    let mut last_row = 0usize;
+    for row in 0..height as usize {
+        let start = row * stride;
+        if previous[start..start + stride] != current[start..start + stride] {
+            if first_row.is_none() {
+                first_row = Some(row);
+            }
+            last_row = row;
+        }
+    }
+    let Some(first_row) = first_row else {
+        return Some((0, 0, 0, 0));
+    };
+    let mut min_x = cols;
+    let mut max_x = 0usize;
+    for row in first_row..=last_row {
+        let start = row * stride;
+        let mut lo = 0usize;
+        while lo + 4 <= cols
+            && previous[start + lo * 4..start + lo * 4 + 16]
+                == current[start + lo * 4..start + lo * 4 + 16]
+        {
+            lo += 4;
+        }
+        while lo < cols
+            && previous[start + lo * 4..start + lo * 4 + 4]
+                == current[start + lo * 4..start + lo * 4 + 4]
+        {
+            lo += 1;
+        }
+        if lo == cols {
+            continue;
+        }
+        let mut hi = cols;
+        while hi >= lo + 4
+            && previous[start + (hi - 4) * 4..start + hi * 4]
+                == current[start + (hi - 4) * 4..start + hi * 4]
+        {
+            hi -= 4;
+        }
+        while hi > lo
+            && previous[start + (hi - 1) * 4..start + hi * 4]
+                == current[start + (hi - 1) * 4..start + hi * 4]
+        {
+            hi -= 1;
+        }
+        min_x = min_x.min(lo);
+        max_x = max_x.max(hi - 1);
+    }
+    Some((
+        min_x as i32,
+        first_row as i32,
+        (max_x + 1 - min_x) as i32,
+        (last_row + 1 - first_row) as i32,
+    ))
 }
 
 pub fn run() -> ExitCode {
@@ -651,12 +981,19 @@ fn main_loop() -> Result<(), String> {
     let mut state = MusicApp::new();
     let mut app = App::connect().map_err(|error| error.to_string())?;
     let listener = Listener::spawn(Component::Music);
+    app.set_wake_fd(listener.wake_fd());
 
     let mut surface: Option<SurfaceId> = None;
     let mut frame: Option<Frame> = None;
     let mut engine: Option<TextEngine> = Some(text_engine_for(&state.font));
     let mut dirty = true;
     let mut last = Instant::now();
+    // 提交缓冲复用：每帧 6MB 的 ARGB 数据不必反复分配再释放。
+    let mut pixels = Vec::new();
+    // 上一帧已经提交出去的像素：用来算出「这一帧到底改了哪块」。
+    // 和 `pixels` 逐帧交换，两边都是整帧缓冲，交换本身零拷贝。
+    let mut shown = Vec::new();
+    let mut shown_size = (0u32, 0u32);
 
     loop {
         if surface.is_none() {
@@ -674,9 +1011,8 @@ fn main_loop() -> Result<(), String> {
             match request {
                 ComponentRequest::Reload => {
                     state.reload();
-                    engine = Some(text_engine_for(&state.font));
                     if let Some(frame) = frame.as_mut() {
-                        frame.tokens = state.tokens;
+                        frame.restyle(state.tokens, &state.font);
                     }
                     dirty = true;
                 }
@@ -686,19 +1022,32 @@ fn main_loop() -> Result<(), String> {
                         dirty = true;
                     }
                 }
-                ComponentRequest::Quit | ComponentRequest::Hide => return Ok(()),
-                ComponentRequest::Ping => {}
+                ComponentRequest::Quit | ComponentRequest::Hide => {
+                    return Ok(())
+                }
+                ComponentRequest::Ping
+                | ComponentRequest::ShowAnchored { .. } => {}
             }
         }
 
         for event in &events {
             match event {
-                Event::Configured { id, width, height } if Some(*id) == surface => {
+                Event::Configured { id, width, height }
+                    if Some(*id) == surface =>
+                {
                     state.size = (*width, *height);
-                    let text = engine
-                        .take()
-                        .unwrap_or_else(|| text_engine_for(&state.font));
-                    frame = Some(Frame::new(*width, *height, state.tokens, text));
+                    state.rebuild_backdrop();
+                    frame = Some(yl_ui::reuse_frame(
+                        frame.take(),
+                        *width,
+                        *height,
+                        state.tokens,
+                        || {
+                            engine
+                                .take()
+                                .unwrap_or_else(|| text_engine_for(&state.font))
+                        },
+                    ));
                     dirty = true;
                 }
                 Event::Closed { id } if Some(*id) == surface => return Ok(()),
@@ -725,7 +1074,20 @@ fn main_loop() -> Result<(), String> {
                         },
                 } if Some(*id) == surface => {
                     dirty |= if *pressed {
-                        state.on_click(*button, *x, *y)
+                        // 顶栏空白处按下即请求拖动：交给合成器接管之后，
+                        // 这次按下不再当成界面点击处理。
+                        if *button == PointerButton::Left
+                            && layout::title_at(
+                                &state.layout(),
+                                *x as f32,
+                                *y as f32,
+                            )
+                        {
+                            let _ = app.start_move(*id);
+                            false
+                        } else {
+                            state.on_click(*button, *x, *y)
+                        }
                     } else {
                         state.on_release()
                     };
@@ -743,7 +1105,8 @@ fn main_loop() -> Result<(), String> {
         let now = Instant::now();
         let dt = now.saturating_duration_since(last).as_secs_f64();
         last = now;
-        let animating = state.tick(dt);
+        let mut animating = state.tick(dt);
+        animating |= state.sync_feedback(now);
 
         let Some(frame) = frame.as_mut() else {
             continue;
@@ -763,14 +1126,25 @@ fn main_loop() -> Result<(), String> {
         let scene = state.scene(&title, &subtitle, &rows);
         paint::draw(&mut frame.canvas, &mut frame.text, &scene);
 
-        let pixels = frame.to_argb8888();
+        frame.canvas.to_argb8888_premultiplied_into(&mut pixels);
         let width = frame.canvas.width();
         let height = frame.canvas.height();
         let Some(id) = surface else {
             continue;
         };
-        app.commit_frame(id, &pixels, width, height)
+        // 只有和上一帧尺寸一致时才有比较的意义；否则整帧重提交。
+        let comparable =
+            shown_size == (width, height) && shown.len() == pixels.len();
+        let damage = if comparable {
+            frame_damage(&shown, &pixels, width, height)
+        } else {
+            None
+        };
+        app.commit_frame_damaged(id, &pixels, width, height, damage)
             .map_err(|error| error.to_string())?;
+        // 换到下一帧的写入缓冲：旧的一帧变成「上一帧」，全程零拷贝。
+        std::mem::swap(&mut shown, &mut pixels);
+        shown_size = (width, height);
 
         if state.quit {
             return Ok(());
@@ -788,18 +1162,21 @@ fn open_surface(app: &mut App) -> Result<SurfaceId, String> {
 mod tests {
     use super::*;
     use std::path::Path;
+    use std::time::Duration;
     use yl_core::config::Config;
 
     fn test_app() -> MusicApp {
         let config = Config::default();
         let palette = palette_from(&config);
         let tokens = Tokens::from_palette(&palette);
-        let mut track = Track::from_path(Path::new("a.wav")).expect("合法扩展名");
+        let mut track =
+            Track::from_path(Path::new("a.wav")).expect("合法扩展名");
         track.duration = 100.0;
         MusicApp {
             config,
             tokens,
             shape: Shape::from_bar(16, 12),
+            scale: TypeScale::from_base(13),
             font: String::from("sans"),
             size: (WIDTH, HEIGHT),
             player: Player::new(Queue::new(vec![track])),
@@ -813,8 +1190,24 @@ mod tests {
             pcm: None,
             fed: 0,
             drag_progress: false,
+            hover_close: false,
+            hover_tab: None,
+            hover_control: None,
+            hover_row: None,
+            pressed_control: None,
+            pressed_row: None,
+            pressed_top: None,
+            top_fb: FeedbackSet::new(MotionSpec::still()),
+            bar_fb: FeedbackSet::new(MotionSpec::still()),
+            row_fb: FeedbackSet::new(MotionSpec::still()),
+            tab_slide: Slide::new(MotionSpec::still()),
             file_mode: false,
             audio_ok: false,
+            spin: 0.0,
+            lyrics: Lyrics::default(),
+            lyric_line: None,
+            lyric_scroll: 0.0,
+            backdrop: None,
             quit: false,
         }
     }
@@ -827,6 +1220,21 @@ mod tests {
         assert_eq!(app.player.state(), PlayState::Playing);
         assert!(app.on_key(57, true));
         assert_eq!(app.player.state(), PlayState::Paused);
+    }
+
+    #[test]
+    fn disc_spin_advances_only_while_playing() {
+        let mut app = test_app();
+        assert!(app.on_key(57, true));
+        app.tick(0.5);
+        let spun = app.spin;
+        assert!(
+            (spun - 0.5 * DISC_SPIN_DEG_PER_SEC).abs() < 1e-3,
+            "播放时唱片应转起来：{spun}"
+        );
+        assert!(app.on_key(57, true));
+        app.tick(0.5);
+        assert_eq!(app.spin, spun, "暂停后唱片应停在原地");
     }
 
     #[test]
@@ -854,6 +1262,94 @@ mod tests {
     }
 
     #[test]
+    fn tab_indicator_slides_between_tabs() {
+        let mut app = test_app();
+        // 测试环境关掉动画，指示器应立刻落到目标标签。
+        app.tab = Tab::Spectrum;
+        app.sync_feedback(Instant::now());
+        assert_eq!(app.tab_slide.value(), 1.0, "关掉动画时指示器立刻到位");
+    }
+
+    #[test]
+    fn tab_indicator_animates_towards_target() {
+        let mut app = test_app();
+        let config = Config::default();
+        app.tab_slide = Slide::new(MotionSpec::from_config(&config.motion));
+        app.tab_slide.snap_to(0.0);
+        app.tab = Tab::Lyrics;
+        let start = Instant::now();
+        assert!(app.sync_feedback(start), "切页后应请求帧");
+        let mut now = start;
+        let mut middle = 0.0;
+        for _ in 0..10 {
+            now += Duration::from_millis(16);
+            app.sync_feedback(now);
+            middle = app.tab_slide.value();
+        }
+        assert!(
+            middle > 0.0 && middle < 2.0,
+            "约 160ms 后应仍在两项之间：{middle}"
+        );
+    }
+
+    #[test]
+    fn lyrics_highlight_follows_position() {
+        let mut app = test_app();
+        app.lyrics = Lyrics::parse("[00:05.00]第一句\n[00:40.00]第二句");
+        app.sync_lyrics(0.0);
+        assert_eq!(app.lyric_line, None, "前奏阶段不高亮");
+        assert!(app.player.seek(10.0));
+        app.sync_lyrics(0.0);
+        assert_eq!(app.lyric_line, Some(0));
+        assert!(app.player.seek(35.0));
+        app.sync_lyrics(0.0);
+        assert_eq!(app.lyric_line, Some(1));
+    }
+
+    #[test]
+    fn lyrics_scroll_smooths_instead_of_jumping() {
+        let mut app = test_app();
+        app.lyrics = Lyrics::parse("[00:00.00]一\n[00:30.00]二\n[00:60.00]三");
+        app.sync_lyrics(0.0);
+        assert_eq!(app.lyric_line, Some(0));
+        assert!(app.player.seek(65.0));
+        app.sync_lyrics(0.05);
+        assert_eq!(app.lyric_line, Some(2));
+        assert!(
+            app.lyric_scroll > 0.0 && app.lyric_scroll < 2.0,
+            "应逐帧靠近而不是瞬移：{}",
+            app.lyric_scroll
+        );
+        // 足够长的帧间隔后应收敛到目标行，不留残余偏移。
+        app.sync_lyrics(2.0);
+        assert!((app.lyric_scroll - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pausing_settles_lyric_scroll() {
+        let mut app = test_app();
+        app.lyrics = Lyrics::parse("[00:00.00]一\n[00:30.00]二");
+        assert!(app.on_key(57, true), "先进入播放");
+        app.player.set_position(31.0);
+        app.tick(0.05);
+        assert!(app.lyric_scroll < 1.0, "换行中应还在滚动");
+        assert!(app.on_key(57, true), "暂停");
+        app.tick(0.05);
+        assert!((app.lyric_scroll - 1.0).abs() < 1e-6, "暂停后应落到当前行");
+    }
+
+    #[test]
+    fn seeking_while_paused_snaps_lyrics() {
+        let mut app = test_app();
+        app.lyrics = Lyrics::parse("[00:05.00]一\n[00:70.00]二");
+        app.sync_lyrics(0.0);
+        assert_eq!(app.lyric_line, None);
+        app.seek_to(0.8);
+        assert_eq!(app.lyric_line, Some(1), "暂停拖动后应立刻高亮新的一句");
+        assert!((app.lyric_scroll - 1.0).abs() < 1e-6, "不应停在半路");
+    }
+
+    #[test]
     fn progress_click_seeks_proportionally() {
         let mut app = test_app();
         let layout = app.layout();
@@ -871,7 +1367,8 @@ mod tests {
     #[test]
     fn row_click_selects_track() {
         let mut app = test_app();
-        let mut second = Track::from_path(Path::new("b.wav")).expect("合法扩展名");
+        let mut second =
+            Track::from_path(Path::new("b.wav")).expect("合法扩展名");
         second.duration = 10.0;
         app.player.queue = Queue::new(vec![
             Track::from_path(Path::new("a.wav")).expect("合法扩展名"),
@@ -885,6 +1382,53 @@ mod tests {
             rect.center_y() as f64
         ));
         assert_eq!(app.player.queue.index(), 1);
+    }
+
+    #[test]
+    fn hover_moves_top_bar_progress() {
+        let mut app = test_app();
+        let rects = layout::tab_rects(&app.layout());
+        let (_, rect) = rects[2];
+        assert!(app.on_motion(rect.center_x() as f64, rect.center_y() as f64));
+        app.sync_feedback(Instant::now());
+        assert_eq!(app.top_fb.get(3).hover, 1.0, "第三个标签应完全悬停");
+        assert_eq!(app.top_fb.get(0).hover, 0.0, "关闭按钮不应被点亮");
+    }
+
+    #[test]
+    fn press_marks_tab_until_release() {
+        let mut app = test_app();
+        let (_, rect) = layout::tab_rects(&app.layout())[1];
+        assert!(app.on_click(
+            PointerButton::Left,
+            rect.center_x() as f64,
+            rect.center_y() as f64
+        ));
+        assert_eq!(app.pressed_top, Some(2), "第二个标签槽位应为 2");
+        app.sync_feedback(Instant::now());
+        assert_eq!(app.top_fb.get(2).press, 1.0);
+        assert!(app.on_release());
+        assert_eq!(app.pressed_top, None);
+        app.sync_feedback(Instant::now());
+        assert_eq!(app.top_fb.get(2).press, 0.0);
+    }
+
+    #[test]
+    fn press_marks_control_until_release() {
+        let mut app = test_app();
+        let (_, rect) = layout::control_rects(&app.layout())[1];
+        assert!(app.on_click(
+            PointerButton::Left,
+            rect.center_x() as f64,
+            rect.center_y() as f64
+        ));
+        assert_eq!(app.pressed_control, Some(Control::Play));
+        app.sync_feedback(Instant::now());
+        assert_eq!(app.bar_fb.get(1).press, 1.0);
+        assert!(app.on_release());
+        assert_eq!(app.pressed_control, None);
+        app.sync_feedback(Instant::now());
+        assert_eq!(app.bar_fb.get(1).press, 0.0);
     }
 
     #[test]
@@ -919,5 +1463,33 @@ mod tests {
         assert!(!app.tick(0.1));
         app.on_key(57, true);
         assert!(app.tick(0.1));
+    }
+
+    #[test]
+    fn frame_damage_reports_nothing_for_identical_frames() {
+        let previous = vec![0u8; 8 * 6 * 4];
+        let current = previous.clone();
+        assert_eq!(
+            frame_damage(&previous, &current, 8, 6),
+            Some((0, 0, 0, 0)),
+            "完全一致时不该有脏区"
+        );
+    }
+
+    #[test]
+    fn frame_damage_bounds_the_changed_pixels() {
+        let previous = vec![0u8; 8 * 6 * 4];
+        let mut current = previous.clone();
+        // 改 (2,1) 与 (5,3)：包围盒应是 x=2..6、y=1..4
+        current[(1 * 8 + 2) * 4] = 1;
+        current[(3 * 8 + 5) * 4] = 1;
+        assert_eq!(frame_damage(&previous, &current, 8, 6), Some((2, 1, 4, 3)));
+    }
+
+    #[test]
+    fn frame_damage_rejects_short_buffers() {
+        let previous = vec![0u8; 8 * 6 * 4];
+        let current = vec![0u8; 8 * 6 * 4 - 4];
+        assert_eq!(frame_damage(&previous, &current, 8, 6), None);
     }
 }

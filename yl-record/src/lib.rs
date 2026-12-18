@@ -6,10 +6,11 @@
 //! - [`naming`]：输出文件名与重名序号，纯字符串处理，可单测；
 //! - [`layout`]：HUD 几何与按钮命中检测，可单测；
 //! - [`paint`]：把状态画成一帧，可单测；
-//! - `capture` / `app`：`wf-recorder` 子进程与 Wayland 窗口，仅 Unix。
+//! - [`native`]：自研采集后端，`zwlr_screencopy_v1` 抓帧、`ffmpeg` 编码；
+//! - `capture` / `app`：后端选择与 Wayland 窗口，仅 Unix。
 //!
-//! 采集不引第三方 crate：画面交给 `wf-recorder`，音频交给它的 `-a` 参数；
-//! 停止时发 `SIGINT` 让容器正常收尾，暂停时发 `SIGSTOP` / `SIGCONT`。
+//! 默认后端不需要任何外部录屏工具：自己连合成器抓帧，原始帧经管道送进
+//! 系统的 `ffmpeg`。`wf-recorder` 仅作为可选的兼容后端保留。
 
 pub mod layout;
 pub mod naming;
@@ -20,3 +21,5 @@ pub mod session;
 pub mod app;
 #[cfg(unix)]
 pub mod capture;
+#[cfg(unix)]
+pub mod native;

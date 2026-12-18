@@ -4,6 +4,7 @@
 //! 翻译成发给 `yld` 的 IPC 请求。这样磁贴的定义可以完全单测，而真正的
 //! 副作用集中在一处。
 
+use yl_core::wallgen::Style;
 use yl_ipc::Status;
 
 /// 磁贴点击后的动作。
@@ -11,12 +12,12 @@ use yl_ipc::Status;
 pub enum Action {
     /// 切换夜间色温。
     ToggleNight,
-    /// 切到壁纸目录里的下一张。
-    NextWallpaper,
-    /// 重新应用当前壁纸。
-    ReapplyWallpaper,
-    /// 重新渲染派生配置并热重载全部组件。
-    ReloadConfig,
+    /// 展开壁纸菜单：九种内置风格一行一张，点哪张切哪张。
+    WallpaperMenu,
+    /// 打开电源菜单：锁屏、重启、关机。
+    PowerMenu,
+    /// 在深色 / 浅色之间切换主题并重渲染派生配置。
+    ToggleTheme,
     /// 刷新剪贴板索引。
     RefreshClipboard,
     /// 重新读取守护进程状态。
@@ -73,13 +74,13 @@ impl Quick {
             Tile {
                 label: "壁纸".into(),
                 value: wallpaper,
-                action: Action::NextWallpaper,
+                action: Action::WallpaperMenu,
                 active: false,
             },
             Tile {
-                label: "重新应用".into(),
-                value: "当前壁纸".into(),
-                action: Action::ReapplyWallpaper,
+                label: "电源".into(),
+                value: "锁屏 / 重启 / 关机".into(),
+                action: Action::PowerMenu,
                 active: false,
             },
             Tile {
@@ -88,7 +89,7 @@ impl Quick {
                     true => "深色".into(),
                     false => "浅色".into(),
                 },
-                action: Action::ReloadConfig,
+                action: Action::ToggleTheme,
                 active: self.dark,
             },
             Tile {
@@ -109,11 +110,19 @@ impl Quick {
 
 /// 壁纸路径只留文件名，避免磁贴里塞一条长路径。
 fn short_name(path: &str) -> String {
-    let name = path
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(path)
-        .trim();
+    // 程序化壁纸在状态里是 `generated:<风格>`，磁贴显示中文名；认不出的
+    // 字面量原样露出，至少能让人知道配置里写的是什么。
+    if let Some(style) = path.strip_prefix("generated:") {
+        let name = style.trim();
+        return match name.is_empty() {
+            true => "未设置".into(),
+            false => match Style::parse(name) {
+                Some(style) => style.label().to_string(),
+                None => name.to_string(),
+            },
+        };
+    }
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path).trim();
     match name.is_empty() {
         true => "未设置".into(),
         false => name.to_string(),
@@ -151,12 +160,13 @@ mod tests {
         let quick = Quick::from_status(&status());
         let tiles = quick.tiles();
         assert_eq!(tiles.len(), 6);
-        let actions: Vec<Action> = tiles.iter().map(|tile| tile.action).collect();
+        let actions: Vec<Action> =
+            tiles.iter().map(|tile| tile.action).collect();
         for action in [
             Action::ToggleNight,
-            Action::NextWallpaper,
-            Action::ReapplyWallpaper,
-            Action::ReloadConfig,
+            Action::WallpaperMenu,
+            Action::PowerMenu,
+            Action::ToggleTheme,
             Action::RefreshClipboard,
             Action::RefreshStatus,
         ] {
@@ -182,6 +192,13 @@ mod tests {
     fn wallpaper_shows_basename() {
         let quick = Quick::from_status(&status());
         assert_eq!(quick.tiles()[1].value, "night.png");
+    }
+
+    #[test]
+    fn generated_wallpaper_shows_style_label() {
+        assert_eq!(short_name("generated:winter"), "冬日小镇");
+        assert_eq!(short_name("generated:"), "未设置");
+        assert_eq!(short_name("generated:nope"), "nope");
     }
 
     #[test]

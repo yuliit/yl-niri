@@ -157,6 +157,11 @@ pub struct LayerOptions {
     pub margin: Margin,
     /// 是否预留空间（状态栏要让 niri 把工作区让出来）。
     pub exclusive: bool,
+    /// 预留的工作区高度，0 表示等于表面高度。
+    ///
+    /// 表面比可见部分大时用得上：Dock 顶部留了一圈透明区域给悬停图标
+    /// 放大，那部分不该让 niri 把工作区也往上缩。
+    pub reserved: u32,
     pub keyboard: Keyboard,
     /// 命名空间，合成器日志里能看到，也用于规则匹配。
     pub namespace: String,
@@ -175,12 +180,33 @@ impl Default for LayerOptions {
             exclusive: false,
             keyboard: Keyboard::None,
             namespace: String::from("yl"),
+            reserved: 0,
             output: None,
         }
     }
 }
 
 impl LayerOptions {
+    /// 覆盖键盘交互级别。
+    ///
+    /// 默认值是按「窗口是什么」定死的（启动器独占、状态栏不碰键盘），
+    /// 但同一个浮层会切换视图：需要打字的视图独占键盘，只靠鼠标操作的
+    /// 视图改成按需抓取，这样点到别处键盘焦点会回到窗口，浮层收到
+    /// `Leave` 就能自己收起。
+    pub fn with_keyboard(mut self, keyboard: Keyboard) -> Self {
+        self.keyboard = keyboard;
+        self
+    }
+
+    /// 覆盖预留的工作区高度。
+    ///
+    /// 默认预留的就是整个表面，但表面可以比可见内容大——多出来的透明
+    /// 部分是给动画留的空间，不该算进工作区。
+    pub fn with_reserved(mut self, reserved: u32) -> Self {
+        self.reserved = reserved;
+        self
+    }
+
     /// 顶栏：贴顶、左右拉满、固定高度、预留空间。
     pub fn top_bar(height: u32, margin_top: i32, margin_side: i32) -> Self {
         Self {
@@ -192,6 +218,7 @@ impl LayerOptions {
             exclusive: true,
             keyboard: Keyboard::None,
             namespace: String::from("yl-bar"),
+            reserved: 0,
             output: None,
         }
     }
@@ -207,6 +234,7 @@ impl LayerOptions {
             exclusive: false,
             keyboard: Keyboard::None,
             namespace: String::from("yl-wall"),
+            reserved: 0,
             output: None,
         }
     }
@@ -222,6 +250,56 @@ impl LayerOptions {
             exclusive: false,
             keyboard: Keyboard::None,
             namespace: String::from("yl-notify"),
+            reserved: 0,
+            output: None,
+        }
+    }
+
+    /// 底部应用栏：贴底、水平居中、固定尺寸、预留底部空间。
+    ///
+    /// 只锚定 `BOTTOM` 不锚左右：layer-shell 规定这种情况由合成器水平居中，
+    /// 于是 Dock 的宽度只由图标数量决定，换显示器不用重算位置。预留空间是
+    /// 刻意的——最大化窗口会停在 Dock 上方，不会把这一条整片盖住。
+    pub fn dock(width: u32, height: u32, margin_bottom: i32) -> Self {
+        Self {
+            layer: Layer::Top,
+            anchors: Anchors::BOTTOM,
+            width,
+            height,
+            margin: Margin::new(0, 0, margin_bottom, 0),
+            exclusive: true,
+            keyboard: Keyboard::None,
+            namespace: String::from("yl-dock"),
+            reserved: 0,
+            output: None,
+        }
+    }
+
+    /// 自动隐藏的底部应用栏：位置与 [`dock`](Self::dock) 相同，但不预留
+    /// 空间——表面只在指针扫到屏幕底边时才存在，收起后窗口可以盖到最底。
+    pub fn dock_autohide(width: u32, height: u32, margin_bottom: i32) -> Self {
+        Self {
+            exclusive: false,
+            ..Self::dock(width, height, margin_bottom)
+        }
+    }
+
+    /// Dock 的底部热区：贴底拉满宽度的一条细带，只用来接指针事件。
+    ///
+    /// 收起状态下 Dock 表面并不存在，没有地方接收「鼠标扫到底边」这件事；
+    /// 这条透明细带就是那块始终在场的感应区。高度只有几像素，铺满宽度，
+    /// 不预留空间，因此不影响窗口布局。
+    pub fn dock_hot_zone(height: u32) -> Self {
+        Self {
+            layer: Layer::Top,
+            anchors: Anchors::BOTTOM.with(Anchors::HORIZONTAL),
+            width: 0,
+            height,
+            margin: Margin::default(),
+            exclusive: false,
+            keyboard: Keyboard::None,
+            namespace: String::from("yl-dock-hot"),
+            reserved: 0,
             output: None,
         }
     }
@@ -240,6 +318,81 @@ impl LayerOptions {
             exclusive: false,
             keyboard: Keyboard::Exclusive,
             namespace: String::from("yl-panel"),
+            reserved: 0,
+            output: None,
+        }
+    }
+
+    /// 贴边弹出的浮层：右上角锚定，由调用方给出距顶、距右的距离。
+    ///
+    /// 锚点取右上角而不是左上角，是因为状态栏的图标都排在右边；浮层右边缘
+    /// 对齐被点击的图标，点哪个就从哪个下面掉出来，与 Windows 11 的托盘
+    /// 面板行为一致。
+    pub fn panel_at(
+        width: u32,
+        height: u32,
+        margin_right: i32,
+        margin_top: i32,
+    ) -> Self {
+        Self {
+            layer: Layer::Overlay,
+            anchors: Anchors::TOP.with(Anchors::RIGHT),
+            width,
+            height,
+            margin: Margin::new(margin_top, margin_right, 0, 0),
+            exclusive: false,
+            keyboard: Keyboard::Exclusive,
+            namespace: String::from("yl-panel"),
+            reserved: 0,
+            output: None,
+        }
+    }
+
+    /// 贴边弹出的浮层：左上角锚定，由调用方给出距顶、距左的距离。
+    ///
+    /// 与 [`panel_at`](Self::panel_at) 只差对齐的那条边：开始菜单从左上角
+    /// 的标题下面掉出来，左缘必须对齐标题，右缘对齐会把它推到屏幕中间。
+    pub fn panel_at_left(
+        width: u32,
+        height: u32,
+        margin_left: i32,
+        margin_top: i32,
+    ) -> Self {
+        Self {
+            layer: Layer::Overlay,
+            anchors: Anchors::TOP.with(Anchors::LEFT),
+            width,
+            height,
+            margin: Margin::new(margin_top, 0, 0, margin_left),
+            exclusive: false,
+            keyboard: Keyboard::Exclusive,
+            namespace: String::from("yl-panel"),
+            reserved: 0,
+            output: None,
+        }
+    }
+
+    /// 应用托盘浮层：右上角、固定尺寸、挂在状态栏下方。
+    ///
+    /// 与 [`panel_at`](Self::panel_at) 的差别在键盘级别：托盘浮层用
+    /// `OnDemand`，点它才拿焦点，不点就不抢正在输入的窗口的键盘；而被点过
+    /// 之后，用户再点别处就会来一条 [`Event::FocusLost`]，浮层据此收起。
+    pub fn tray_flyout(
+        width: u32,
+        height: u32,
+        margin_right: i32,
+        margin_top: i32,
+    ) -> Self {
+        Self {
+            layer: Layer::Overlay,
+            anchors: Anchors::TOP.with(Anchors::RIGHT),
+            width,
+            height,
+            margin: Margin::new(margin_top, margin_right, 0, 0),
+            exclusive: false,
+            keyboard: Keyboard::OnDemand,
+            namespace: String::from("yl-bar-tray"),
+            reserved: 0,
             output: None,
         }
     }
@@ -255,6 +408,7 @@ impl LayerOptions {
             exclusive: false,
             keyboard: Keyboard::Exclusive,
             namespace: String::from("yl-term"),
+            reserved: 0,
             output: None,
         }
     }
@@ -270,6 +424,7 @@ impl LayerOptions {
             exclusive: false,
             keyboard: Keyboard::Exclusive,
             namespace: String::from("yl-lock"),
+            reserved: 0,
             output: None,
         }
     }
@@ -356,6 +511,37 @@ impl Default for OutputInfo {
     }
 }
 
+/// 一个工作区的可读信息。
+///
+/// 由 `ext-workspace-v1` 的 `ext_workspace_handle_v1` 事件累积而来，只在
+/// `done` 时整体下发一次，因此上层拿到的永远是一致快照。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkspaceInfo {
+    /// 合成器给出的稳定标识，点选工作区时用它回传。
+    pub id: String,
+    /// 显示名，通常就是序号。
+    pub name: String,
+    /// 是否处于激活状态（用户正看着它）。
+    pub active: bool,
+    /// 是否请求注意（窗口紧急）。
+    pub urgent: bool,
+    /// 是否被隐藏（例如在别的 output 上）。
+    pub hidden: bool,
+    /// 合成器是否允许客户端激活它；不允许时不该画成可点。
+    pub can_activate: bool,
+    /// 排序位置的第一轴（网格的 x）：优先用合成器给的坐标，没有时退回序号名。
+    pub position: i32,
+    /// 排序位置的第二轴（网格的 y）。niri 的工作区是竖排的，只比 x 会把
+    /// 上下两行判成同一个位置，于是胶囊按对象号乱序。
+    pub position_y: i32,
+    /// 本次连接内的稳定标识，取自 wayland 对象号。
+    ///
+    /// 不能依赖协议里的 `id` 事件：合成器只在较高版本才下发它，niri 在
+    /// 版本 1 下根本不发，所有工作区的 `id` 都会是空串。回传对象号既能
+    /// 精确定位到那个工作区，也不受版本影响。
+    pub serial: u32,
+}
+
 /// 指针按键的抽象值。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointerButton {
@@ -433,11 +619,18 @@ pub enum Event {
     LockFinished,
     /// 某个表面上的输入。
     Input { id: SurfaceId, event: InputEvent },
+    /// 键盘焦点被别的表面抢走了。
+    ///
+    /// 浮层类界面（面板、快捷设置）靠这条事件实现「点到别处就收起」：
+    /// 独占键盘的 layer 一丢焦点，就说明用户已经去操作别的窗口了。
+    FocusLost { id: SurfaceId },
     /// 用户已连续空闲至少 `seconds` 秒。`seconds` 就是订阅时给出的阈值，
     /// 因此收到这条事件即可直接当作「空闲时长 ≥ seconds」使用，不必自己计时。
     IdleTimeout { seconds: u32 },
     /// 用户恢复活动，空闲计时归零。
     Activity,
+    /// 工作区列表或状态发生变化。
+    WorkspacesChanged { workspaces: Vec<WorkspaceInfo> },
 }
 
 /// Wayland 层的错误。
@@ -474,6 +667,48 @@ mod tests {
         assert_eq!(options.margin.left, 12);
         assert!(options.anchors.stretches_horizontally());
         assert_eq!(options.height, 38);
+    }
+
+    #[test]
+    fn dock_options_hang_at_bottom() {
+        let options = LayerOptions::dock(454, 78, 8);
+        assert!(options.exclusive);
+        assert!(options.anchors.bottom);
+        assert!(!options.anchors.left && !options.anchors.right);
+        assert!(!options.anchors.stretches_horizontally());
+        assert_eq!(options.margin.bottom, 8);
+        assert_eq!(options.width, 454);
+        assert_eq!(options.height, 78);
+    }
+
+    #[test]
+    fn dock_autohide_reserves_no_space() {
+        let options = LayerOptions::dock_autohide(454, 76, 8);
+        assert!(!options.exclusive);
+        assert!(options.anchors.bottom);
+        assert_eq!(options.margin.bottom, 8);
+    }
+
+    #[test]
+    fn dock_hot_zone_stretches_along_the_bottom_edge() {
+        let options = LayerOptions::dock_hot_zone(4);
+        assert!(!options.exclusive);
+        assert!(options.anchors.bottom);
+        assert!(options.anchors.left && options.anchors.right);
+        assert!(options.anchors.stretches_horizontally());
+        assert_eq!(options.width, 0);
+        assert_eq!(options.height, 4);
+    }
+
+    #[test]
+    fn anchored_panel_sticks_to_the_top_right() {
+        let options = LayerOptions::panel_at(644, 520, 24, 52);
+        assert!(options.anchors.top);
+        assert!(options.anchors.right);
+        assert!(!options.anchors.stretches_horizontally());
+        assert_eq!(options.margin.top, 52);
+        assert_eq!(options.margin.right, 24);
+        assert_eq!(options.width, 644);
     }
 
     #[test]

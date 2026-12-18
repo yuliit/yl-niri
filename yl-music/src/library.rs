@@ -338,7 +338,8 @@ mod tests {
 
     #[test]
     fn queue_walks_and_wraps() {
-        let mut q = Queue::new(vec![track("1.wav"), track("2.wav"), track("3.wav")]);
+        let mut q =
+            Queue::new(vec![track("1.wav"), track("2.wav"), track("3.wav")]);
         assert_eq!(q.current().unwrap().title, "1");
         q.next();
         assert_eq!(q.index(), 1);
@@ -364,7 +365,8 @@ mod tests {
 
     #[test]
     fn shuffle_never_repeats_current() {
-        let mut q = Queue::new(vec![track("1.wav"), track("2.wav"), track("3.wav")]);
+        let mut q =
+            Queue::new(vec![track("1.wav"), track("2.wav"), track("3.wav")]);
         q.set_shuffle(true);
         for _ in 0..20 {
             let before = q.index();

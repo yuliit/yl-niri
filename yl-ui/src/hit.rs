@@ -28,7 +28,8 @@ pub fn hit_rounded_rect(rect: Rect, radius: f32, x: f32, y: f32) -> bool {
         return true;
     }
     // 内矩形覆盖不到的那四个角，才需要按圆判定。
-    let inner = Rect::new(rect.x + r, rect.y + r, rect.w - r * 2.0, rect.h - r * 2.0);
+    let inner =
+        Rect::new(rect.x + r, rect.y + r, rect.w - r * 2.0, rect.h - r * 2.0);
     if inner.contains(x, y) {
         return true;
     }

@@ -20,11 +20,20 @@ pub enum Status {
     Failed(String),
 }
 
+/// 密码框抖动：认证失败时横向晃几下再收住。
+///
+/// 抖动只是「看得见的反馈」，真正的提示仍是失败原因本身；因此这里只保存
+/// 一个已播放时长，偏移量由正弦 + 衰减算出来，随时可以重算，不需要记帧。
+const SHAKE_MS: f32 = 420.0;
+const SHAKE_AMPLITUDE: f32 = 9.0;
+const SHAKE_FREQUENCY: f32 = 0.045;
+
 /// 密码输入框的状态。
 pub struct Prompt {
     buffer: String,
     status: Status,
     limit: usize,
+    shake_elapsed: Option<f32>,
 }
 
 impl Default for Prompt {
@@ -51,6 +60,7 @@ impl Prompt {
             buffer: String::new(),
             status: Status::Idle,
             limit: limit.max(1),
+            shake_elapsed: None,
         }
     }
 
@@ -59,7 +69,10 @@ impl Prompt {
     /// 重新开始输入时会顺带清掉上一次的错误提示，符合「一动手就收起红字」
     /// 的交互习惯。
     pub fn push(&mut self, ch: char) -> bool {
-        if self.status == Status::Checking || ch.is_control() || self.len() >= self.limit {
+        if self.status == Status::Checking
+            || ch.is_control()
+            || self.len() >= self.limit
+        {
             return false;
         }
         self.buffer.push(ch);
@@ -101,9 +114,51 @@ impl Prompt {
         Some(std::mem::take(&mut self.buffer))
     }
 
-    /// 认证失败：记下原因，等待下一次输入。
+    /// 回到时钟锁屏时把输入框恢复原样：清空已输入内容、收起提示、停掉抖动。
+    ///
+    /// 认证还在路上也没关系——`poll_auth` 只在登录阶段回灌结果，晚到的
+    /// 失败提示不会挂到一个已经收起来的密码框上。
+    pub fn reset(&mut self) {
+        self.buffer.clear();
+        self.status = Status::Idle;
+        self.shake_elapsed = None;
+    }
+
+    /// 认证失败：记下原因并让密码框抖一下。
+    ///
+    /// 提交时缓冲区已经清空，因此这里不需要再擦一次输入——用户看到的
+    /// 就是「密码消失 + 卡片抖 + 红字提示」。
     pub fn fail(&mut self, reason: impl Into<String>) {
         self.status = Status::Failed(reason.into());
+        self.shake_elapsed = Some(0.0);
+    }
+
+    /// 推进抖动动画，返回是否还要继续重绘。
+    pub fn advance(&mut self, dt_ms: f32) -> bool {
+        let Some(elapsed) = self.shake_elapsed.as_mut() else {
+            return false;
+        };
+        if dt_ms.is_finite() && dt_ms > 0.0 {
+            *elapsed += dt_ms;
+        }
+        if *elapsed >= SHAKE_MS {
+            self.shake_elapsed = None;
+            return false;
+        }
+        true
+    }
+
+    /// 当前的横向偏移，单位像素。
+    pub fn shake_offset(&self) -> f32 {
+        let Some(elapsed) = self.shake_elapsed else {
+            return 0.0;
+        };
+        let decay = 1.0 - (elapsed / SHAKE_MS).clamp(0.0, 1.0);
+        (elapsed * SHAKE_FREQUENCY).sin() * SHAKE_AMPLITUDE * decay * decay
+    }
+
+    pub fn is_shaking(&self) -> bool {
+        self.shake_elapsed.is_some()
     }
 
     pub fn status(&self) -> &Status {
@@ -201,5 +256,34 @@ mod tests {
         let text = format!("{prompt:?}");
         assert!(text.contains("length: 1"));
         assert!(!text.contains('z'), "Debug 输出不能包含密码内容");
+    }
+
+    #[test]
+    fn failure_starts_and_settles_a_shake() {
+        let mut prompt = Prompt::default();
+        assert!(!prompt.is_shaking());
+        assert_eq!(prompt.shake_offset(), 0.0);
+        prompt.fail("密码错误");
+        assert!(prompt.is_shaking(), "失败必须触发抖动");
+        assert_eq!(prompt.shake_offset(), 0.0, "抖动从零位移开始");
+        assert!(prompt.advance(100.0));
+        assert!(prompt.shake_offset().abs() > 0.0, "中途应有位移");
+        assert!(prompt.advance(200.0), "累计 300ms 仍在抖");
+        assert!(!prompt.advance(200.0), "累计超过时长后收敛");
+        assert!(!prompt.is_shaking());
+        assert_eq!(prompt.shake_offset(), 0.0, "抖动结束后必须回正");
+    }
+
+    #[test]
+    fn shake_offset_stays_bounded() {
+        let mut prompt = Prompt::default();
+        prompt.fail("密码错误");
+        let mut peak = 0.0_f32;
+        for _ in 0..42 {
+            prompt.advance(10.0);
+            peak = peak.max(prompt.shake_offset().abs());
+        }
+        assert!(peak <= 9.0, "位移不该超过振幅，实际 {peak}");
+        assert!(peak > 2.0, "抖动幅度太小会看不见，实际 {peak}");
     }
 }

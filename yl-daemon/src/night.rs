@@ -29,11 +29,19 @@ impl Actor {
     }
 
     /// 按配置应用色温，返回一句可以直接记进日志的结果。
-    pub fn apply(&mut self, night: &Night, app: &mut App) -> Result<String, String> {
+    pub fn apply(
+        &mut self,
+        night: &Night,
+        app: &mut App,
+    ) -> Result<String, String> {
         if self.unsupported {
             return Ok(String::new());
         }
-        let desired = if night.enabled { Some(night.temp) } else { None };
+        let desired = if night.enabled {
+            Some(night.temp)
+        } else {
+            None
+        };
         if desired == self.applied {
             return Ok(String::new());
         }
@@ -48,7 +56,19 @@ impl Actor {
             }
             Err(error) => {
                 if matches!(error, Error::MissingGlobal(_)) {
+                    // 启动瞬间 output 还没枚举完，gamma 控制对象自然还没建，
+                    // 报的是同一个「缺少全局对象」。这是时序而不是能力问题：
+                    // 标记成不支持会让整场会话都失去暖色，所以只静默等下一次
+                    // output 变化重发。真正不支持时 output 已经在了，照常标记。
+                    if app.outputs().is_empty() {
+                        return Ok(String::new());
+                    }
                     self.unsupported = true;
+                    // 全局对象缺失和「这块屏回 failed」都落到这里，都是能力
+                    // 问题：说清楚比抛协议名更有用，之后静默跳过。
+                    return Err(String::from(
+                        "这块屏不支持 gamma 调色，夜间色温已停用",
+                    ));
                 }
                 Err(format!("设置色温失败：{error}"))
             }
@@ -59,7 +79,11 @@ impl Actor {
     ///
     /// output 列表变化后要用它：新接入的屏有自己的 gamma 控制对象，必须重发
     /// 表才会被调色，而「配置没变」的短路判断会把这个机会挡掉。
-    pub fn reapply(&mut self, night: &Night, app: &mut App) -> Result<String, String> {
+    pub fn reapply(
+        &mut self,
+        night: &Night,
+        app: &mut App,
+    ) -> Result<String, String> {
         self.applied = None;
         self.apply(night, app)
     }

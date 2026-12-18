@@ -6,7 +6,9 @@
 use std::fmt::Write as _;
 
 use super::{hex_a, RenderInput};
-use crate::config::{BarBackend, CenterColumn, NotifyBackend, Toggle};
+use crate::config::{
+    BarBackend, CenterColumn, DockMode, NotifyBackend, Toggle,
+};
 use crate::paths;
 
 /// 文件头。`include` 一行写绝对路径：niri 对相对路径的解析基准随调用方式
@@ -37,7 +39,7 @@ pub fn render(input: &RenderInput<'_>) -> String {
     render_environment(&mut out, input);
     render_input(&mut out, input);
     render_startup(&mut out, input);
-    render_binds(&mut out);
+    render_binds(&mut out, input);
 
     out
 }
@@ -72,7 +74,8 @@ fn render_outputs(out: &mut String, input: &RenderInput<'_>) {
         }
         let _ = writeln!(out, "    scale {:.2}", output.scale);
         if output.transform != crate::config::Transform::Normal {
-            let _ = writeln!(out, "    transform \"{}\"", output.transform.kdl());
+            let _ =
+                writeln!(out, "    transform \"{}\"", output.transform.kdl());
         }
         if output.has_position() {
             let _ = writeln!(
@@ -86,10 +89,16 @@ fn render_outputs(out: &mut String, input: &RenderInput<'_>) {
             let _ = writeln!(out, "    variable-refresh-rate");
         }
         if output.hdr.is_on() {
-            let _ = writeln!(out, "    hdr");
+            // niri 26.04 的 output 段还没有 HDR 开关，写上 `hdr` 会让整份配置解析失败
+            // （niri 直接忽略配置、回落到内置默认键位），所以只留注释占位。
+            let _ = writeln!(
+                out,
+                "    // hdr 待 niri 提供 color-management 后由 yl render 写入"
+            );
         }
         if !output.background.is_empty() {
-            let _ = writeln!(out, "    background-color \"{}\"", output.background);
+            let _ =
+                writeln!(out, "    background-color \"{}\"", output.background);
         }
         let _ = writeln!(out, "}}");
     }
@@ -98,11 +107,11 @@ fn render_outputs(out: &mut String, input: &RenderInput<'_>) {
     if display.outputs.iter().any(|o| o.hdr == Toggle::On) {
         let _ = writeln!(
             out,
-            "// 注意：HDR 需要 niri 的 color-management 支持；yl doctor 会先检测再写入，"
+            "// 注意：HDR 需要 niri 的 color-management 支持，当前版本还没提供 output 开关，"
         );
         let _ = writeln!(
             out,
-            "// 若 niri 版本过旧请把 [display] 里的 hdr 改回 \"auto\"。"
+            "// 所以 [display] 里的 hdr = \"on\" 暂时只记录在 config.toml，不写进这份片段。"
         );
         out.push('\n');
     }
@@ -135,6 +144,10 @@ fn render_layout(out: &mut String, input: &RenderInput<'_>) {
     let cfg = input.config;
     let palette = input.palette;
 
+    // 这里刻意不写 `prefer-no-csd`：yl 组件自己画标题栏，但 niri 不画服务端
+    // 装饰，一旦让客户端也放弃 CSD，Alacritty 这类依赖装饰的终端就既没有标题栏
+    // 也没有关闭按钮，只能靠快捷键关窗。保留默认的 CSD 偏好，外部应用各自画
+    // 自己的关闭按钮；玻璃透壁纸只由 `draw-border-with-background false` 负责。
     let _ = writeln!(out, "layout {{");
     let _ = writeln!(out, "    gaps {}", cfg.layout.gaps);
     let _ = writeln!(
@@ -149,7 +162,7 @@ fn render_layout(out: &mut String, input: &RenderInput<'_>) {
     let _ = writeln!(out, "    }}");
     let _ = writeln!(
         out,
-        "    default-column-width {{ proportion {:.4} }}",
+        "    default-column-width {{ proportion {:.4}; }}",
         cfg.layout.column_width
     );
     let _ = writeln!(out, "    focus-ring {{");
@@ -172,16 +185,12 @@ fn render_layout(out: &mut String, input: &RenderInput<'_>) {
     let _ = writeln!(out, "        on");
     let _ = writeln!(out, "        softness 30");
     let _ = writeln!(out, "        spread 5");
-    let _ = writeln!(out, "        offset-x 0");
-    let _ = writeln!(out, "        offset-y 5");
     let _ = writeln!(out, "        color \"{}\"", hex_a(palette.surface, 0x70));
     let _ = writeln!(out, "    }}");
-    let _ = writeln!(out, "    struts {{");
-    let _ = writeln!(out, "        left 0");
-    let _ = writeln!(out, "        right 0");
-    let _ = writeln!(out, "        top {}", cfg.bar.height + cfg.bar.margin_top);
-    let _ = writeln!(out, "        bottom 0");
-    let _ = writeln!(out, "    }}");
+    // 这里刻意不写 `layout.struts`：状态栏是 layer-shell 表面，exclusive zone
+    // 已经把「高度 + 上边距」从工作区里扣掉一次了；再叠一份 struts 会让顶部
+    // 预留翻倍（30+6 变成 72），窗口离屏幕顶边空出一大截，看起来就是「状态栏
+    // 特别高」。struts 只适合不用 exclusive zone 的外部栏，yl-bar 不需要。
     let _ = writeln!(out, "}}");
     out.push('\n');
 
@@ -202,6 +211,49 @@ fn render_layout(out: &mut String, input: &RenderInput<'_>) {
     out.push('\n');
 }
 
+/// 窗口打开着色器。
+///
+/// niri 26.04 起 `window-open` 支持 `custom-shader`：只要定义 `open_color`，
+/// 窗口内容的采样就完全由它接管，uniform 由 niri 提供。默认动画是「绕窗口
+/// 中心从 0.5 倍放大 + 淡入」，这里改成「绕窗口底边中点从 0.6 倍长出来」，
+/// 观感更接近 macOS 从 Dock 弹出的窗口：先快速撑开，再慢慢贴合。
+const OPEN_SHADER: &str = r"vec4 open_color(vec3 coords_geo, vec3 size_geo) {
+    float p = clamp(niri_progress, 0.0, 1.0);
+    float f = 0.60 + 0.40 * (1.0 - pow(1.0 - p, 3.0));
+    vec2 anchor = vec2(0.5, 1.0);
+    coords_geo = vec3(anchor + (coords_geo.xy - anchor) / f, 1.0);
+    vec3 coords_tex = niri_geo_to_tex * coords_geo;
+    vec4 color = texture2D(niri_tex, coords_tex.st);
+    color *= smoothstep(0.0, 0.45, niri_clamped_progress);
+    return color;
+}";
+
+/// 窗口关闭着色器：打开动画的逆过程，收向窗口底边中点并淡出。
+const CLOSE_SHADER: &str = r"vec4 close_color(vec3 coords_geo, vec3 size_geo) {
+    float p = clamp(niri_progress, 0.0, 1.0);
+    float f = 1.0 - 0.40 * (p * p);
+    vec2 anchor = vec2(0.5, 1.0);
+    coords_geo = vec3(anchor + (coords_geo.xy - anchor) / f, 1.0);
+    vec3 coords_tex = niri_geo_to_tex * coords_geo;
+    vec4 color = texture2D(niri_tex, coords_tex.st);
+    color *= 1.0 - smoothstep(0.35, 1.0, p);
+    return color;
+}";
+
+/// 把着色器写成 KDL 原样字符串。
+///
+/// 用 `r"..."` 而不是文件路径：派生配置是唯一真相源，把着色器放在里面就
+/// 不会出现「配置引用了不存在的文件」这种半套状态，也不用额外维护生成文件。
+fn render_custom_shader(out: &mut String, source: &str) {
+    let mut lines = source.lines();
+    let first = lines.next().unwrap_or_default();
+    let _ = writeln!(out, "        custom-shader r\"{first}");
+    for line in lines {
+        let _ = writeln!(out, "            {line}");
+    }
+    let _ = writeln!(out, "        \"");
+}
+
 fn render_animations(out: &mut String, input: &RenderInput<'_>) {
     let motion = &input.config.motion;
 
@@ -217,16 +269,23 @@ fn render_animations(out: &mut String, input: &RenderInput<'_>) {
     if !motion.animated() {
         let _ = writeln!(out, "    off");
     } else {
+        // 窗口开关用 `linear`：缓动由着色器自己算（先快后慢），niri 只按
+        // 时间线性推进 niri_progress，避免两边各缓动一次变成「弹一下」。
         let _ = writeln!(out, "    window-open {{");
-        let _ = writeln!(out, "        duration-ms {}", motion.niri_window_open);
-        let _ = writeln!(out, "        curve \"ease-out-expo\"");
+        let _ =
+            writeln!(out, "        duration-ms {}", motion.niri_window_open);
+        let _ = writeln!(out, "        curve \"linear\"");
+        render_custom_shader(out, OPEN_SHADER);
         let _ = writeln!(out, "    }}");
         let _ = writeln!(out, "    window-close {{");
-        let _ = writeln!(out, "        duration-ms {}", motion.niri_window_close);
-        let _ = writeln!(out, "        curve \"ease-out-cubic\"");
+        let _ =
+            writeln!(out, "        duration-ms {}", motion.niri_window_close);
+        let _ = writeln!(out, "        curve \"linear\"");
+        render_custom_shader(out, CLOSE_SHADER);
         let _ = writeln!(out, "    }}");
         let _ = writeln!(out, "    workspace-switch {{");
-        let _ = writeln!(out, "        duration-ms {}", motion.niri_workspace_ms);
+        let _ =
+            writeln!(out, "        duration-ms {}", motion.niri_workspace_ms);
         let _ = writeln!(out, "        curve \"ease-out-expo\"");
         let _ = writeln!(out, "    }}");
     }
@@ -238,12 +297,18 @@ fn render_window_rules(out: &mut String, input: &RenderInput<'_>) {
     let cfg = input.config;
     let _ = writeln!(out, "// 全局圆角与裁剪，对应 Material 3 的容器轮廓。");
     let _ = writeln!(out, "window-rule {{");
+    let _ = writeln!(out, "    geometry-corner-radius {}", cfg.layout.radius);
+    let _ = writeln!(out, "    clip-to-geometry true");
     let _ = writeln!(
         out,
-        "    geometry-corner-radius {}",
-        cfg.layout.radius
+        "    // niri 默认把聚焦环画成窗口底下的一整块实心矩形，"
     );
-    let _ = writeln!(out, "    clip-to-geometry true");
+    let _ = writeln!(
+        out,
+        "    // 半透明窗口会把这层颜色透上来，桌面壁纸就被一块亮板盖住了。"
+    );
+    let _ = writeln!(out, "    // 改成只沿窗口外沿描边，玻璃才真的透出壁纸。");
+    let _ = writeln!(out, "    draw-border-with-background false");
     let _ = writeln!(out, "}}");
     out.push('\n');
 }
@@ -253,18 +318,16 @@ fn render_input(out: &mut String, input: &RenderInput<'_>) {
 
     let _ = writeln!(out, "input {{");
     let _ = writeln!(out, "    keyboard {{");
-    let _ = writeln!(
-        out,
-        "        repeat-delay {}",
-        cfg.input.kbd_repeat_delay
-    );
+    let _ =
+        writeln!(out, "        repeat-delay {}", cfg.input.kbd_repeat_delay);
     let _ = writeln!(out, "        repeat-rate {}", cfg.input.kbd_repeat_rate);
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "    touchpad {{");
     if cfg.input.natural_scroll {
         let _ = writeln!(out, "        natural-scroll");
     }
-    let _ = writeln!(out, "        accel-speed {:.2}", cfg.input.touchpad_accel);
+    let _ =
+        writeln!(out, "        accel-speed {:.2}", cfg.input.touchpad_accel);
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "    mouse {{");
     let _ = writeln!(out, "        accel-speed {:.2}", cfg.input.mouse_accel);
@@ -289,93 +352,136 @@ fn render_startup(out: &mut String, input: &RenderInput<'_>) {
     if cfg.bar.backend == BarBackend::YlBar {
         binaries.push("yl-bar");
     }
+    if cfg.bar.dock != DockMode::Hidden {
+        binaries.push("yl-dock");
+    }
     if cfg.notify.backend == NotifyBackend::YlNotify {
         binaries.push("yl-notify");
     }
     for name in binaries {
-        let _ = writeln!(out, "spawn-at-startup \"sh\" \"-lc\" \"exec {}\"", name);
+        let _ =
+            writeln!(out, "spawn-at-startup \"sh\" \"-lc\" \"exec {}\"", name);
     }
     out.push('\n');
 }
 
-fn render_binds(out: &mut String) {
+/// 窗口与工作区键位。只在接管整份配置时写：这些键与 niri 原厂配置完全重合，
+/// 追加模式下重复定义会让 niri 拒绝整份配置。
+const DESKTOP_BINDS: &[(&str, &[&str])] = &[
+    ("Mod+Q", &["close-window"]),
+    ("Mod+Space", &["toggle-window-floating"]),
+    ("Mod+Comma", &["consume-window-into-column"]),
+    ("Mod+Period", &["expel-window-from-column"]),
+    ("Mod+H", &["focus-column-left"]),
+    ("Mod+L", &["focus-column-right"]),
+    ("Mod+J", &["focus-window-down"]),
+    ("Mod+K", &["focus-window-up"]),
+    ("Mod+Shift+H", &["move-column-left"]),
+    ("Mod+Shift+L", &["move-column-right"]),
+    ("Mod+Shift+J", &["move-window-down"]),
+    ("Mod+Shift+K", &["move-window-up"]),
+    ("Mod+Tab", &["focus-workspace-down"]),
+    ("Mod+Shift+Tab", &["focus-workspace-up"]),
+    ("Mod+1", &["focus-workspace", "1"]),
+    ("Mod+2", &["focus-workspace", "2"]),
+    ("Mod+3", &["focus-workspace", "3"]),
+    ("Mod+4", &["focus-workspace", "4"]),
+    ("Mod+5", &["focus-workspace", "5"]),
+    ("Mod+6", &["focus-workspace", "6"]),
+    ("Mod+7", &["focus-workspace", "7"]),
+    ("Mod+8", &["focus-workspace", "8"]),
+    ("Mod+9", &["focus-workspace", "9"]),
+    ("Mod+Shift+1", &["move-column-to-workspace", "1"]),
+    ("Mod+Shift+2", &["move-column-to-workspace", "2"]),
+    ("Mod+Shift+3", &["move-column-to-workspace", "3"]),
+    ("Mod+Shift+4", &["move-column-to-workspace", "4"]),
+    ("Mod+Shift+5", &["move-column-to-workspace", "5"]),
+    ("Mod+Shift+6", &["move-column-to-workspace", "6"]),
+    ("Mod+Shift+7", &["move-column-to-workspace", "7"]),
+    ("Mod+Shift+8", &["move-column-to-workspace", "8"]),
+    ("Mod+Shift+9", &["move-column-to-workspace", "9"]),
+];
+
+/// 媒体键，同样只在接管整份配置时写。
+const MEDIA_BINDS: &[(&str, &[&str])] = &[
+    ("XF86AudioRaiseVolume", &["spawn", "yl", "audio", "up"]),
+    ("XF86AudioLowerVolume", &["spawn", "yl", "audio", "down"]),
+    ("XF86AudioMute", &["spawn", "yl", "audio", "mute"]),
+    ("XF86AudioMicMute", &["spawn", "yl", "audio", "mic-mute"]),
+    ("XF86AudioPlay", &["spawn", "yl", "media", "play-pause"]),
+    ("XF86AudioNext", &["spawn", "yl", "media", "next"]),
+    ("XF86AudioPrev", &["spawn", "yl", "media", "prev"]),
+    ("XF86MonBrightnessUp", &["spawn", "yl", "brightness", "up"]),
+    (
+        "XF86MonBrightnessDown",
+        &["spawn", "yl", "brightness", "down"],
+    ),
+    ("XF86PowerOff", &["spawn", "yl", "lock"]),
+];
+
+/// 键位段。分两组：yl 自己的动作（键位来自 `[keys]`，默认挂在 `Mod+Alt` 下，
+/// 避开原厂配置占用的 `Super+Alt+L` / `Super+Alt+S`），以及窗口 / 工作区 /
+/// 媒体键——后者与原厂配置完全重合，只在接管整份配置时写。
+fn render_binds(out: &mut String, input: &RenderInput<'_>) {
+    let keys = &input.config.keys;
+
     let _ = writeln!(out, "binds {{");
-
-    let binds: &[(&str, &[&str])] = &[
-        ("Mod+Return", &["spawn", "yl-term"]),
-        ("Mod+E", &["spawn", "yl", "files"]),
-        ("Mod+Alt+E", &["spawn", "yl", "settings"]),
-        ("Mod+Shift+N", &["spawn", "yl", "note"]),
-        ("Mod+Shift+I", &["spawn", "yl", "pic"]),
-        ("Mod+Shift+M", &["spawn", "yl", "music"]),
-        ("Mod+Shift+V", &["spawn", "yl", "video"]),
-        ("Mod+Shift+R", &["spawn", "yl", "record", "toggle"]),
-        ("Mod+D", &["spawn", "yl", "panel", "launcher"]),
-        ("Mod+Shift+D", &["spawn", "yl", "panel", "clipboard"]),
-        ("Mod+Alt+D", &["spawn", "yl", "panel", "quick"]),
-        ("Mod+Alt+C", &["spawn", "yl", "panel", "calendar"]),
-        ("Mod+Q", &["close-window"]),
-        ("Mod+Space", &["toggle-window-floating"]),
-        ("Mod+Comma", &["consume-window-into-column"]),
-        ("Mod+Period", &["expel-window-from-column"]),
-        ("Mod+H", &["focus-column-left"]),
-        ("Mod+L", &["focus-column-right"]),
-        ("Mod+J", &["focus-window-down"]),
-        ("Mod+K", &["focus-window-up"]),
-        ("Mod+Shift+H", &["move-column-left"]),
-        ("Mod+Shift+L", &["move-column-right"]),
-        ("Mod+Shift+J", &["move-window-down"]),
-        ("Mod+Shift+K", &["move-window-up"]),
-        ("Mod+Tab", &["focus-workspace-down"]),
-        ("Mod+Shift+Tab", &["focus-workspace-up"]),
-        ("Mod+1", &["focus-workspace", "1"]),
-        ("Mod+2", &["focus-workspace", "2"]),
-        ("Mod+3", &["focus-workspace", "3"]),
-        ("Mod+4", &["focus-workspace", "4"]),
-        ("Mod+5", &["focus-workspace", "5"]),
-        ("Mod+6", &["focus-workspace", "6"]),
-        ("Mod+7", &["focus-workspace", "7"]),
-        ("Mod+8", &["focus-workspace", "8"]),
-        ("Mod+9", &["focus-workspace", "9"]),
-        ("Mod+Shift+1", &["move-column-to-workspace", "1"]),
-        ("Mod+Shift+2", &["move-column-to-workspace", "2"]),
-        ("Mod+Shift+3", &["move-column-to-workspace", "3"]),
-        ("Mod+Shift+4", &["move-column-to-workspace", "4"]),
-        ("Mod+Shift+5", &["move-column-to-workspace", "5"]),
-        ("Mod+Shift+6", &["move-column-to-workspace", "6"]),
-        ("Mod+Shift+7", &["move-column-to-workspace", "7"]),
-        ("Mod+Shift+8", &["move-column-to-workspace", "8"]),
-        ("Mod+Shift+9", &["move-column-to-workspace", "9"]),
-        ("Mod+Alt+L", &["spawn", "yl", "lock"]),
-        ("Mod+Shift+S", &["spawn", "yl", "shot", "region"]),
-        ("Print", &["spawn", "yl", "shot", "screen"]),
-        ("Mod+Shift+E", &["quit"]),
-        ("Mod+Alt+Delete", &["spawn", "yl", "doctor"]),
+    let _ = writeln!(
+        out,
+        "    // yl 自己的动作。键位在 config.toml 的 [keys] 里改，留空即不绑定。"
+    );
+    let actions: [(&str, &[&str]); 17] = [
+        (keys.terminal.as_str(), &["spawn", "yl-term"]),
+        (
+            keys.launcher.as_str(),
+            &["spawn", "yl", "panel", "launcher"],
+        ),
+        (
+            keys.clipboard.as_str(),
+            &["spawn", "yl", "panel", "clipboard"],
+        ),
+        (keys.quick.as_str(), &["spawn", "yl", "panel", "quick"]),
+        (
+            keys.calendar.as_str(),
+            &["spawn", "yl", "panel", "calendar"],
+        ),
+        (keys.files.as_str(), &["spawn", "yl", "files"]),
+        (keys.settings.as_str(), &["spawn", "yl", "settings"]),
+        (keys.monitor.as_str(), &["spawn", "yl", "monitor"]),
+        (keys.note.as_str(), &["spawn", "yl", "note"]),
+        (keys.pic.as_str(), &["spawn", "yl", "pic"]),
+        (keys.music.as_str(), &["spawn", "yl", "music"]),
+        (keys.video.as_str(), &["spawn", "yl", "video"]),
+        (keys.record.as_str(), &["spawn", "yl", "record", "toggle"]),
+        (keys.lock.as_str(), &["spawn", "yl", "lock"]),
+        (
+            keys.shot_region.as_str(),
+            &["spawn", "yl", "shot", "region"],
+        ),
+        (
+            keys.shot_screen.as_str(),
+            &["spawn", "yl", "shot", "screen"],
+        ),
+        (keys.doctor.as_str(), &["spawn", "yl", "doctor"]),
     ];
-
-    for (key, action) in binds {
+    for (key, action) in actions {
+        if key.is_empty() {
+            continue;
+        }
         let _ = writeln!(out, "    {} {{ {}; }}", key, join_action(action));
     }
 
-    let _ = writeln!(out, "}}");
-    out.push('\n');
-
-    let _ = writeln!(out, "binds {{");
-    let media: &[(&str, &[&str])] = &[
-        ("XF86AudioRaiseVolume", &["spawn", "yl", "audio", "up"]),
-        ("XF86AudioLowerVolume", &["spawn", "yl", "audio", "down"]),
-        ("XF86AudioMute", &["spawn", "yl", "audio", "mute"]),
-        ("XF86AudioMicMute", &["spawn", "yl", "audio", "mic-mute"]),
-        ("XF86AudioPlay", &["spawn", "yl", "media", "play-pause"]),
-        ("XF86AudioNext", &["spawn", "yl", "media", "next"]),
-        ("XF86AudioPrev", &["spawn", "yl", "media", "prev"]),
-        ("XF86MonBrightnessUp", &["spawn", "yl", "brightness", "up"]),
-        ("XF86MonBrightnessDown", &["spawn", "yl", "brightness", "down"]),
-        ("XF86PowerOff", &["spawn", "yl", "lock"]),
-    ];
-    for (key, action) in media {
-        let _ = writeln!(out, "    {} {{ {}; }}", key, join_action(action));
+    if keys.writes_desktop_binds() {
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "    // 窗口、工作区与媒体键沿用 niri 原厂布局，只在接管整份配置时写。"
+        );
+        for (key, action) in DESKTOP_BINDS.iter().chain(MEDIA_BINDS) {
+            let _ = writeln!(out, "    {} {{ {}; }}", key, join_action(action));
+        }
     }
+
     let _ = writeln!(out, "}}");
     let _ = writeln!(
         out,
@@ -397,7 +503,7 @@ fn join_action(parts: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Config;
+    use crate::config::{Config, KeyMode};
     use crate::palette::{generate, PaletteInput, DEFAULT_SEEDS};
 
     fn render_default() -> String {
@@ -429,6 +535,54 @@ mod tests {
     }
 
     #[test]
+    fn glass_windows_keep_focus_ring_out_of_their_backing() {
+        let kdl = render_default();
+        // 关闭按钮留给客户端自己画：状态栏右键也能关窗，但窗口右上角的按钮
+        // 才是用户第一反应会去找的地方。
+        assert!(!kdl.lines().any(|line| line.trim() == "prefer-no-csd"));
+        assert!(kdl.contains("draw-border-with-background false"));
+    }
+
+    #[test]
+    fn binds_come_from_config_and_include_desktop_layout() {
+        let kdl = render_default();
+        assert!(kdl.contains(
+            "Mod+Alt+D { spawn \"sh\" \"-lc\" \"exec yl panel launcher\"; }"
+        ));
+        assert!(kdl.contains("Mod+H { focus-column-left; }"));
+        assert!(kdl.contains("XF86AudioRaiseVolume"));
+        assert_eq!(kdl.matches("binds {").count(), 1);
+    }
+
+    #[test]
+    fn custom_key_replaces_default() {
+        let mut config = Config::default();
+        config.keys.launcher = "Mod+Alt+Space".into();
+        let kdl = render_with(&config);
+        assert!(kdl.contains("Mod+Alt+Space {"));
+        assert!(!kdl.contains("Mod+Alt+D {"));
+    }
+
+    #[test]
+    fn empty_key_is_not_bound() {
+        let mut config = Config::default();
+        config.keys.calendar = String::new();
+        let kdl = render_with(&config);
+        assert!(!kdl.contains("\"calendar\""));
+    }
+
+    #[test]
+    fn addon_mode_skips_desktop_binds() {
+        let mut config = Config::default();
+        config.keys.mode = KeyMode::Addon;
+        let kdl = render_with(&config);
+        assert!(kdl.contains("Mod+Alt+D {"));
+        assert!(!kdl.contains("focus-column-left"));
+        assert!(!kdl.contains("XF86Audio"));
+        assert_eq!(kdl.matches("binds {").count(), 1);
+    }
+
+    #[test]
     fn animations_follow_motion_config() {
         let mut config = Config::default();
         config.motion.niri_window_open = 240;
@@ -445,7 +599,24 @@ mod tests {
         });
         assert!(kdl.contains("duration-ms 240"));
         assert!(kdl.contains("duration-ms 300"));
-        assert!(!kdl.contains("animations {\n    off"), "开启动画时不应出现 off");
+        assert!(
+            !kdl.contains("animations {\n    off"),
+            "开启动画时不应出现 off"
+        );
+    }
+
+    #[test]
+    fn window_animations_use_custom_shader() {
+        let kdl = render_default();
+        assert!(kdl.contains("custom-shader r\"vec4 open_color("));
+        assert!(kdl.contains("custom-shader r\"vec4 close_color("));
+        assert!(
+            kdl.contains("curve \"linear\""),
+            "缓动交给着色器，niri 侧必须是 linear"
+        );
+        // 每个自定义着色器都必须有配对的结束引号，否则整份配置解析失败。
+        assert_eq!(kdl.matches("custom-shader r\"").count(), 2);
+        assert_eq!(kdl.matches("\n        \"").count(), 2);
     }
 
     #[test]
@@ -480,7 +651,29 @@ mod tests {
         let kdl = render_default();
         assert!(kdl.contains("spawn-at-startup \"sh\" \"-lc\" \"exec yld\""));
         assert!(kdl.contains("spawn-at-startup \"sh\" \"-lc\" \"exec yl-bar\""));
-        assert!(kdl.contains("spawn-at-startup \"sh\" \"-lc\" \"exec yl-notify\""));
+        assert!(
+            kdl.contains("spawn-at-startup \"sh\" \"-lc\" \"exec yl-dock\"")
+        );
+        assert!(
+            kdl.contains("spawn-at-startup \"sh\" \"-lc\" \"exec yl-notify\"")
+        );
+    }
+
+    #[test]
+    fn hidden_dock_is_not_spawned() {
+        let mut config = Config::default();
+        config.bar.dock = DockMode::Hidden;
+        let palette = generate(&PaletteInput {
+            dark: true,
+            seeds: DEFAULT_SEEDS,
+            chroma_boost: 1.0,
+            surface_tint: 0.22,
+        });
+        let kdl = render(&RenderInput {
+            config: &config,
+            palette: &palette,
+        });
+        assert!(!kdl.contains("exec yl-dock\""));
     }
 
     #[test]
@@ -523,9 +716,10 @@ mod tests {
     }
 
     #[test]
-    fn struts_reserve_bar_height() {
+    fn top_area_is_reserved_once_by_exclusive_zone() {
         let kdl = render_default();
-        assert!(kdl.contains("top 46"));
+        // 预留交给 layer-shell 的 exclusive zone，配置里不能再写 struts。
+        assert!(!kdl.contains("struts"));
     }
 
     fn render_with(config: &Config) -> String {
@@ -608,7 +802,7 @@ mod tests {
     }
 
     #[test]
-    fn hdr_is_off_by_default_and_warns_when_forced() {
+    fn hdr_is_never_written_into_the_fragment() {
         let mut config = Config::default();
         config.display.outputs = vec![crate::config::Output {
             name: "DP-1".into(),
@@ -616,8 +810,12 @@ mod tests {
             ..crate::config::Output::default()
         }];
         let kdl = render_with(&config);
-        assert!(kdl.contains("    hdr\n"));
-        assert!(kdl.contains("color-management"));
+        // niri 26.04 的 output 段没有 hdr 开关，写进去会让整份配置解析失败。
+        assert!(
+            !kdl.contains("    hdr\n"),
+            "不该写出 niri 不认识的 hdr 节点"
+        );
+        assert!(kdl.contains("color-management"), "应留下说明");
     }
 
     #[test]

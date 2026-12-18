@@ -124,7 +124,9 @@ impl ColorType {
         match self {
             ColorType::Gray => matches!(depth, 1 | 2 | 4 | 8 | 16),
             ColorType::Palette => matches!(depth, 1 | 2 | 4 | 8),
-            ColorType::Rgb | ColorType::GrayAlpha | ColorType::Rgba => matches!(depth, 8 | 16),
+            ColorType::Rgb | ColorType::GrayAlpha | ColorType::Rgba => {
+                matches!(depth, 8 | 16)
+            }
         }
     }
 }
@@ -344,12 +346,7 @@ fn convert(
                         return Err(Error::Corrupt);
                     }
                     let alpha = trns.get(index).copied().unwrap_or(255);
-                    [
-                        palette[base],
-                        palette[base + 1],
-                        palette[base + 2],
-                        alpha,
-                    ]
+                    [palette[base], palette[base + 1], palette[base + 2], alpha]
                 }
                 ColorType::GrayAlpha => {
                     let channels = channels_at(row, x, 2, depth);
@@ -571,7 +568,13 @@ mod tests {
         out
     }
 
-    fn image(width: u32, height: u32, depth: u8, color: u8, raw: &[u8]) -> Vec<u8> {
+    fn image(
+        width: u32,
+        height: u32,
+        depth: u8,
+        color: u8,
+        raw: &[u8],
+    ) -> Vec<u8> {
         image_with(width, height, depth, color, raw, &[])
     }
 
@@ -617,11 +620,10 @@ mod tests {
 
     #[test]
     fn decodes_palette_with_transparency() {
-        let extra: &[(&[u8], &[u8])] = &[
-            (b"PLTE", &[255, 0, 0, 0, 255, 0]),
-            (b"tRNS", &[255, 128]),
-        ];
-        let decoded = decode(&image_with(4, 1, 1, 3, &[0, 0x50], extra)).unwrap();
+        let extra: &[(&[u8], &[u8])] =
+            &[(b"PLTE", &[255, 0, 0, 0, 255, 0]), (b"tRNS", &[255, 128])];
+        let decoded =
+            decode(&image_with(4, 1, 1, 3, &[0, 0x50], extra)).unwrap();
         assert_eq!(decoded.pixel(0, 0), [255, 0, 0, 255]);
         assert_eq!(decoded.pixel(1, 0), [0, 255, 0, 128]);
         assert_eq!(decoded.pixel(2, 0), [255, 0, 0, 255]);
@@ -668,15 +670,9 @@ mod tests {
 
     #[test]
     fn rejects_interlaced_unknown_and_oversized() {
-        let interlaced = [
-            0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 1,
-        ];
-        let unknown_color = [
-            0, 0, 0, 1, 0, 0, 0, 1, 8, 5, 0, 0, 0,
-        ];
-        let oversized = [
-            0, 1, 0, 0, 0, 1, 0, 0, 8, 6, 0, 0, 0,
-        ];
+        let interlaced = [0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 1];
+        let unknown_color = [0, 0, 0, 1, 0, 0, 0, 1, 8, 5, 0, 0, 0];
+        let oversized = [0, 1, 0, 0, 0, 1, 0, 0, 8, 6, 0, 0, 0];
         for ihdr in [&interlaced, &unknown_color, &oversized] {
             let mut bytes = SIGNATURE.to_vec();
             bytes.extend_from_slice(&chunk(b"IHDR", ihdr));

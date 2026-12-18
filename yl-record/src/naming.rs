@@ -29,7 +29,9 @@ pub fn suffixed(name: &str, index: u32) -> String {
         return name.to_string();
     }
     match name.rsplit_once('.') {
-        Some((stem, extension)) if !stem.is_empty() => format!("{stem}-{index}.{extension}"),
+        Some((stem, extension)) if !stem.is_empty() => {
+            format!("{stem}-{index}.{extension}")
+        }
         _ => format!("{name}-{index}"),
     }
 }

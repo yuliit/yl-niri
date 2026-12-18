@@ -3,7 +3,7 @@
 //! 这一层只做「把数据画成像素」，不碰 Wayland、不碰文件、不起线程：
 //!
 //! - [`paint`] 是画布与图元，输出 RGBA8888，可逐像素断言；
-//! - [`text`] 用 `fontdue` 光栅化字形，带字形缓存；
+//! - [`text`] 用 `ab_glyph` 光栅化字形，带字形缓存；
 //! - [`style`] 把派生配置里的十六进制色变成 M3 令牌；
 //! - [`config`] 负责读 `generated/`，缺失时用默认配置现场渲染一份；
 //! - [`icon`] 用几何图元画状态栏图标，不依赖图标字体。
@@ -11,6 +11,7 @@
 //! 组件（`yl-bar` / `yl-notify` / `yl-panel`）只需组合这几块，再把画布交给
 //! `yl-wayland` 上传到 `wl_shm`。
 
+pub mod chrome;
 pub mod config;
 pub mod geom;
 pub mod hit;
@@ -22,12 +23,19 @@ pub mod style;
 pub mod text;
 pub mod widget;
 
+pub use chrome::{Chrome, ChromeScene, ChromeSpec};
 pub use config::{load_bar, load_config, load_notify, load_term, palette_from};
-pub use geom::{Align, Insets, Radii, Rect, radius_all, radius_pill};
+pub use geom::{radius_all, radius_pill, Align, Insets, Radii, Rect};
 pub use layer::{Layer, LayerCache};
-pub use motion::{Easing, FrameDriver, Interpolate, MotionSpec, Spring, Tween};
-pub use paint::{Canvas, Color};
-pub use style::{InteractionState, Shape, Tokens, TypeScale};
+pub use motion::{
+    enter_progress, slide_rect, Easing, Feedback, FeedbackSet, FrameDriver,
+    HoverSet, Interpolate, MotionSpec, Slide, Spring, Tween, ValueSet,
+};
+pub use paint::{Canvas, Color, FrameUpload};
+pub use style::{
+    Elevation, InteractionState, Shadow, Shape, Spacing, Tokens, TypeScale,
+    CHIP_ALPHA, PLATE_ALPHA, WINDOW_ALPHA, WINDOW_GRAIN,
+};
 pub use text::{Layout, LayoutItem, TextEngine};
 pub use widget::{ButtonVariant, WidgetState};
 
@@ -43,6 +51,29 @@ pub fn text_engine_for(font: &str) -> TextEngine {
     TextEngine::new(font, &config.term.font)
 }
 
+/// 表面重新配置（窗口缩放、重新映射）时复用同一份文本引擎与令牌。
+///
+/// 字体解析是常驻开销最大的一步：中日韩字体会被展开成数万个字形轮廓。
+/// 若每次 configure 都新建 `Frame`，旧引擎被丢弃、新引擎重新解析一遍，
+/// 内存与耗时都会随缩放次数放大。这里保留旧帧的画布与文本引擎，只按新
+/// 尺寸重建像素缓冲；只有首帧（`None`）才真正创建引擎。
+pub fn reuse_frame(
+    frame: Option<Frame>,
+    width: u32,
+    height: u32,
+    tokens: Tokens,
+    text: impl FnOnce() -> TextEngine,
+) -> Frame {
+    match frame {
+        Some(mut existing) => {
+            existing.tokens = tokens;
+            existing.resize(width, height);
+            existing
+        }
+        None => Frame::new(width, height, tokens, text()),
+    }
+}
+
 /// 一帧画面的公共外壳：画布 + 文本引擎 + 令牌。
 pub struct Frame {
     pub canvas: Canvas,
@@ -55,7 +86,12 @@ pub struct Frame {
 const DEFAULT_FPS: u32 = 120;
 
 impl Frame {
-    pub fn new(width: u32, height: u32, tokens: Tokens, text: TextEngine) -> Self {
+    pub fn new(
+        width: u32,
+        height: u32,
+        tokens: Tokens,
+        text: TextEngine,
+    ) -> Self {
         Self {
             canvas: Canvas::new(width, height),
             text,
@@ -65,7 +101,13 @@ impl Frame {
     }
 
     /// 指定采样率的构造方式，低刷新屏或省电模式可以降档。
-    pub fn with_fps(width: u32, height: u32, tokens: Tokens, text: TextEngine, fps: u32) -> Self {
+    pub fn with_fps(
+        width: u32,
+        height: u32,
+        tokens: Tokens,
+        text: TextEngine,
+        fps: u32,
+    ) -> Self {
         let mut frame = Self::new(width, height, tokens, text);
         frame.driver.set_fps(fps);
         frame
@@ -109,6 +151,18 @@ impl Frame {
         self.driver.next_in()
     }
 
+    /// 配置重载：令牌总是跟着换，字体家族变了才重建文本引擎。
+    ///
+    /// 重建引擎意味着重新读盘并解析字体，只有用户真的改了字体才值得做；
+    /// 换令牌则只是几个颜色值，必须立刻生效，否则要等下一次表面配置。
+    pub fn restyle(&mut self, tokens: Tokens, font: &str) {
+        self.tokens = tokens;
+        if self.text.family() != font {
+            self.text = text_engine_for(font);
+        }
+        self.driver.request();
+    }
+
     /// 尺寸变化：重建画布并请求重绘。
     pub fn resize(&mut self, width: u32, height: u32) {
         self.canvas = Canvas::new(width, height);
@@ -118,6 +172,19 @@ impl Frame {
     /// 上传用的 ARGB8888 预乘缓冲。
     pub fn to_argb8888(&self) -> Vec<u8> {
         self.canvas.to_argb8888_premultiplied()
+    }
+
+    /// 取走本帧脏区，只把这一块转成预乘 ARGB8888 写进 `out`，返回可以
+    /// 直接交给 `App::commit_frame_incremental` 的区域。
+    ///
+    /// `out` 由调用方长期持有，是一份完整的整帧镜像：每帧只刷新脏区覆盖
+    /// 的像素，其余字节沿用上一帧。于是整屏逐像素换序与预乘只剩下脏区那
+    /// 几行，每帧也不必再重新分配一块整屏缓冲。返回 `None` 表示这一帧什
+    /// 么都没画，调用方可以直接跳过提交。
+    pub fn damage_argb(&mut self, out: &mut Vec<u8>) -> Option<Rect> {
+        let damage = self.canvas.take_damage()?;
+        self.canvas.to_argb8888_premultiplied_rect_into(out, damage);
+        Some(damage)
     }
 }
 
@@ -138,7 +205,9 @@ mod tests {
         let now = Instant::now();
         assert!(frame.begin_frame(now).is_some(), "首帧必须画");
 
-        frame.canvas.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::WHITE);
+        frame
+            .canvas
+            .fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::WHITE);
         assert_eq!(
             frame.end_frame(),
             Some(Rect::new(0.0, 0.0, 10.0, 10.0)),
@@ -183,12 +252,16 @@ mod tests {
         let mut frame = frame();
         let now = Instant::now();
         frame.begin_frame(now);
-        frame.canvas.fill_rect(Rect::new(0.0, 0.0, 8.0, 8.0), Color::WHITE);
+        frame
+            .canvas
+            .fill_rect(Rect::new(0.0, 0.0, 8.0, 8.0), Color::WHITE);
         frame.end_frame();
 
         frame.request();
         frame.begin_frame(now);
-        frame.canvas.fill_rect(Rect::new(20.0, 4.0, 4.0, 4.0), Color::WHITE);
+        frame
+            .canvas
+            .fill_rect(Rect::new(20.0, 4.0, 4.0, 4.0), Color::WHITE);
         assert_eq!(
             frame.end_frame(),
             Some(Rect::new(20.0, 4.0, 4.0, 4.0)),
@@ -214,5 +287,87 @@ mod tests {
     fn frame_default_fps_is_120() {
         let frame = frame();
         assert_eq!(frame.driver().fps(), 120);
+    }
+
+    #[test]
+    fn reuse_frame_keeps_text_engine_across_resize() {
+        let mut frame = frame();
+        frame.text.layout("Settings", 13.0, false);
+        let reused = reuse_frame(
+            Some(frame),
+            128,
+            64,
+            Tokens::from_palette(&yl_core::Palette::default()),
+            || panic!("已有帧时不该重新创建文本引擎"),
+        );
+        assert_eq!(reused.canvas.bounds(), Rect::new(0.0, 0.0, 128.0, 64.0));
+        assert_eq!(
+            reused.text.cached_layouts(),
+            1,
+            "复用帧必须保留原来的排版缓存，否则等于重新解析字体"
+        );
+    }
+
+    #[test]
+    fn reuse_frame_builds_engine_only_for_first_frame() {
+        let engine = TextEngine::new("Inter", "JetBrains Mono");
+        let frame = reuse_frame(
+            None,
+            64,
+            32,
+            Tokens::from_palette(&yl_core::Palette::default()),
+            || engine,
+        );
+        assert_eq!(frame.canvas.bounds(), Rect::new(0.0, 0.0, 64.0, 32.0));
+        assert!(frame.text.has_font());
+    }
+}
+
+#[cfg(test)]
+mod probe {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn probe_panel_cost() {
+        let tokens = Tokens::from_palette(&yl_core::Palette::default());
+        let (w, h) = (620u32, 620u32);
+        let rect = Rect::new(12.0, 12.0, w as f32 - 24.0, h as f32 - 24.0);
+        let mut canvas = Canvas::new(w, h);
+        let rounds = 10u32;
+
+        let t = Instant::now();
+        for _ in 0..rounds {
+            canvas.clear(Color::TRANSPARENT);
+            widget::glass(
+                &mut canvas,
+                rect,
+                &tokens,
+                28.0,
+                tokens.surface.with_alpha(0.92),
+                0.10,
+            );
+        }
+        eprintln!("panel glass: {:?}", t.elapsed() / rounds);
+
+        let t = Instant::now();
+        for _ in 0..rounds {
+            canvas.clear(Color::TRANSPARENT);
+            canvas.soft_shadow(
+                rect,
+                radius_all(28.0),
+                24.0,
+                4.0,
+                tokens.shadow_color(Elevation::standard().level(3)),
+            );
+        }
+        eprintln!("panel shadow: {:?}", t.elapsed() / rounds);
+
+        let mut px = Vec::new();
+        let t = Instant::now();
+        for _ in 0..rounds {
+            canvas.to_argb8888_premultiplied_into(&mut px);
+        }
+        eprintln!("panel argb: {:?}", t.elapsed() / rounds);
     }
 }

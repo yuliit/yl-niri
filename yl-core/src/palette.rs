@@ -108,7 +108,12 @@ pub fn sample_pixels(rgba: &[u8], width: u32, height: u32) -> Option<Sample> {
 ///
 /// 与 [`sample_pixels`] 的区别：后者固定遍历全图并顺带算 luma，这里不碰色相
 /// 统计，可以在原图尺寸上采样而不必先缩到 [`SAMPLE`]。
-pub fn average_luma(rgba: &[u8], width: u32, height: u32, step: u32) -> Option<f64> {
+pub fn average_luma(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    step: u32,
+) -> Option<f64> {
     if width == 0 || height == 0 {
         return None;
     }
@@ -121,7 +126,8 @@ pub fn average_luma(rgba: &[u8], width: u32, height: u32, step: u32) -> Option<f
     for y in (0..height as usize).step_by(step) {
         for x in (0..width as usize).step_by(step) {
             let offset = (y * width as usize + x) * 4;
-            let color = Rgb::new(rgba[offset], rgba[offset + 1], rgba[offset + 2]);
+            let color =
+                Rgb::new(rgba[offset], rgba[offset + 1], rgba[offset + 2]);
             sum += color.relative_luma();
             count += 1;
         }
@@ -264,45 +270,79 @@ mod role_tone {
 impl Palette {
     /// 逐对校验前景/背景对比度，不足则沿亮度轴逼近。
     pub fn enforce_contrast(&mut self) {
-        self.on_primary = ensure_contrast(self.primary, self.on_primary, WCAG_MIN);
-        self.on_secondary = ensure_contrast(self.secondary, self.on_secondary, WCAG_MIN);
-        self.on_tertiary = ensure_contrast(self.tertiary, self.on_tertiary, WCAG_MIN);
-        self.on_primary_container =
-            ensure_contrast(self.primary_container, self.on_primary_container, WCAG_MIN);
+        self.on_primary =
+            ensure_contrast(self.primary, self.on_primary, WCAG_MIN);
+        self.on_secondary =
+            ensure_contrast(self.secondary, self.on_secondary, WCAG_MIN);
+        self.on_tertiary =
+            ensure_contrast(self.tertiary, self.on_tertiary, WCAG_MIN);
+        self.on_primary_container = ensure_contrast(
+            self.primary_container,
+            self.on_primary_container,
+            WCAG_MIN,
+        );
         self.on_secondary_container = ensure_contrast(
             self.secondary_container,
             self.on_secondary_container,
             WCAG_MIN,
         );
-        self.on_tertiary_container =
-            ensure_contrast(self.tertiary_container, self.on_tertiary_container, WCAG_MIN);
-        self.on_surface = ensure_contrast(self.surface, self.on_surface, WCAG_MIN);
+        self.on_tertiary_container = ensure_contrast(
+            self.tertiary_container,
+            self.on_tertiary_container,
+            WCAG_MIN,
+        );
+        self.on_surface =
+            ensure_contrast(self.surface, self.on_surface, WCAG_MIN);
         self.on_surface_variant =
             ensure_contrast(self.surface, self.on_surface_variant, WCAG_MIN);
         self.on_error = ensure_contrast(self.error, self.on_error, WCAG_MIN);
-        self.on_error_container =
-            ensure_contrast(self.error_container, self.on_error_container, WCAG_MIN);
+        self.on_error_container = ensure_contrast(
+            self.error_container,
+            self.on_error_container,
+            WCAG_MIN,
+        );
     }
 
     /// 全部前景/背景配对的对比度，供 `yl doctor` 与测试使用。
     pub fn contrast_pairs(&self) -> [(&'static str, f64); 10] {
         [
-            ("primary/on_primary", contrast_ratio(self.primary, self.on_primary)),
-            ("secondary/on_secondary", contrast_ratio(self.secondary, self.on_secondary)),
-            ("tertiary/on_tertiary", contrast_ratio(self.tertiary, self.on_tertiary)),
+            (
+                "primary/on_primary",
+                contrast_ratio(self.primary, self.on_primary),
+            ),
+            (
+                "secondary/on_secondary",
+                contrast_ratio(self.secondary, self.on_secondary),
+            ),
+            (
+                "tertiary/on_tertiary",
+                contrast_ratio(self.tertiary, self.on_tertiary),
+            ),
             (
                 "primary_container/on_primary_container",
-                contrast_ratio(self.primary_container, self.on_primary_container),
+                contrast_ratio(
+                    self.primary_container,
+                    self.on_primary_container,
+                ),
             ),
             (
                 "secondary_container/on_secondary_container",
-                contrast_ratio(self.secondary_container, self.on_secondary_container),
+                contrast_ratio(
+                    self.secondary_container,
+                    self.on_secondary_container,
+                ),
             ),
             (
                 "tertiary_container/on_tertiary_container",
-                contrast_ratio(self.tertiary_container, self.on_tertiary_container),
+                contrast_ratio(
+                    self.tertiary_container,
+                    self.on_tertiary_container,
+                ),
             ),
-            ("surface/on_surface", contrast_ratio(self.surface, self.on_surface)),
+            (
+                "surface/on_surface",
+                contrast_ratio(self.surface, self.on_surface),
+            ),
             (
                 "surface/on_surface_variant",
                 contrast_ratio(self.surface, self.on_surface_variant),
@@ -322,7 +362,8 @@ impl Palette {
 /// `yl theme --palette` 展示的调色板与实际用到的颜色是同一份数据，不存在
 /// 「展示一套、实际用另一套」的偏差。
 pub fn generate(input: &PaletteInput) -> Palette {
-    let tonal = TonalSet::build(input.seeds, input.chroma_boost, input.surface_tint);
+    let tonal =
+        TonalSet::build(input.seeds, input.chroma_boost, input.surface_tint);
     let dark = input.dark;
 
     let pick = |role: TonalRole, index: usize| {
@@ -444,7 +485,10 @@ mod tests {
     #[test]
     fn average_luma_matches_pixel_values() {
         assert!(average_luma(&[], 0, 0, 1).is_none());
-        assert!(average_luma(&[0u8; 3], 1, 1, 1).is_none(), "数据不足 4 字节");
+        assert!(
+            average_luma(&[0u8; 3], 1, 1, 1).is_none(),
+            "数据不足 4 字节"
+        );
         let white = [255u8, 255, 255, 255];
         assert!((average_luma(&white, 1, 1, 1).unwrap() - 1.0).abs() < 1e-9);
         let black = [0u8, 0, 0, 255];
@@ -470,7 +514,8 @@ mod tests {
 
     #[test]
     fn keeps_dominant_hue() {
-        let sample = sample_pixels(&solid(0x76, 0xA9, 0xFA), SAMPLE, SAMPLE).unwrap();
+        let sample =
+            sample_pixels(&solid(0x76, 0xA9, 0xFA), SAMPLE, SAMPLE).unwrap();
         let hue = sample.seeds[0].hsl().h;
         assert!((hue - 217.0).abs() < 8.0, "hue was {hue}");
     }
@@ -484,7 +529,8 @@ mod tests {
 
     #[test]
     fn grayscale_still_produces_three_seeds() {
-        let sample = sample_pixels(&solid(0x80, 0x80, 0x80), SAMPLE, SAMPLE).unwrap();
+        let sample =
+            sample_pixels(&solid(0x80, 0x80, 0x80), SAMPLE, SAMPLE).unwrap();
         let a = sample.seeds[0].hsl().h;
         let b = sample.seeds[1].hsl().h;
         assert!(hue_gap(a, b) >= MIN_HUE_GAP);
@@ -493,7 +539,8 @@ mod tests {
     #[test]
     fn luma_tracks_brightness() {
         let dark = sample_pixels(&solid(10, 10, 10), SAMPLE, SAMPLE).unwrap();
-        let light = sample_pixels(&solid(240, 240, 240), SAMPLE, SAMPLE).unwrap();
+        let light =
+            sample_pixels(&solid(240, 240, 240), SAMPLE, SAMPLE).unwrap();
         assert!(dark.luma < 0.10, "luma {}", dark.luma);
         assert!(light.luma > 0.80, "luma {}", light.luma);
     }

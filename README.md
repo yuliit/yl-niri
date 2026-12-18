@@ -20,6 +20,7 @@
 | `yl` | 统一命令入口：初始化、渲染、自检、音量/亮度/截图/媒体键等一次性动作 | 可用 |
 | `yld` | 常驻守护：壁纸（`wl_shm` + BACKGROUND 层）、剪贴板历史、空闲调度、夜间色温 | 可用 |
 | `yl-bar` | 状态栏（layer-shell，岛屿式胶囊）：时钟、电量 | 开发中（工作区指示器、托盘待补） |
+| `yl-dock` | 底部应用启动栏（layer-shell）：套件固定槽位 + 运行中应用，可常驻或自动隐藏 | 可用 |
 | `yl-notify` | 通知守护，自研 D-Bus 线格式实现 `org.freedesktop.Notifications` | 可用 |
 | `yl-panel` | 浮层面板，四个视图：`launcher` / `calendar` / `quick` / `clipboard` | 开发中（动画与图层缓存待补） |
 | `yl-term` | 终端（`wl_shm` 软件渲染 + VT 解析 + 选区 + 剪贴板） | 开发中（超链接、IME 待补） |
@@ -48,7 +49,7 @@ cd yl-niri
 
 1. 用 `pacman -T` 检查并补装缺失的系统依赖
 2. `cargo build --release --workspace`（缺 cargo 时自动装 `rustup` 并切 stable）
-3. 把 7 个二进制装到 `~/.local/bin`
+3. 把 16 个二进制装到 `~/.local/bin`
 4. 调用 `yl init` 生成默认 `config.toml`（**已存在则保留你的改动**，只重渲染派生文件）
 5. 在 `~/.config/niri/config.kdl` 追加 `include` 绝对路径（已存在则先备份原文件）
 6. 调用 `yl doctor` 自检，并提示背光权限等常见问题
@@ -64,13 +65,14 @@ cd yl-niri
 
 ```bash
 cargo build --release --workspace
-install -m755 target/release/{yl,yld,yl-bar,yl-notify,yl-panel,yl-term,yl-lock} ~/.local/bin/
+install -m755 target/release/{yl,yld,yl-bar,yl-dock,yl-notify,yl-panel,yl-term,yl-lock,\
+yl-files,yl-settings,yl-monitor,yl-note,yl-pic,yl-music,yl-video,yl-record} ~/.local/bin/
 yl init
 ```
 
 ### 登录后自动启动
 
-`yld` / `yl-bar` / `yl-notify` **不通过 systemd 拉起**，而是由 `yl render` 生成的
+`yld` / `yl-bar` / `yl-dock` / `yl-notify` **不通过 systemd 拉起**，而是由 `yl render` 生成的
 `spawn-at-startup` 交给 niri 管理。这样避免了图形会话与 systemd user target 之间的启动时序竞态，
 也省掉一套额外的 unit 文件。切到外部后端（Waybar / Fnott）时，对应的启动条目会自动消失。
 
@@ -105,7 +107,7 @@ yl reload                # 重新渲染派生配置，并通知 yld 热重载
 | `yl brightness up/down/set` | 屏幕亮度（直读 sysfs） |
 | `yl shot screen/window/region` | 截图 |
 | `yl term [参数]` | 打开终端 |
-| `yl panel launcher/calendar/quick/clipboard` | 唤起面板视图 |
+| `yl panel launcher/calendar/quick/clipboard/audio/network` | 唤起面板视图 |
 | `yl lock` | 锁定屏幕 |
 | `yl ipc status/reload/quit/power/outputs` | 与 `yld` 通信 |
 | `yl reload` | 渲染 + 热重载 |
@@ -115,29 +117,36 @@ yl reload                # 重新渲染派生配置，并通知 yld 热重载
 由 `yl render` 生成到 `niri.kdl`，全部以 `sh -lc` 包一层再 `exec`，
 确保从显示管理器直接启动 niri 时也能找到 `~/.local/bin` 里的二进制。
 
+yl 自己的动作默认挂在 `Mod+Alt` 下：niri 原厂配置只占用了 `Super+Alt+L` 和
+`Super+Alt+S`，这样片段追加进原厂配置不会产生重复键位（重复键位会被 niri 当成
+硬错误，整份配置加载失败）。所有键位都写在 `config.toml` 的 `[keys]` 里，
+改成别的组合或留空（不绑定）都行：
+
 | 快捷键 | 动作 |
 | --- | --- |
-| `Mod+Return` | 终端 |
-| `Mod+D` / `Mod+Shift+D` | 启动器 / 剪贴板历史 |
-| `Mod+Alt+D` / `Mod+Alt+C` | 快捷设置 / 日历 |
-| `Mod+Q` | 关闭窗口 |
-| `Mod+Space` | 窗口浮动切换 |
-| `Mod+Comma` / `Mod+Period` | 窗口并入 / 移出列 |
-| `Mod+H/J/K/L` | 焦点移动 |
-| `Mod+Shift+H/J/K/L` | 窗口移动 |
-| `Mod+Tab` / `Mod+Shift+Tab` | 切换工作区 |
-| `Mod+1..9` / `Mod+Shift+1..9` | 跳到 / 移入工作区 |
-| `Mod+Alt+L` | 锁屏 |
-| `Mod+Shift+S` / `Print` | 区域截图 / 全屏截图 |
-| `Mod+Shift+E` | 退出 niri |
+| `Mod+Alt+Return` | 终端 |
+| `Mod+Alt+D` / `Mod+Alt+V` | 启动器 / 剪贴板历史 |
+| `Mod+Alt+Q` / `Mod+Alt+C` | 快捷设置 / 日历 |
+| `Mod+Alt+E` / `Mod+Alt+P` | 文件管理 / 系统设置 |
+| `Mod+Alt+T` | 任务管理器 |
+| `Mod+Alt+N` / `Mod+Alt+I` | 便签 / 图片 |
+| `Mod+Alt+M` / `Mod+Alt+F` | 音乐 / 视频 |
+| `Mod+Alt+R` | 录屏开关 |
+| `Mod+Alt+Shift+L` | 锁屏 |
+| `Mod+Alt+Shift+S` / `Mod+Alt+Print` | 区域截图 / 全屏截图 |
 | `Mod+Alt+Delete` | 运行 `yl doctor` |
-| `XF86Audio*` / `XF86MonBrightness*` | 音量、播放、亮度 |
+
+窗口、工作区与媒体键（`Mod+Q`、`Mod+H/J/K/L`、`Mod+1..9`、`XF86Audio*` 等）与
+原厂配置完全重合，只在 `[keys].mode = "full"`（yl 接管整份 niri 配置）时写。
+默认的 `auto` 会按主配置里有没有 `binds` 段自动在 `full` / `addon` 之间选，
+所以同一份片段既能追加进原厂配置，也能在接管后提供完整桌面键位。
 
 ## 配置文件
 
 `~/.config/yl-niri/config.toml` 是唯一真相源，分段为：
 `[theme]` `[wallpaper]` `[display]` `[cursor]` `[bar]` `[layout]` `[input]`
-`[term]` `[notify]` `[files]` `[settings]` `[motion]` `[idle]` `[night]` `[power]`。
+`[keys]` `[term]` `[notify]` `[files]` `[settings]` `[motion]` `[idle]` `[night]`
+`[power]`。
 
 ```toml
 [theme]
@@ -149,7 +158,7 @@ seeds = []               # 留空则从壁纸自动取三个种子色
 [wallpaper]
 backend = "yl"           # "yl" 自研守护，"swww" 退回外部后端
 path = "~/Pictures/Wallpapers/default.png"
-generate = "aurora"      # 文件缺失时自动生成：aurora/dusk/grid/blocks/dune/mono，"none" 关闭
+generate = "aurora"      # 文件缺失时自动生成：aurora/dusk/grid/blocks/dune/mist/deepsea/rivernight/winter，"none" 关闭
 auto_rotate = false
 rotate_minutes = 10
 rotate_order = "name"    # name / random
@@ -161,7 +170,7 @@ transition = "fade"      # none / fade / wipe
 | 文件 | 消费者 |
 | --- | --- |
 | `niri.kdl` | niri（由主配置的 `include` 引入） |
-| `yl-bar.toml` | `yl-bar` |
+| `yl-bar.toml` | `yl-bar` / `yl-dock` |
 | `yl-term.toml` | `yl-term` |
 | `yl-notify.toml` | `yl-notify` |
 | `waybar.jsonc` / `waybar.css` | 仅在 `bar.backend = "waybar"` 时生成 |

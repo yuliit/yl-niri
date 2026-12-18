@@ -132,7 +132,12 @@ impl LayerCache {
     }
 
     /// 取一层用于绘制；尺寸不符会自动重建。返回 `None` 表示当前不缓存。
-    pub fn begin(&mut self, key: &str, width: u32, height: u32) -> Option<&mut Canvas> {
+    pub fn begin(
+        &mut self,
+        key: &str,
+        width: u32,
+        height: u32,
+    ) -> Option<&mut Canvas> {
         if !self.enabled() {
             return None;
         }
@@ -165,7 +170,13 @@ impl LayerCache {
     }
 
     /// 把该层合成到目标画布；不存在时返回 `false`。
-    pub fn blit(&mut self, key: &str, target: &mut Canvas, dx: i32, dy: i32) -> bool {
+    pub fn blit(
+        &mut self,
+        key: &str,
+        target: &mut Canvas,
+        dx: i32,
+        dy: i32,
+    ) -> bool {
         match self.layers.get(key) {
             Some(layer) if layer.is_valid() => {
                 layer.blit(target, dx, dy);
@@ -206,11 +217,8 @@ impl LayerCache {
         total += bytes;
 
         while total > self.budget_bytes {
-            let victim = self
-                .order
-                .iter()
-                .find(|name| name.as_str() != key)
-                .cloned();
+            let victim =
+                self.order.iter().find(|name| name.as_str() != key).cloned();
             let Some(victim) = victim else {
                 return;
             };

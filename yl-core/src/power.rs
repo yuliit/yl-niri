@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use crate::config::{CriticalAction, LidAction, Power, PowerProfile};
 
 /// 机器具备哪些电源相关硬件。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 pub struct Capabilities {
     /// 有电池（笔记本、UPS 也算）。
     pub battery: bool,
@@ -41,7 +43,9 @@ impl Capabilities {
 }
 
 /// 当前电源状态。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 pub struct Snapshot {
     pub on_battery: bool,
     pub percent: u8,
@@ -69,7 +73,11 @@ pub struct PowerState {
 
 impl PowerState {
     /// 由配置、能力、快照组装出对外状态。
-    pub fn assemble(power: &Power, caps: &Capabilities, snapshot: Snapshot) -> Self {
+    pub fn assemble(
+        power: &Power,
+        caps: &Capabilities,
+        snapshot: Snapshot,
+    ) -> Self {
         Self {
             snapshot,
             capabilities: *caps,
@@ -167,7 +175,8 @@ pub fn entering_thresholds(
             CriticalAction::Shutdown => Decision::Shutdown,
         });
     }
-    if before_percent > power.low_percent && after.percent <= power.low_percent {
+    if before_percent > power.low_percent && after.percent <= power.low_percent
+    {
         return Some(Decision::NotifyLow);
     }
     None
@@ -195,7 +204,11 @@ pub enum Decision {
 /// - 接电 + 有外接显示器 → 不挂起（把笔记本当台式主机用，这是最常见的桌面替代场景）；
 /// - 接电但没外接显示器 → 锁屏不挂起（合盖后可能还要用，直接睡会打断编译等长任务）；
 /// - 用电池 → 挂起（省电是第一优先级）。
-pub fn decide_lid(power: &Power, caps: &Capabilities, snap: &Snapshot) -> Decision {
+pub fn decide_lid(
+    power: &Power,
+    caps: &Capabilities,
+    snap: &Snapshot,
+) -> Decision {
     if !snap.lid_closed || !caps.lid {
         return Decision::Nothing;
     }
@@ -256,7 +269,12 @@ pub fn suspend_allowed(power: &Power, caps: &Capabilities) -> bool {
 ///
 /// 只有按笔记本策略运行的机器才缩短：台式机即使接了 UPS 上报电池，
 /// 也不该因为「电池模式」把空闲超时砍半。
-pub fn effective_idle(seconds: u32, power: &Power, snap: &Snapshot, caps: &Capabilities) -> u32 {
+pub fn effective_idle(
+    seconds: u32,
+    power: &Power,
+    snap: &Snapshot,
+    caps: &Capabilities,
+) -> u32 {
     if seconds == 0 || !snap.on_battery {
         return seconds;
     }
@@ -332,7 +350,11 @@ pub mod sysfs {
     ///
     /// `capacity` 不可解析时返回 `None`：宁可当没有这块电池，也不要显示
     /// 一个 0% 的假电量去触发关机策略。
-    pub fn parse_battery(name: &str, capacity: &str, status: &str) -> Option<Battery> {
+    pub fn parse_battery(
+        name: &str,
+        capacity: &str,
+        status: &str,
+    ) -> Option<Battery> {
         let percent = capacity.trim().parse::<u8>().ok()?;
         Some(Battery {
             name: name.to_string(),
@@ -354,12 +376,12 @@ pub mod sysfs {
         let percent = if batteries.is_empty() {
             100
         } else {
-            let sum: u32 = batteries.iter().map(|battery| battery.percent as u32).sum();
+            let sum: u32 =
+                batteries.iter().map(|battery| battery.percent as u32).sum();
             (sum / batteries.len() as u32).min(100) as u8
         };
-        let charging = batteries
-            .iter()
-            .any(|battery| battery.status.is_charging());
+        let charging =
+            batteries.iter().any(|battery| battery.status.is_charging());
         Snapshot {
             on_battery: match ac_online {
                 Some(online) => !online,
@@ -386,8 +408,10 @@ pub mod sysfs {
                 continue;
             }
             let path = entry.path();
-            let capacity = std::fs::read_to_string(path.join("capacity")).unwrap_or_default();
-            let status = std::fs::read_to_string(path.join("status")).unwrap_or_default();
+            let capacity = std::fs::read_to_string(path.join("capacity"))
+                .unwrap_or_default();
+            let status = std::fs::read_to_string(path.join("status"))
+                .unwrap_or_default();
             if let Some(battery) = parse_battery(&name, &capacity, &status) {
                 batteries.push(battery);
             }
@@ -411,7 +435,8 @@ pub mod sysfs {
                 continue;
             }
             found = true;
-            let online = std::fs::read_to_string(entry.path().join("online")).unwrap_or_default();
+            let online = std::fs::read_to_string(entry.path().join("online"))
+                .unwrap_or_default();
             if online.trim() == "1" {
                 return Some(true);
             }
@@ -441,7 +466,8 @@ pub mod sysfs {
             // 盖子开关是否存在由 logind 上报，sysfs 的 lid 路径机型差异太大，
             // 这里不猜，交给 yld 订阅 logind 后填入。
             lid: false,
-            platform_profile: Path::new("/sys/firmware/acpi/platform_profile").exists(),
+            platform_profile: Path::new("/sys/firmware/acpi/platform_profile")
+                .exists(),
             charge_threshold,
         }
     }
@@ -458,9 +484,7 @@ pub mod sysfs {
 
     /// 充电上限文件的路径，写回时用。
     pub fn charge_limit_path(supply_root: &Path, name: &str) -> PathBuf {
-        supply_root
-            .join(name)
-            .join("charge_control_end_threshold")
+        supply_root.join(name).join("charge_control_end_threshold")
     }
 
     fn has_charge_threshold(supply_root: &Path, name: &str) -> bool {
@@ -521,7 +545,11 @@ mod tests {
         }
     }
 
-    fn battery(name: &str, percent: u8, status: sysfs::ChargeStatus) -> sysfs::Battery {
+    fn battery(
+        name: &str,
+        percent: u8,
+        status: sysfs::ChargeStatus,
+    ) -> sysfs::Battery {
         sysfs::Battery {
             name: name.into(),
             percent,
@@ -539,7 +567,10 @@ mod tests {
             sysfs::ChargeStatus::parse("Discharging"),
             sysfs::ChargeStatus::Discharging
         );
-        assert_eq!(sysfs::ChargeStatus::parse("Full"), sysfs::ChargeStatus::Full);
+        assert_eq!(
+            sysfs::ChargeStatus::parse("Full"),
+            sysfs::ChargeStatus::Full
+        );
         assert_eq!(
             sysfs::ChargeStatus::parse("Not charging"),
             sysfs::ChargeStatus::NotCharging
@@ -560,7 +591,8 @@ mod tests {
 
     #[test]
     fn battery_parsing_clamps_and_rejects_garbage() {
-        let parsed = sysfs::parse_battery("BAT0", "77\n", "Charging\n").unwrap();
+        let parsed =
+            sysfs::parse_battery("BAT0", "77\n", "Charging\n").unwrap();
         assert_eq!(parsed.percent, 77);
         assert!(parsed.status.is_charging());
         assert_eq!(
@@ -604,7 +636,9 @@ mod tests {
             battery("BAT0", 20, sysfs::ChargeStatus::Discharging),
             battery("BAT1", 60, sysfs::ChargeStatus::Charging),
         ];
-        assert!(sysfs::summarize(&batteries, Some(true), false, false).charging);
+        assert!(
+            sysfs::summarize(&batteries, Some(true), false, false).charging
+        );
     }
 
     #[test]
@@ -615,7 +649,11 @@ mod tests {
             battery: true,
             ..Capabilities::default()
         };
-        assert_eq!(ups_desktop.form_factor(), PowerProfile::Laptop, "带 UPS 也按笔记本策略，避免误睡");
+        assert_eq!(
+            ups_desktop.form_factor(),
+            PowerProfile::Laptop,
+            "带 UPS 也按笔记本策略，避免误睡"
+        );
     }
 
     #[test]
@@ -677,9 +715,15 @@ mod tests {
     fn low_battery_notifies_then_critical_fires() {
         let power = Power::default();
         assert_eq!(decide_battery(&power, &on_battery(50)), Decision::Nothing);
-        assert_eq!(decide_battery(&power, &on_battery(15)), Decision::NotifyLow);
+        assert_eq!(
+            decide_battery(&power, &on_battery(15)),
+            Decision::NotifyLow
+        );
         assert_eq!(decide_battery(&power, &on_battery(6)), Decision::NotifyLow);
-        assert_eq!(decide_battery(&power, &on_battery(5)), Decision::NotifyCritical);
+        assert_eq!(
+            decide_battery(&power, &on_battery(5)),
+            Decision::NotifyCritical
+        );
     }
 
     #[test]
@@ -687,7 +731,11 @@ mod tests {
         let power = Power::default();
         let mut snap = on_ac(4, false);
         snap.lid_closed = false;
-        assert_eq!(decide_battery(&power, &snap), Decision::Nothing, "充电中不报低电量");
+        assert_eq!(
+            decide_battery(&power, &snap),
+            Decision::Nothing,
+            "充电中不报低电量"
+        );
     }
 
     #[test]
@@ -722,25 +770,44 @@ mod tests {
     fn forced_profile_overrides_capability() {
         let mut power = Power::default();
         power.profile = PowerProfile::Desktop;
-        assert!(!suspend_allowed(&power, &laptop()), "强制台式策略时笔记本也不空闲挂起");
+        assert!(
+            !suspend_allowed(&power, &laptop()),
+            "强制台式策略时笔记本也不空闲挂起"
+        );
 
         power.profile = PowerProfile::Laptop;
-        assert!(suspend_allowed(&power, &desktop()), "强制笔记本策略时台式机也允许挂起");
+        assert!(
+            suspend_allowed(&power, &desktop()),
+            "强制笔记本策略时台式机也允许挂起"
+        );
     }
 
     #[test]
     fn battery_shortens_idle_timeouts() {
         let power = Power::default();
-        assert_eq!(effective_idle(600, &power, &on_battery(50), &laptop()), 300);
-        assert_eq!(effective_idle(600, &power, &on_ac(50, false), &laptop()), 600);
-        assert_eq!(effective_idle(0, &power, &on_battery(50), &laptop()), 0, "0 仍表示不触发");
+        assert_eq!(
+            effective_idle(600, &power, &on_battery(50), &laptop()),
+            300
+        );
+        assert_eq!(
+            effective_idle(600, &power, &on_ac(50, false), &laptop()),
+            600
+        );
+        assert_eq!(
+            effective_idle(0, &power, &on_battery(50), &laptop()),
+            0,
+            "0 仍表示不触发"
+        );
     }
 
     #[test]
     fn desktop_keeps_idle_timeouts_on_ups_battery() {
         let mut power = Power::default();
         power.profile = PowerProfile::Desktop;
-        assert_eq!(effective_idle(600, &power, &on_battery(50), &desktop()), 600);
+        assert_eq!(
+            effective_idle(600, &power, &on_battery(50), &desktop()),
+            600
+        );
 
         let auto = Power::default();
         assert_eq!(
@@ -763,11 +830,17 @@ mod tests {
     fn effective_profile_resolves_auto_by_capability() {
         let power = Power::default();
         assert_eq!(effective_profile(&power, &laptop()), PowerProfile::Laptop);
-        assert_eq!(effective_profile(&power, &desktop()), PowerProfile::Desktop);
+        assert_eq!(
+            effective_profile(&power, &desktop()),
+            PowerProfile::Desktop
+        );
 
         let mut forced = Power::default();
         forced.profile = PowerProfile::Desktop;
-        assert_eq!(effective_profile(&forced, &laptop()), PowerProfile::Desktop);
+        assert_eq!(
+            effective_profile(&forced, &laptop()),
+            PowerProfile::Desktop
+        );
     }
 
     #[test]

@@ -3,20 +3,24 @@
 //! 行高、字符宽、行号栏宽度都由字体度量推导，绘制与点击定位共用同一份结果，
 //! 因此光标、选区和点击位置不会错位。
 
-use yl_ui::Rect;
+use yl_ui::{Rect, Spacing};
 
 use crate::buffer::{Buffer, Pos};
 
-/// 顶部工具条高度：放文件名与保存状态。
-pub const TOOLBAR_H: f32 = 48.0;
-/// 底部状态栏高度：行列号、语言、行数。
-pub const STATUS_H: f32 = 28.0;
+/// 顶部工具条高度：与其他组件共用同一档工具栏高度。
+pub const TOOLBAR_H: f32 = Spacing::standard().toolbar();
+/// 底部状态栏高度：一行小字加半档留白。
+pub const STATUS_H: f32 = Spacing::standard().lg + Spacing::standard().xxs;
 /// 行号栏与正文之间的间距。
-pub const GUTTER_GAP: f32 = 14.0;
+pub const GUTTER_GAP: f32 = Spacing::standard().sm;
 /// 正文左侧留白。
-pub const TEXT_PAD: f32 = 12.0;
+pub const TEXT_PAD: f32 = Spacing::standard().sm;
 /// 行高相对字号的倍数。
 pub const LINE_HEIGHT: f32 = 1.45;
+/// 关闭按钮边长。
+pub const CLOSE_SIZE: f32 = 28.0;
+/// 关闭按钮外扩命中区。
+pub const CLOSE_HIT: f32 = 40.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
@@ -24,6 +28,8 @@ pub struct Layout {
     pub gutter: Rect,
     pub text_area: Rect,
     pub status: Rect,
+    /// 工具栏右上角关闭按钮。
+    pub close: Rect,
     /// 单行字符前进宽度。
     pub advance: f32,
     /// 行高。
@@ -53,25 +59,41 @@ pub fn compute(
     let text_x = gutter_w + TEXT_PAD;
 
     let gutter = Rect::new(0.0, body_y, gutter_w, body_h);
-    let text_area = Rect::new(
-        text_x,
-        body_y,
-        (width - text_x - TEXT_PAD).max(0.0),
-        body_h,
-    );
+    let text_area =
+        Rect::new(text_x, body_y, (width - text_x - TEXT_PAD).max(0.0), body_h);
     let rows = (body_h / line_h).floor().max(0.0) as usize;
     let cols = (text_area.w / advance).floor().max(0.0) as usize;
+    let close = Rect::new(
+        (width - TEXT_PAD - CLOSE_SIZE).max(0.0),
+        (toolbar.center_y() - CLOSE_SIZE * 0.5).max(0.0),
+        CLOSE_SIZE,
+        CLOSE_SIZE,
+    );
 
     Layout {
         toolbar,
         gutter,
         text_area,
         status,
+        close,
         advance,
         line_h,
         rows,
         cols,
     }
+}
+
+/// 命中工具栏关闭按钮（含外扩命中区）。
+pub fn close_at(layout: &Layout, x: f32, y: f32) -> bool {
+    let grow = ((CLOSE_HIT - layout.close.w) * 0.5).max(0.0);
+    layout.close.expand(grow).contains(x, y)
+}
+
+/// 工具栏空白处是否是拖动把手：工具栏内、且不在关闭按钮上。
+///
+/// 工具栏里的标题与提示都只是文字，不响应点击，因此整条都能拖动。
+pub fn title_at(layout: &Layout, x: f32, y: f32) -> bool {
+    layout.toolbar.contains(x, y) && !close_at(layout, x, y)
 }
 
 /// 视口内第 `row` 行的矩形（`row` 从 0 起，不含滚动偏移）。
@@ -99,8 +121,10 @@ pub fn pos_at(layout: &Layout, buffer: &Buffer, x: f32, y: f32) -> Pos {
     }
     let row = ((y - layout.text_area.y) / layout.line_h).floor();
     let row = row.max(0.0) as usize;
-    let line = (buffer.scroll_line + row).min(buffer.line_count().saturating_sub(1));
-    let col = ((x - layout.text_area.x) / layout.advance).round().max(0.0) as usize;
+    let line =
+        (buffer.scroll_line + row).min(buffer.line_count().saturating_sub(1));
+    let col =
+        ((x - layout.text_area.x) / layout.advance).round().max(0.0) as usize;
     let col = col.min(buffer.line_len(line));
     Pos::new(line, col)
 }
@@ -127,6 +151,22 @@ mod tests {
         assert_eq!(layout.gutter.y, TOOLBAR_H);
         assert_eq!(layout.gutter.bottom(), layout.status.y);
         assert!(layout.text_area.x > layout.gutter.right());
+    }
+
+    #[test]
+    fn toolbar_is_the_drag_handle() {
+        let layout = layout(10);
+        // 工具栏空白处可以拖动窗口。
+        assert!(title_at(&layout, 20.0, layout.toolbar.center_y()));
+        // 关闭按钮上不能拖动，否则点关闭会变成拖窗口。
+        let close = layout.close;
+        assert!(!title_at(&layout, close.center_x(), close.center_y()));
+        // 正文不是拖动区。
+        assert!(!title_at(
+            &layout,
+            layout.text_area.center_x(),
+            layout.text_area.center_y()
+        ));
     }
 
     #[test]

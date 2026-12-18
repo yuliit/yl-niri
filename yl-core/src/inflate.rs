@@ -26,21 +26,22 @@ pub enum Error {
 
 /// 长度码 257..=285 的基准值与额外位数。
 const LENGTH_BASE: [u16; 29] = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
-    131, 163, 195, 227, 258,
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59,
+    67, 83, 99, 115, 131, 163, 195, 227, 258,
 ];
 const LENGTH_EXTRA: [u8; 29] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5,
+    5, 5, 5, 0,
 ];
 
 /// 距离码 0..=29 的基准值与额外位数。
 const DIST_BASE: [u16; 30] = [
-    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
-    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513,
+    769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
 ];
 const DIST_EXTRA: [u8; 30] = [
-    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12,
-    13, 13,
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10,
+    11, 11, 12, 12, 13, 13,
 ];
 
 /// 动态块里「码长码」的 19 个符号顺序，规范固定成这个排列。
@@ -232,7 +233,11 @@ fn dynamic(reader: &mut Reader<'_>) -> Result<(Huffman, Huffman), Error> {
 }
 
 /// 存储块：对齐后依次是 LEN、NLEN 与原始字节，两者必须互补。
-fn stored(reader: &mut Reader<'_>, out: &mut Vec<u8>, limit: usize) -> Result<(), Error> {
+fn stored(
+    reader: &mut Reader<'_>,
+    out: &mut Vec<u8>,
+    limit: usize,
+) -> Result<(), Error> {
     reader.align();
     let length = reader.take(16)? as usize;
     let complement = reader.take(16)? as usize;
@@ -267,13 +272,14 @@ fn codes(
             256 => return Ok(()),
             symbol @ 257..=285 => {
                 let index = (symbol - 257) as usize;
-                let length = LENGTH_BASE[index] as usize + reader.take(LENGTH_EXTRA[index])? as usize;
+                let length = LENGTH_BASE[index] as usize
+                    + reader.take(LENGTH_EXTRA[index])? as usize;
                 let code = distances.decode(reader)? as usize;
                 if code >= DIST_BASE.len() {
                     return Err(Error::Corrupt);
                 }
-                let distance =
-                    DIST_BASE[code] as usize + reader.take(DIST_EXTRA[code])? as usize;
+                let distance = DIST_BASE[code] as usize
+                    + reader.take(DIST_EXTRA[code])? as usize;
                 if distance == 0 || distance > out.len() {
                     return Err(Error::Corrupt);
                 }
@@ -518,7 +524,10 @@ mod tests {
         assert_eq!(zlib(&stream, 1024), Err(Error::Corrupt));
 
         let stream = stored(b"checksum");
-        assert_eq!(zlib(&stream[..stream.len() - 2], 1024), Err(Error::Truncated));
+        assert_eq!(
+            zlib(&stream[..stream.len() - 2], 1024),
+            Err(Error::Truncated)
+        );
     }
 
     #[test]

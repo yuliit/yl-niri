@@ -103,7 +103,10 @@ impl History {
 
     /// 全部文本，最新在前。面板与 `yl clip list` 都吃这一份。
     pub fn texts(&self) -> Vec<String> {
-        self.entries.iter().map(|entry| entry.text.clone()).collect()
+        self.entries
+            .iter()
+            .map(|entry| entry.text.clone())
+            .collect()
     }
 
     /// 预览文本，最新在前，最多 `limit` 条。
@@ -111,7 +114,11 @@ impl History {
     /// `limit = 0` 视为「不限制」而不是「返回空」：命令行里 `--limit 0` 通常
     /// 是想看全部，返回空列表反而像是功能坏了。
     pub fn previews(&self, limit: usize) -> Vec<String> {
-        let take = if limit == 0 { self.entries.len() } else { limit };
+        let take = if limit == 0 {
+            self.entries.len()
+        } else {
+            limit
+        };
         self.entries
             .iter()
             .take(take)
@@ -130,7 +137,9 @@ impl History {
         if text.trim().is_empty() {
             return false;
         }
-        if let Some(index) = self.entries.iter().position(|item| item.text == text) {
+        if let Some(index) =
+            self.entries.iter().position(|item| item.text == text)
+        {
             self.entries.remove(index);
         }
         self.entries.insert(

@@ -10,7 +10,18 @@ use serde::{Deserialize, Serialize};
 use crate::config::{Output, Transform};
 
 /// 一个显示模式。刷新率用毫赫兹存整数，避免浮点比较带来的抖动。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+)]
 pub struct Mode {
     pub width: u32,
     pub height: u32,
@@ -130,16 +141,20 @@ impl OutputInfo {
     /// 只在用户没显式配置时作为建议，不自动写回配置——缩放是主观选择，
     /// 自动改写会让人莫名其妙。
     pub fn suggested_scale(&self) -> f64 {
-        let (width_mm, height_mm) = (self.physical_width_mm, self.physical_height_mm);
+        let (width_mm, height_mm) =
+            (self.physical_width_mm, self.physical_height_mm);
         let mode = self.current_mode.or_else(|| self.preferred_mode());
         let (Some(mode), true) = (mode, width_mm > 0 && height_mm > 0) else {
             return 1.0;
         };
-        let diagonal_inches = ((width_mm as f64).powi(2) + (height_mm as f64).powi(2)).sqrt() / 25.4;
+        let diagonal_inches =
+            ((width_mm as f64).powi(2) + (height_mm as f64).powi(2)).sqrt()
+                / 25.4;
         if diagonal_inches <= 0.0 {
             return 1.0;
         }
-        let dpi = (mode.width as f64).hypot(mode.height as f64) / diagonal_inches;
+        let dpi =
+            (mode.width as f64).hypot(mode.height as f64) / diagonal_inches;
         if dpi >= 140.0 {
             2.0
         } else if dpi >= 110.0 {
@@ -180,16 +195,24 @@ impl OutputInfo {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OutputChange {
     /// 新接入。
-    Added { name: String },
+    Added {
+        name: String,
+    },
     /// 已断开。
-    Removed { name: String },
+    Removed {
+        name: String,
+    },
     /// 模式变化（含分辨率与刷新率）。
     ModeChanged {
         name: String,
         from: Option<Mode>,
         to: Option<Mode>,
     },
-    ScaleChanged { name: String, from: f64, to: f64 },
+    ScaleChanged {
+        name: String,
+        from: f64,
+        to: f64,
+    },
     TransformChanged {
         name: String,
         from: Transform,
@@ -278,12 +301,18 @@ fn find<'a>(outputs: &'a [OutputInfo], name: &str) -> Option<&'a OutputInfo> {
 }
 
 /// 按名字取输出，供 `yl-settings` 把配置项与实测状态对齐。
-pub fn find_output<'a>(outputs: &'a [OutputInfo], name: &str) -> Option<&'a OutputInfo> {
+pub fn find_output<'a>(
+    outputs: &'a [OutputInfo],
+    name: &str,
+) -> Option<&'a OutputInfo> {
     find(outputs, name)
 }
 
 /// 配置里出现但当前未连接的输出名，用于界面提示「该显示器未连接」。
-pub fn missing_outputs(configured: &[Output], connected: &[OutputInfo]) -> Vec<String> {
+pub fn missing_outputs(
+    configured: &[Output],
+    connected: &[OutputInfo],
+) -> Vec<String> {
     configured
         .iter()
         .filter(|output| find(connected, &output.name).is_none())
@@ -295,7 +324,10 @@ pub fn missing_outputs(configured: &[Output], connected: &[OutputInfo]) -> Vec<S
 ///
 /// 典型场景：换了显示器后旧配置里的分辨率不存在了。niri 会拒绝这个模式，
 /// 界面需要提前告诉用户，而不是让人对着黑屏排查。
-pub fn unsupported_modes(configured: &[Output], connected: &[OutputInfo]) -> Vec<(String, String)> {
+pub fn unsupported_modes(
+    configured: &[Output],
+    connected: &[OutputInfo],
+) -> Vec<(String, String)> {
     let mut problems = Vec::new();
     for output in configured {
         if output.mode.is_empty() {
@@ -375,8 +407,11 @@ fn default_scale() -> f64 {
 ///
 /// 注意：niri IPC 目前不暴露 HDR 能力，`hdr_supported` 一律为 `false`，
 /// 界面据此显示「由合成器决定」而不是谎报支持。
-pub fn from_niri_json(json: &str) -> Result<Vec<OutputInfo>, serde_json::Error> {
-    let raw: std::collections::BTreeMap<String, NiriOutput> = serde_json::from_str(json)?;
+pub fn from_niri_json(
+    json: &str,
+) -> Result<Vec<OutputInfo>, serde_json::Error> {
+    let raw: std::collections::BTreeMap<String, NiriOutput> =
+        serde_json::from_str(json)?;
     let mut outputs: Vec<OutputInfo> = raw
         .into_iter()
         .map(|(key, output)| output.into_info(&key))
@@ -511,13 +546,15 @@ mod tests {
     #[test]
     fn niri_json_is_sorted_by_name() {
         let outputs = from_niri_json(NIRI_SAMPLE).unwrap();
-        let names: Vec<&str> = outputs.iter().map(|o| o.name.as_str()).collect();
+        let names: Vec<&str> =
+            outputs.iter().map(|o| o.name.as_str()).collect();
         assert_eq!(names, ["DP-1", "eDP-1"]);
     }
 
     #[test]
     fn niri_json_tolerates_missing_optional_fields() {
-        let json = r#"{"HDMI-A-1": {"modes": [{"width": 1920, "height": 1080}]}}"#;
+        let json =
+            r#"{"HDMI-A-1": {"modes": [{"width": 1920, "height": 1080}]}}"#;
         let outputs = from_niri_json(json).unwrap();
         let hdmi = find_output(&outputs, "HDMI-A-1").unwrap();
         assert_eq!(hdmi.current_mode, None, "没有 current_mode 时不应猜模式");
@@ -581,14 +618,25 @@ mod tests {
 
     #[test]
     fn rejects_garbage() {
-        for text in ["", "abc", "2560", "2560x", "x1440", "0x1440", "2560x1440@0", "2560x1440@-1"] {
+        for text in [
+            "",
+            "abc",
+            "2560",
+            "2560x",
+            "x1440",
+            "0x1440",
+            "2560x1440@0",
+            "2560x1440@-1",
+        ] {
             assert!(Mode::parse(text).is_none(), "应拒绝 {text:?}");
         }
     }
 
     #[test]
     fn roundtrip_is_stable() {
-        for text in ["2560x1440@165.000", "1920x1080@60.000", "3840x2160@120.000"] {
+        for text in
+            ["2560x1440@165.000", "1920x1080@60.000", "3840x2160@120.000"]
+        {
             let mode = Mode::parse(text).unwrap();
             assert_eq!(Mode::parse(&mode.to_config_string()), Some(mode));
         }
@@ -604,13 +652,19 @@ mod tests {
     #[test]
     fn preferred_mode_prefers_first_then_largest() {
         let info = OutputInfo {
-            modes: vec![Mode::new(1920, 1080, 60_000), Mode::new(2560, 1440, 165_000)],
+            modes: vec![
+                Mode::new(1920, 1080, 60_000),
+                Mode::new(2560, 1440, 165_000),
+            ],
             ..OutputInfo::default()
         };
         assert_eq!(info.preferred_mode(), Some(Mode::new(1920, 1080, 60_000)));
 
         let empty_first = OutputInfo {
-            modes: vec![Mode::new(1920, 1080, 60_000), Mode::new(2560, 1440, 165_000)],
+            modes: vec![
+                Mode::new(1920, 1080, 60_000),
+                Mode::new(2560, 1440, 165_000),
+            ],
             ..OutputInfo::default()
         };
         assert!(empty_first.preferred_mode().is_some());
@@ -683,7 +737,12 @@ mod tests {
         ];
         let after = vec![output("DP-1", Mode::new(2560, 1440, 165_000), 1.0)];
         let changes = diff(&before, &after);
-        assert_eq!(changes, vec![OutputChange::Removed { name: "HDMI-A-1".into() }]);
+        assert_eq!(
+            changes,
+            vec![OutputChange::Removed {
+                name: "HDMI-A-1".into()
+            }]
+        );
     }
 
     #[test]
@@ -693,8 +752,12 @@ mod tests {
         after[0].scale = 1.5;
         after[0].transform = Transform::Rotate180;
         let changes = diff(&before, &after);
-        assert!(changes.iter().any(|c| matches!(c, OutputChange::ScaleChanged { .. })));
-        assert!(changes.iter().any(|c| matches!(c, OutputChange::TransformChanged { .. })));
+        assert!(changes
+            .iter()
+            .any(|c| matches!(c, OutputChange::ScaleChanged { .. })));
+        assert!(changes
+            .iter()
+            .any(|c| matches!(c, OutputChange::TransformChanged { .. })));
     }
 
     #[test]
@@ -728,9 +791,13 @@ mod tests {
                 ..Output::default()
             },
         ];
-        let connected = vec![output("DP-1", Mode::new(1920, 1080, 60_000), 1.0)];
+        let connected =
+            vec![output("DP-1", Mode::new(1920, 1080, 60_000), 1.0)];
 
-        assert_eq!(missing_outputs(&configured, &connected), vec!["DP-9".to_string()]);
+        assert_eq!(
+            missing_outputs(&configured, &connected),
+            vec!["DP-9".to_string()]
+        );
         assert_eq!(
             unsupported_modes(&configured, &connected),
             vec![("DP-1".to_string(), "2560x1440@165.000".to_string())]
@@ -744,7 +811,8 @@ mod tests {
             mode: "1920x1080@60.000".into(),
             ..Output::default()
         }];
-        let connected = vec![output("DP-1", Mode::new(1920, 1080, 60_000), 1.0)];
+        let connected =
+            vec![output("DP-1", Mode::new(1920, 1080, 60_000), 1.0)];
         assert!(unsupported_modes(&configured, &connected).is_empty());
     }
 
@@ -755,7 +823,8 @@ mod tests {
             mode: String::new(),
             ..Output::default()
         }];
-        let connected = vec![output("DP-1", Mode::new(1920, 1080, 60_000), 1.0)];
+        let connected =
+            vec![output("DP-1", Mode::new(1920, 1080, 60_000), 1.0)];
         assert!(unsupported_modes(&configured, &connected).is_empty());
     }
 

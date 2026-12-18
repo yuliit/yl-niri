@@ -12,11 +12,14 @@ pub enum PageIcon {
     Wallpaper,
     Bar,
     Layout,
+    Display,
     Input,
     Term,
     Notify,
+    Motion,
     Idle,
     Night,
+    Power,
     Files,
     Apps,
     Settings,
@@ -29,11 +32,7 @@ pub enum Kind {
     /// 布尔开关。
     Toggle,
     /// 整数滑块。
-    Int {
-        min: i64,
-        max: i64,
-        step: i64,
-    },
+    Int { min: i64, max: i64, step: i64 },
     /// 浮点滑块。
     Float {
         min: f64,
@@ -41,7 +40,7 @@ pub enum Kind {
         step: f64,
         decimals: usize,
     },
-    /// 多选一，点击循环到下一个选项。
+    /// 多选一：点击展开下拉菜单任选一项，左右方向键仍可逐个循环。
     Choice {
         options: &'static [&'static str],
         labels: &'static [&'static str],
@@ -70,10 +69,30 @@ pub struct Page {
 }
 
 /// 画廊里可选的内置风格，顺序与 `wallgen::Style::ALL` 一致。
-pub static STYLE_OPTIONS: [&str; 6] = ["aurora", "dusk", "grid", "blocks", "dune", "mono"];
+pub static STYLE_OPTIONS: [&str; 9] = [
+    "aurora",
+    "dusk",
+    "grid",
+    "blocks",
+    "dune",
+    "mist",
+    "deepsea",
+    "rivernight",
+    "winter",
+];
 
 /// 画廊磁贴上的中文名，与 [`STYLE_OPTIONS`] 一一对应。
-pub static STYLE_LABELS: [&str; 6] = ["极光", "暮色", "网格", "色块", "沙丘", "单色"];
+pub static STYLE_LABELS: [&str; 9] = [
+    "极光",
+    "暮色",
+    "网格",
+    "色块",
+    "沙丘",
+    "雾林",
+    "深海",
+    "月夜河流",
+    "冬日小镇",
+];
 
 /// 画廊里某张缩略图对应的配置字面量。
 pub fn style_option(index: usize) -> Option<&'static str> {
@@ -82,7 +101,9 @@ pub fn style_option(index: usize) -> Option<&'static str> {
 
 /// 当前配置里的风格在画廊里的下标；`"none"` 或非法值返回 `None`。
 pub fn style_index(style: &str) -> Option<usize> {
-    STYLE_OPTIONS.iter().position(|option| *option == style.trim())
+    STYLE_OPTIONS
+        .iter()
+        .position(|option| *option == style.trim())
 }
 
 /// 读出来的值。
@@ -90,7 +111,9 @@ pub fn style_index(style: &str) -> Option<usize> {
 pub enum Value {
     Bool(bool),
     Number(f64),
-    Choice { index: usize },
+    Choice {
+        index: usize,
+    },
     /// 文本值，用于只读展示（例如当前壁纸路径）。
     Text(String),
 }
@@ -106,15 +129,15 @@ impl Value {
                     "关".to_string()
                 }
             }
-            (Value::Number(value), Kind::Int { .. }) => format!("{}", *value as i64),
+            (Value::Number(value), Kind::Int { .. }) => {
+                format!("{}", *value as i64)
+            }
             (Value::Number(value), Kind::Float { decimals, .. }) => {
                 format!("{value:.decimals$}")
             }
-            (Value::Choice { index }, Kind::Choice { labels, .. }) => labels
-                .get(*index)
-                .copied()
-                .unwrap_or("—")
-                .to_string(),
+            (Value::Choice { index }, Kind::Choice { labels, .. }) => {
+                labels.get(*index).copied().unwrap_or("—").to_string()
+            }
             (Value::Text(text), _) => text.clone(),
             (Value::Number(value), _) => format!("{value}"),
             (Value::Choice { index }, _) => index.to_string(),
@@ -155,7 +178,9 @@ pub fn read(text: &str, row: &Row) -> Value {
         }
         Kind::Choice { options, .. } => {
             let index = raw
-                .and_then(|value| options.iter().position(|option| *option == value))
+                .and_then(|value| {
+                    options.iter().position(|option| *option == value)
+                })
                 .unwrap_or(0);
             Value::Choice { index }
         }
@@ -193,7 +218,7 @@ pub fn toggle(value: &Value) -> Value {
     }
 }
 
-/// 点击多选：循环到下一个选项。
+/// 多选行按左右方向键：循环到下一个选项。
 pub fn cycle(value: &Value, kind: Kind) -> Value {
     match (value, kind) {
         (Value::Choice { index }, Kind::Choice { options, .. }) => {
@@ -486,6 +511,36 @@ pub static PAGES: &[Page] = &[
         ],
     },
     Page {
+        id: "display",
+        title: "显示",
+        icon: PageIcon::Display,
+        rows: &[
+            Row {
+                section: "display",
+                key: "default_scale",
+                label: "默认缩放",
+                hint: "未单独配置的输出使用这个缩放比例",
+                kind: Kind::Float {
+                    min: 0.50,
+                    max: 4.0,
+                    step: 0.25,
+                    decimals: 2,
+                },
+            },
+            Row {
+                section: "cursor",
+                key: "size",
+                label: "光标大小",
+                hint: "单位：像素，24 为常见默认值",
+                kind: Kind::Int {
+                    min: 16,
+                    max: 64,
+                    step: 2,
+                },
+            },
+        ],
+    },
+    Page {
         id: "input",
         title: "输入",
         icon: PageIcon::Input,
@@ -620,6 +675,83 @@ pub static PAGES: &[Page] = &[
         ],
     },
     Page {
+        id: "motion",
+        title: "动效",
+        icon: PageIcon::Motion,
+        rows: &[
+            Row {
+                section: "motion",
+                key: "enabled",
+                label: "启用动画",
+                hint: "关闭后所有过渡直接切到终值，最省电",
+                kind: Kind::Toggle,
+            },
+            Row {
+                section: "motion",
+                key: "reduce_motion",
+                label: "减弱动效",
+                hint: "无障碍场景，等价于关闭动画",
+                kind: Kind::Toggle,
+            },
+            Row {
+                section: "motion",
+                key: "durations",
+                label: "时长档位",
+                hint: "影响所有过渡的基准时长",
+                kind: Kind::Choice {
+                    options: &["snappy", "standard", "gentle"],
+                    labels: &["干脆", "标准", "舒缓"],
+                },
+            },
+            Row {
+                section: "motion",
+                key: "fps",
+                label: "动画采样率",
+                hint: "只在动画期间按这个帧率请求帧",
+                kind: Kind::Int {
+                    min: 30,
+                    max: 240,
+                    step: 30,
+                },
+            },
+            Row {
+                section: "motion",
+                key: "panel_damping",
+                label: "浮层阻尼比",
+                hint: "1.0 为临界阻尼，越小回弹越明显",
+                kind: Kind::Float {
+                    min: 0.30,
+                    max: 1.0,
+                    step: 0.02,
+                    decimals: 2,
+                },
+            },
+            Row {
+                section: "motion",
+                key: "list_lerp",
+                label: "列表跟随系数",
+                hint: "越小越黏，滚动与高亮更柔和",
+                kind: Kind::Float {
+                    min: 0.02,
+                    max: 1.0,
+                    step: 0.02,
+                    decimals: 2,
+                },
+            },
+            Row {
+                section: "motion",
+                key: "toast_ms",
+                label: "通知进出时长",
+                hint: "单位：毫秒",
+                kind: Kind::Int {
+                    min: 0,
+                    max: 1000,
+                    step: 20,
+                },
+            },
+        ],
+    },
+    Page {
         id: "idle",
         title: "空闲",
         icon: PageIcon::Idle,
@@ -688,6 +820,94 @@ pub static PAGES: &[Page] = &[
                     max: 6500,
                     step: 100,
                 },
+            },
+        ],
+    },
+    Page {
+        id: "power",
+        title: "电源",
+        icon: PageIcon::Power,
+        rows: &[
+            Row {
+                section: "power",
+                key: "profile",
+                label: "电源类型",
+                hint: "auto 会按硬件能力自动判断",
+                kind: Kind::Choice {
+                    options: &["auto", "laptop", "desktop"],
+                    labels: &["自动", "笔记本", "台式机"],
+                },
+            },
+            Row {
+                section: "power",
+                key: "lid_action",
+                label: "合盖动作",
+                hint: "auto 会看是否接了外接显示器与电源",
+                kind: Kind::Choice {
+                    options: &["auto", "suspend", "ignore", "lock"],
+                    labels: &["自动", "挂起", "不处理", "锁屏"],
+                },
+            },
+            Row {
+                section: "power",
+                key: "critical_action",
+                label: "极低电量动作",
+                hint: "电量低于临界值时的处理方式",
+                kind: Kind::Choice {
+                    options: &["notify", "suspend", "hibernate", "shutdown"],
+                    labels: &["仅通知", "挂起", "休眠", "关机"],
+                },
+            },
+            Row {
+                section: "power",
+                key: "low_percent",
+                label: "低电量阈值",
+                hint: "低于该百分比时提示充电",
+                kind: Kind::Int {
+                    min: 5,
+                    max: 50,
+                    step: 1,
+                },
+            },
+            Row {
+                section: "power",
+                key: "critical_percent",
+                label: "临界电量阈值",
+                hint: "低于该百分比时触发上面的动作",
+                kind: Kind::Int {
+                    min: 1,
+                    max: 20,
+                    step: 1,
+                },
+            },
+            Row {
+                section: "power",
+                key: "charge_limit",
+                label: "充电上限",
+                hint: "0 表示不限制，常见养护值是 80",
+                kind: Kind::Int {
+                    min: 0,
+                    max: 100,
+                    step: 5,
+                },
+            },
+            Row {
+                section: "power",
+                key: "battery_idle_scale",
+                label: "电池空闲缩放",
+                hint: "用电池时各超时按该百分比折算",
+                kind: Kind::Int {
+                    min: 0,
+                    max: 100,
+                    step: 10,
+                },
+            },
+            Row {
+                section: "power",
+                key: "desktop_allow_suspend",
+                label: "台式机允许挂起",
+                hint: "关闭后台式机永不自动挂起",
+                kind: Kind::Toggle,
             },
         ],
     },
@@ -850,6 +1070,63 @@ clock_seconds = false
     }
 
     #[test]
+    fn desktop_pages_cover_display_motion_and_power() {
+        for (id, icon) in [
+            ("display", PageIcon::Display),
+            ("motion", PageIcon::Motion),
+            ("power", PageIcon::Power),
+        ] {
+            let index =
+                page_index(id).unwrap_or_else(|| panic!("缺少 {id} 页"));
+            assert_eq!(PAGES[index].icon, icon);
+            assert!(!PAGES[index].rows.is_empty(), "{id} 页不能是空的");
+        }
+
+        // 显示页必须能改缩放与光标大小，这两项直接决定整块 UI 的观感。
+        let display = &PAGES[page_index("display").unwrap()];
+        assert!(display
+            .rows
+            .iter()
+            .any(|row| row.section == "display" && row.key == "default_scale"));
+        assert!(display
+            .rows
+            .iter()
+            .any(|row| row.section == "cursor" && row.key == "size"));
+
+        // 动效页必须有总开关与时长档位：静止零 CPU 的前提是能一键关掉动画。
+        let motion = &PAGES[page_index("motion").unwrap()];
+        assert!(motion.rows.iter().any(|row| row.key == "enabled"));
+        assert!(motion.rows.iter().any(|row| row.key == "durations"));
+    }
+
+    #[test]
+    fn every_row_writes_config_that_parses() {
+        // 每一行读出来的值写回去后都必须能被配置解析：
+        // 这能抓住写错 section / key 或选错枚举字面量这类静默失效。
+        for page in PAGES {
+            for row in page.rows {
+                let text = apply("", row, &read("", row));
+                let parsed = yl_core::config::Config::from_toml_str(&text)
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "{}.{} 写出的配置无法解析：{error}\n{text}",
+                            row.section, row.key
+                        )
+                    });
+                // 再读一遍必须与刚写进去的值一致，避免「写了但不生效」。
+                assert_eq!(
+                    read(&text, row),
+                    read("", row),
+                    "{}.{}",
+                    row.section,
+                    row.key
+                );
+                let _ = parsed;
+            }
+        }
+    }
+
+    #[test]
     fn pages_have_unique_ids() {
         let mut ids: Vec<_> = PAGES.iter().map(|page| page.id).collect();
         ids.sort();
@@ -918,11 +1195,7 @@ clock_seconds = false
 
     #[test]
     fn missing_key_falls_back_to_default() {
-        let r1 = row(
-            "wallpaper",
-            "auto_rotate",
-            Kind::Toggle,
-        );
+        let r1 = row("wallpaper", "auto_rotate", Kind::Toggle);
         assert_eq!(read(SAMPLE, &r1), Value::Bool(false));
         let r2 = row(
             "layout",
@@ -955,10 +1228,13 @@ clock_seconds = false
     fn wallpaper_page_exposes_both_sources() {
         let page = &PAGES[page_index("wallpaper").unwrap()];
         let source = page.rows.iter().find(|row| row.key == "source").unwrap();
-        assert_eq!(source.kind, Kind::Choice {
-            options: &["builtin", "file"],
-            labels: &["内置壁纸", "图片文件"],
-        });
+        assert_eq!(
+            source.kind,
+            Kind::Choice {
+                options: &["builtin", "file"],
+                labels: &["内置壁纸", "图片文件"],
+            }
+        );
         let path = page.rows.iter().find(|row| row.key == "path").unwrap();
         assert_eq!(path.kind, Kind::Action);
     }

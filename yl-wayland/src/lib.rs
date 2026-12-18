@@ -12,7 +12,7 @@ pub mod types;
 
 pub use types::{
     Anchors, Error, Event, InputEvent, Keyboard, Layer, LayerOptions, Margin,
-    OutputInfo, PointerButton, SurfaceId, WindowOptions,
+    OutputInfo, PointerButton, SurfaceId, WindowOptions, WorkspaceInfo,
 };
 
 mod linux;

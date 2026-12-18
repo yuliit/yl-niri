@@ -43,7 +43,10 @@ impl Clock {
     /// 例如 `2026 年 12 月 10 日 周四`。
     pub fn date_text(&self) -> String {
         let week = WEEKDAYS[(self.weekday as usize).min(6)];
-        format!("{} 年 {} 月 {} 日 周{}", self.year, self.month, self.day, week)
+        format!(
+            "{} 年 {} 月 {} 日 周{}",
+            self.year, self.month, self.day, week
+        )
     }
 
     /// 距离下一分钟还有多少毫秒，用来决定空闲时的唤醒间隔。
@@ -51,6 +54,29 @@ impl Clock {
         let left = 60 - u32::from(self.minute.min(59));
         (left * 1_000).max(1_000)
     }
+
+    /// 六个数字位：时十、时个、分十、分个、秒十、秒个。
+    ///
+    /// 翻页时钟每一位都是独立的卡片，因此这里直接按位拆开，绘制层不必再
+    /// 去解析 `HH:MM:SS` 字符串。
+    pub fn digits(&self) -> [u8; 6] {
+        [
+            self.hour / 10,
+            self.hour % 10,
+            self.minute / 10,
+            self.minute % 10,
+            self.second / 10,
+            self.second % 10,
+        ]
+    }
+}
+
+/// 距离下一个整秒还有多少毫秒。
+///
+/// 翻页动画要卡在整秒上，所以调用方需要「当前秒内已经走了多少毫秒」这个
+/// 小数部分——它来自 `clock_gettime`，纯整数的时间戳拿不到。
+pub fn millis_until_next_second(within_ms: u32) -> u32 {
+    (1_000u32.saturating_sub(within_ms.min(999))).max(1)
 }
 
 #[cfg(test)]
@@ -90,5 +116,19 @@ mod tests {
     fn tick_waits_for_next_minute() {
         let clock = Clock::from_epoch_seconds(30 * 60 + 10);
         assert_eq!(clock.millis_until_minute(), 30_000);
+    }
+
+    #[test]
+    fn digits_split_each_place() {
+        let clock = Clock::from_epoch_seconds(12 * 3_600 + 34 * 60 + 56);
+        assert_eq!(clock.digits(), [1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn next_second_never_returns_zero() {
+        assert_eq!(millis_until_next_second(0), 1_000);
+        assert_eq!(millis_until_next_second(250), 750);
+        assert_eq!(millis_until_next_second(999), 1);
+        assert_eq!(millis_until_next_second(5_000), 1);
     }
 }

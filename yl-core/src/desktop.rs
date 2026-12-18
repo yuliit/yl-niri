@@ -48,7 +48,8 @@ impl AppEntry {
     /// 只有这类条目能靠删文件卸载；系统目录里的条目由发行版包管理器维护，
     /// 删掉文件只会让菜单少一项而程序还装着。
     pub fn removable(&self) -> bool {
-        self.source.starts_with(crate::paths::data_home().join("applications"))
+        self.source
+            .starts_with(crate::paths::data_home().join("applications"))
     }
 }
 
@@ -164,7 +165,8 @@ pub fn scan(dirs: &[PathBuf]) -> Vec<AppEntry> {
         };
         for item in read.flatten() {
             let path = item.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("desktop") {
+            if path.extension().and_then(|ext| ext.to_str()) != Some("desktop")
+            {
                 continue;
             }
             let Some(text) = std::fs::read_to_string(&path).ok() else {
@@ -231,7 +233,8 @@ mod tests {
 
     #[test]
     fn parses_core_fields() {
-        let entry = parse(sample(), Path::new("/tmp/a.desktop")).expect("可解析");
+        let entry =
+            parse(sample(), Path::new("/tmp/a.desktop")).expect("可解析");
         assert_eq!(entry.name, "文件管理器");
         assert_eq!(entry.comment, "浏览本地文件");
         assert!(!entry.terminal);
@@ -240,7 +243,8 @@ mod tests {
 
     #[test]
     fn localized_keys_are_ignored() {
-        let entry = parse(sample(), Path::new("/tmp/a.desktop")).expect("可解析");
+        let entry =
+            parse(sample(), Path::new("/tmp/a.desktop")).expect("可解析");
         assert_eq!(entry.name, "文件管理器");
     }
 
@@ -271,13 +275,15 @@ mod tests {
 
     #[test]
     fn command_matches_exec() {
-        let entry = parse(sample(), Path::new("/tmp/a.desktop")).expect("可解析");
+        let entry =
+            parse(sample(), Path::new("/tmp/a.desktop")).expect("可解析");
         assert_eq!(entry.command(), vec!["nautilus", "--new-window"]);
     }
 
     #[test]
     fn haystack_includes_comment_and_keywords() {
-        let entry = parse(sample(), Path::new("/tmp/a.desktop")).expect("可解析");
+        let entry =
+            parse(sample(), Path::new("/tmp/a.desktop")).expect("可解析");
         let hay = entry.haystack();
         assert!(hay.contains("浏览本地文件"));
         assert!(hay.contains("browser"));
@@ -295,7 +301,8 @@ mod tests {
         let user = crate::paths::data_home().join("applications/a.desktop");
         let mut entry = parse(sample(), &user).expect("可解析");
         assert!(entry.removable());
-        entry.source = Path::new("/usr/share/applications/b.desktop").to_path_buf();
+        entry.source =
+            Path::new("/usr/share/applications/b.desktop").to_path_buf();
         assert!(!entry.removable());
     }
 }

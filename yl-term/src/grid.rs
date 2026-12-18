@@ -303,13 +303,21 @@ impl Grid {
     /// 视图第 `display_row` 行对应哪一段格子。
     ///
     /// `scroll` 表示向上滚进历史的行数：0 时视图底端贴着光标行，越大越靠历史。
-    pub fn display_line(&self, display_row: usize, scroll: usize) -> Option<&[Cell]> {
+    pub fn display_line(
+        &self,
+        display_row: usize,
+        scroll: usize,
+    ) -> Option<&[Cell]> {
         let start = self.absolute_len().saturating_sub(self.rows + scroll);
         self.line_at(start.checked_add(display_row)?)
     }
 
     /// 视图行对应的绝对行号。
-    pub fn display_index(&self, display_row: usize, scroll: usize) -> Option<usize> {
+    pub fn display_index(
+        &self,
+        display_row: usize,
+        scroll: usize,
+    ) -> Option<usize> {
         let start = self.absolute_len().saturating_sub(self.rows + scroll);
         let index = start.checked_add(display_row)?;
         (index < self.absolute_len()).then_some(index)
@@ -508,8 +516,7 @@ impl Grid {
             }
             let start = self.scroll_top * self.cols;
             let end = (self.scroll_bottom + 1) * self.cols;
-            self.cells
-                .copy_within(start + self.cols..end, start);
+            self.cells.copy_within(start + self.cols..end, start);
             let blank = self.scroll_bottom * self.cols;
             for slot in &mut self.cells[blank..blank + self.cols] {
                 *slot = Cell::BLANK;
@@ -558,8 +565,7 @@ impl Grid {
         let n = n.max(1).min(self.scroll_bottom - row + 1);
         let start = row * self.cols;
         let end = (self.scroll_bottom + 1) * self.cols;
-        self.cells
-            .copy_within(start + n * self.cols..end, start);
+        self.cells.copy_within(start + n * self.cols..end, start);
         let tail = end - n * self.cols;
         for slot in &mut self.cells[tail..end] {
             *slot = Cell::BLANK;
@@ -678,7 +684,10 @@ impl Grid {
             return;
         }
         let blank = Cell::new(' ', Attr::DEFAULT);
-        let cells = std::mem::replace(&mut self.cells, vec![blank; self.cols * self.rows]);
+        let cells = std::mem::replace(
+            &mut self.cells,
+            vec![blank; self.cols * self.rows],
+        );
         self.alt = Some(AltScreen {
             cells,
             cols: self.cols,
@@ -733,8 +742,8 @@ impl Grid {
         if cols == self.cols && rows == self.rows {
             return;
         }
-        let dropped = self.rows.saturating_sub(rows);
-        let (cells, _) = reflow(
+        let cursor_row = self.cursor.row;
+        let (cells, dropped) = reflow(
             std::mem::take(&mut self.cells),
             self.cols,
             self.rows,
@@ -742,6 +751,7 @@ impl Grid {
             rows,
             &mut self.scrollback,
             self.scrollback_limit,
+            cursor_row,
         );
         self.cells = cells;
         self.cols = cols;
@@ -759,6 +769,7 @@ impl Grid {
                 rows,
                 &mut VecDeque::new(),
                 self.scrollback_limit,
+                alt.cursor.row,
             );
             alt.cells = cells;
             alt.cols = cols;
@@ -770,6 +781,10 @@ impl Grid {
 }
 
 /// 把一块格子重排成新尺寸，多出来的顶部整行推进回滚缓冲。
+///
+/// 缩小高度时先剪掉光标行以下的尾部空行，再从顶部推进历史。真实终端
+/// （alacritty、xterm）也是这个顺序：屏幕没写满时缩小窗口只收掉多余的
+/// 空白，不会把上面已有内容挤进历史——否则新开的终端一拆分就只剩滚动条。
 fn reflow(
     cells: Vec<Cell>,
     old_cols: usize,
@@ -778,9 +793,26 @@ fn reflow(
     rows: usize,
     scrollback: &mut VecDeque<Vec<Cell>>,
     limit: usize,
+    cursor_row: usize,
 ) -> (Vec<Cell>, usize) {
-    let mut lines: Vec<Vec<Cell>> = cells.chunks(old_cols.max(1)).map(|row| row.to_vec()).collect();
+    let mut lines: Vec<Vec<Cell>> = cells
+        .chunks(old_cols.max(1))
+        .map(|row| row.to_vec())
+        .collect();
     lines.resize(old_rows.max(lines.len()), Vec::new());
+
+    let need = lines.len().saturating_sub(rows);
+    let mut keep = lines.len();
+    let mut trimmed = 0;
+    while trimmed < need && keep > cursor_row + 1 {
+        if !lines[keep - 1].iter().all(Cell::is_blank) {
+            break;
+        }
+        keep -= 1;
+        trimmed += 1;
+    }
+    lines.truncate(keep);
+
     let dropped = lines.len().saturating_sub(rows);
     for _ in 0..dropped {
         let line = lines.remove(0);
@@ -1007,6 +1039,16 @@ mod tests {
         assert_eq!(g.text_row(1), "r3");
         assert_eq!(g.scrollback_len(), 2);
         assert_eq!(g.scrollback_text(0), "r0");
+    }
+
+    #[test]
+    fn resize_trims_trailing_blanks_before_pushing_history() {
+        let mut g = Grid::new(8, 6, 100);
+        g.put_char('$');
+        g.resize(8, 3);
+        assert_eq!(g.text_row(0), "$");
+        assert_eq!(g.cursor().row, 0);
+        assert_eq!(g.scrollback_len(), 0);
     }
 
     #[test]

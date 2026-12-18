@@ -22,7 +22,8 @@ pub fn fuzzy(query: &str, haystack: &str) -> Option<Match> {
         });
     }
 
-    let needle: Vec<char> = query.chars().flat_map(|c| c.to_lowercase()).collect();
+    let needle: Vec<char> =
+        query.chars().flat_map(|c| c.to_lowercase()).collect();
     let hay: Vec<char> = haystack.chars().collect();
     let folded: Vec<char> = hay.iter().flat_map(|c| c.to_lowercase()).collect();
 
@@ -69,7 +70,8 @@ pub fn fuzzy(query: &str, haystack: &str) -> Option<Match> {
     }
 
     // 命中越短越精确
-    let span = positions.last().copied().unwrap_or(0) - positions.first().copied().unwrap_or(0);
+    let span = positions.last().copied().unwrap_or(0)
+        - positions.first().copied().unwrap_or(0);
     score -= (span.min(16)) as i32;
 
     Some(Match { score, positions })
@@ -81,7 +83,11 @@ fn is_word_start(hay: &[char], index: usize) -> bool {
         return true;
     }
     let previous = hay[index - 1];
-    if previous.is_whitespace() || previous == '-' || previous == '_' || previous == '/' {
+    if previous.is_whitespace()
+        || previous == '-'
+        || previous == '_'
+        || previous == '/'
+    {
         return true;
     }
     hay[index].is_uppercase() && previous.is_lowercase()

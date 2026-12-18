@@ -28,7 +28,9 @@ fn clamp_f64(value: f64, lo: f64, hi: f64) -> f64 {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
     Dark,
@@ -37,7 +39,9 @@ pub enum ThemeMode {
     Auto,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum WallBackend {
     #[default]
@@ -50,7 +54,9 @@ pub enum WallBackend {
 /// 之前只有「`path` 指向的文件存在就用文件、否则按 `generate` 画一张」这一条
 /// 隐式规则：用户没法明确表达「我要用内置的」，也没法在内置风格之间比较——
 /// 选一张新风格时旧文件还躺在 `path` 上，结果永远是文件赢。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum WallSource {
     /// 内置风格：由 `generate` 指定，与 `path` 无关。
@@ -60,7 +66,9 @@ pub enum WallSource {
     File,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum TransitionKind {
     #[default]
@@ -69,7 +77,9 @@ pub enum TransitionKind {
     Wipe,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum BarStyle {
     #[default]
@@ -77,7 +87,9 @@ pub enum BarStyle {
     Fullbar,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum BarBackend {
     #[default]
@@ -85,7 +97,9 @@ pub enum BarBackend {
     Waybar,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum DockMode {
     #[default]
@@ -94,7 +108,9 @@ pub enum DockMode {
     Hidden,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum CenterColumn {
     #[default]
@@ -103,7 +119,9 @@ pub enum CenterColumn {
     Always,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum TermBackend {
     #[default]
@@ -111,7 +129,9 @@ pub enum TermBackend {
     Alacritty,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum NotifyBackend {
     #[default]
@@ -119,7 +139,9 @@ pub enum NotifyBackend {
     Fnott,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum FilesBackend {
     #[default]
@@ -127,7 +149,9 @@ pub enum FilesBackend {
     Nautilus,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum FilesView {
     #[default]
@@ -136,7 +160,9 @@ pub enum FilesView {
     List,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum FileSort {
     #[default]
@@ -146,7 +172,9 @@ pub enum FileSort {
     Kind,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum SettingsBackend {
     #[default]
@@ -154,7 +182,9 @@ pub enum SettingsBackend {
     GnomeControlCenter,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum SidebarSide {
     #[default]
@@ -162,7 +192,9 @@ pub enum SidebarSide {
     Right,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum ApplyMode {
     #[default]
@@ -170,7 +202,9 @@ pub enum ApplyMode {
     Confirm,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum MotionDurations {
     Snappy,
@@ -208,7 +242,9 @@ impl Theme {
 }
 
 /// 壁纸轮播顺序。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum RotateOrder {
     /// 文件名升序，可预测，适合人工挑选过的壁纸集。
@@ -281,7 +317,9 @@ impl Wallpaper {
 }
 
 /// 输出旋转方向，取值与 niri 的 `transform` 一一对应。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 pub enum Transform {
     #[default]
     #[serde(rename = "normal")]
@@ -319,7 +357,9 @@ impl Transform {
 }
 
 /// 三态开关：`auto` 交给 yl 按硬件能力决定。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Toggle {
     #[default]
@@ -446,6 +486,107 @@ impl Cursor {
     }
 }
 
+/// 键位写入范围。
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyMode {
+    /// 按 niri 主配置现状自动决定：已有 `binds` 段就只写 yl 专属键位，
+    /// 否则写完整键位。
+    #[default]
+    Auto,
+    /// 始终写完整键位，适合 yl 接管整份 niri 配置。
+    Full,
+    /// 只写 yl 专属键位，适合把片段追加进已有的 niri 配置。
+    Addon,
+}
+
+/// 键位。
+///
+/// 窗口、工作区、媒体键与 niri 原厂配置完全重合，重复定义会让 niri 拒绝整份
+/// 配置，所以这部分只在 [`KeyMode::Full`] 下写。yl 自己的动作统一挂在 `Mod+Alt`
+/// 下——原厂配置只占了 `Super+Alt+L` 和 `Super+Alt+S`，这里刻意避开，片段才能
+/// 安全地追加进任意原厂配置。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Keys {
+    pub mode: KeyMode,
+    pub terminal: String,
+    pub launcher: String,
+    pub clipboard: String,
+    pub quick: String,
+    pub calendar: String,
+    pub files: String,
+    pub settings: String,
+    pub monitor: String,
+    pub note: String,
+    pub pic: String,
+    pub music: String,
+    pub video: String,
+    pub record: String,
+    pub lock: String,
+    pub shot_region: String,
+    pub shot_screen: String,
+    pub doctor: String,
+}
+
+impl Default for Keys {
+    fn default() -> Self {
+        Self {
+            mode: KeyMode::Auto,
+            terminal: "Mod+Alt+Return".into(),
+            launcher: "Mod+Alt+D".into(),
+            clipboard: "Mod+Alt+V".into(),
+            quick: "Mod+Alt+Q".into(),
+            calendar: "Mod+Alt+C".into(),
+            files: "Mod+Alt+E".into(),
+            settings: "Mod+Alt+P".into(),
+            monitor: "Mod+Alt+T".into(),
+            note: "Mod+Alt+N".into(),
+            pic: "Mod+Alt+I".into(),
+            music: "Mod+Alt+M".into(),
+            video: "Mod+Alt+F".into(),
+            record: "Mod+Alt+R".into(),
+            lock: "Mod+Alt+Shift+L".into(),
+            shot_region: "Mod+Alt+Shift+S".into(),
+            shot_screen: "Mod+Alt+Print".into(),
+            doctor: "Mod+Alt+Delete".into(),
+        }
+    }
+}
+
+impl Keys {
+    fn clamp(&mut self) {
+        for key in [
+            &mut self.terminal,
+            &mut self.launcher,
+            &mut self.clipboard,
+            &mut self.quick,
+            &mut self.calendar,
+            &mut self.files,
+            &mut self.settings,
+            &mut self.monitor,
+            &mut self.note,
+            &mut self.pic,
+            &mut self.music,
+            &mut self.video,
+            &mut self.record,
+            &mut self.lock,
+            &mut self.shot_region,
+            &mut self.shot_screen,
+            &mut self.doctor,
+        ] {
+            *key = key.trim().to_string();
+        }
+    }
+
+    /// 是否写入窗口 / 工作区 / 媒体键。
+    pub fn writes_desktop_binds(&self) -> bool {
+        !matches!(self.mode, KeyMode::Addon)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BarModules {
@@ -455,6 +596,7 @@ pub struct BarModules {
     pub network: bool,
     pub audio: bool,
     pub mic: bool,
+    pub ime: bool,
     pub tray: bool,
     pub bluetooth: bool,
     pub updates: bool,
@@ -469,6 +611,7 @@ impl Default for BarModules {
             network: true,
             audio: true,
             mic: true,
+            ime: true,
             tray: true,
             bluetooth: true,
             updates: true,
@@ -505,11 +648,11 @@ impl Default for Bar {
             margin_side: 12,
             island_radius: 20,
             chip_radius: 14,
-            bar_alpha: 0.78,
-            chip_alpha: 0.86,
-            font: "Inter".into(),
+            bar_alpha: 0.50,
+            chip_alpha: 0.62,
+            font: "Adwaita Sans".into(),
             font_size: 13,
-            clock_seconds: false,
+            clock_seconds: true,
             dock: DockMode::Always,
             modules: BarModules::default(),
         }
@@ -614,9 +757,9 @@ impl Default for Term {
     fn default() -> Self {
         Self {
             backend: TermBackend::YlTerm,
-            font: "JetBrainsMono Nerd Font".into(),
+            font: "Adwaita Mono".into(),
             font_size: 11,
-            opacity: 0.92,
+            opacity: 0.50,
             padding: 12,
             scrollback: 10_000,
         }
@@ -632,7 +775,9 @@ impl Term {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum NotifyPosition {
     /// 右上角，与桌面惯例一致。
@@ -692,7 +837,9 @@ impl Notify {
 }
 
 /// 音乐播放器后端。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum MusicBackend {
     #[default]
@@ -701,7 +848,9 @@ pub enum MusicBackend {
 }
 
 /// 播放器主视图。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum MusicView {
     /// 唱片封面，配色取自封面。
@@ -709,6 +858,8 @@ pub enum MusicView {
     Vinyl,
     /// 频谱柱状图。
     Spectrum,
+    /// 随播放进度滚动的歌词。
+    Lyrics,
     /// 曲库列表。
     List,
 }
@@ -753,7 +904,9 @@ impl Music {
 }
 
 /// 视频播放器后端。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum VideoBackend {
     #[default]
@@ -762,7 +915,9 @@ pub enum VideoBackend {
 }
 
 /// 画面缩放方式。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum VideoFit {
     /// 保持比例完整显示，多余部分留黑边。
@@ -832,7 +987,9 @@ impl Video {
 }
 
 /// 录屏后端。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum RecordBackend {
     #[default]
@@ -841,7 +998,9 @@ pub enum RecordBackend {
 }
 
 /// 录像容器格式。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum RecordFormat {
     #[default]
@@ -1053,7 +1212,9 @@ impl Default for Settings {
 }
 
 /// 电源策略：决定台式机与笔记本各自的行为。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum PowerProfile {
     /// 按探测到的硬件能力自适应：有电池走笔记本，无电池走台式机。
@@ -1064,7 +1225,9 @@ pub enum PowerProfile {
 }
 
 /// 合盖动作。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum LidAction {
     /// 有外接显示器且接电时不挂起，否则按电池状态决定。
@@ -1076,7 +1239,9 @@ pub enum LidAction {
 }
 
 /// 极低电量动作。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum CriticalAction {
     /// 只弹通知，什么都不做。
@@ -1193,6 +1358,7 @@ pub struct Config {
     pub bar: Bar,
     pub layout: Layout,
     pub input: Input,
+    pub keys: Keys,
     pub term: Term,
     pub notify: Notify,
     pub music: Music,
@@ -1217,6 +1383,7 @@ impl Default for Config {
             bar: Bar::default(),
             layout: Layout::default(),
             input: Input::default(),
+            keys: Keys::default(),
             term: Term::default(),
             notify: Notify::default(),
             music: Music::default(),
@@ -1261,6 +1428,7 @@ impl Config {
         self.bar.clamp();
         self.layout.clamp();
         self.input.clamp();
+        self.keys.clamp();
         self.term.clamp();
         self.notify.clamp();
         self.music.clamp();
@@ -1420,7 +1588,11 @@ toast_ms = 5000
     #[test]
     fn power_defaults_are_laptop_and_desktop_neutral() {
         let config = Config::default();
-        assert_eq!(config.power.profile, PowerProfile::Auto, "默认按硬件自适应");
+        assert_eq!(
+            config.power.profile,
+            PowerProfile::Auto,
+            "默认按硬件自适应"
+        );
         assert_eq!(config.power.lid_action, LidAction::Auto);
         assert_eq!(config.power.low_percent, 15);
         assert_eq!(config.power.critical_percent, 5);
@@ -1512,7 +1684,9 @@ center_column = "always"
 
     #[test]
     fn invalid_enum_value_is_a_parse_error() {
-        let err = Config::from_toml_str("version = 1\n[bar]\nbackend = \"nope\"\n").unwrap_err();
+        let err =
+            Config::from_toml_str("version = 1\n[bar]\nbackend = \"nope\"\n")
+                .unwrap_err();
         assert!(matches!(err, ConfigError::Parse(_)));
     }
 }

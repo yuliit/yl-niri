@@ -65,22 +65,26 @@ pub fn render_jsonc(input: &RenderInput<'_>) -> String {
     let _ = writeln!(out, "  \"margin-left\": {},", bar.margin_side);
     let _ = writeln!(out, "  \"margin-right\": {},", bar.margin_side);
     let _ = writeln!(out, "  \"spacing\": 6,");
-    let _ = writeln!(
-        out,
-        "  \"modules-left\": [\"sway/workspaces\"],"
-    );
+    let _ = writeln!(out, "  \"modules-left\": [\"sway/workspaces\"],");
     let _ = writeln!(out, "  \"modules-center\": [{}],", json_list(&center));
     let _ = writeln!(out, "  \"modules-right\": [{}],", json_list(&right));
     let _ = writeln!(out, "  \"clock\": {{");
-    let _ = writeln!(out, "    \"format\": \"{}\",", if bar.clock_seconds {
-        "%H:%M:%S"
-    } else {
-        "%H:%M"
-    });
+    let _ = writeln!(
+        out,
+        "    \"format\": \"{}\",",
+        if bar.clock_seconds {
+            "%H:%M:%S"
+        } else {
+            "%H:%M"
+        }
+    );
     let _ = writeln!(out, "    \"tooltip-format\": \"%Y-%m-%d\"");
     let _ = writeln!(out, "  }},");
     if modules.tray {
-        let _ = writeln!(out, "  \"tray\": {{ \"icon-size\": 16, \"spacing\": 8 }},");
+        let _ = writeln!(
+            out,
+            "  \"tray\": {{ \"icon-size\": 16, \"spacing\": 8 }},"
+        );
     }
     let _ = writeln!(
         out,
@@ -112,7 +116,10 @@ pub fn render_css(input: &RenderInput<'_>) -> String {
         ("surface-low", palette.surface_container_low.to_hex()),
         ("surface-container", palette.surface_container.to_hex()),
         ("surface-high", palette.surface_container_high.to_hex()),
-        ("surface-highest", palette.surface_container_highest.to_hex()),
+        (
+            "surface-highest",
+            palette.surface_container_highest.to_hex(),
+        ),
         ("on-surface", palette.on_surface.to_hex()),
         ("on-surface-variant", palette.on_surface_variant.to_hex()),
         ("primary", palette.primary.to_hex()),
@@ -143,11 +150,7 @@ pub fn render_css(input: &RenderInput<'_>) -> String {
         css_rgba(palette.surface, bar.bar_alpha)
     );
     let _ = writeln!(out, "  color: {};", palette.on_surface.to_hex());
-    let _ = writeln!(
-        out,
-        "  border-radius: {}px;",
-        bar.island_radius
-    );
+    let _ = writeln!(out, "  border-radius: {}px;", bar.island_radius);
     let _ = writeln!(out, "}}");
     out.push('\n');
 
@@ -167,15 +170,15 @@ pub fn render_css(input: &RenderInput<'_>) -> String {
         "  background: {};",
         css_rgba(palette.primary_container, bar.chip_alpha)
     );
-    let _ = writeln!(
-        out,
-        "  color: {};",
-        palette.on_primary_container.to_hex()
-    );
+    let _ =
+        writeln!(out, "  color: {};", palette.on_primary_container.to_hex());
     let _ = writeln!(out, "}}");
     out.push('\n');
 
-    let _ = writeln!(out, "#clock, #tray, #pulseaudio, #network, #cpu, #memory {{");
+    let _ = writeln!(
+        out,
+        "#clock, #tray, #pulseaudio, #network, #cpu, #memory {{"
+    );
     let _ = writeln!(out, "  padding: 0 10px;");
     let _ = writeln!(out, "}}");
 

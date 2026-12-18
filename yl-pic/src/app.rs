@@ -4,13 +4,20 @@
 //! 因此交互逻辑可以在没有 Wayland 的环境里单测。
 
 use std::process::ExitCode;
+use std::time::Instant;
 
 use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
-use yl_ui::{load_config, palette_from, text_engine_for, Frame, Rect, Shape, TextEngine, Tokens};
-use yl_wayland::{App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions};
+use yl_ui::{
+    load_config, palette_from, text_engine_for, FeedbackSet, Frame,
+    FrameUpload, MotionSpec, Rect, Shape, TextEngine, Tokens, TypeScale,
+    WINDOW_ALPHA,
+};
+use yl_wayland::{
+    App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions,
+};
 
 use crate::adjust::Adjust;
 use crate::doc::{Crop, Document};
@@ -21,6 +28,7 @@ pub const WIDTH: u32 = 1100;
 pub const HEIGHT: u32 = 720;
 
 const IDLE_WAIT_MS: u32 = 500;
+const ANIM_WAIT_MS: u32 = 16;
 const ZOOM_MIN: f32 = 0.05;
 const ZOOM_MAX: f32 = 16.0;
 const ZOOM_STEP: f32 = 1.15;
@@ -39,6 +47,7 @@ struct PicApp {
     doc: Document,
     tokens: Tokens,
     shape: Shape,
+    scale: TypeScale,
     font: String,
     size: (u32, u32),
     zoom: f32,
@@ -53,7 +62,14 @@ struct PicApp {
     drag_slider: Option<Slider>,
     shift: bool,
     ctrl: bool,
+    hover_close: bool,
+    hover_button: Option<Button>,
+    press_close: bool,
+    press_button: Option<Button>,
+    buttons: FeedbackSet,
+    close: FeedbackSet,
     message: Option<String>,
+    quit: bool,
 }
 
 impl PicApp {
@@ -62,8 +78,12 @@ impl PicApp {
         let palette = palette_from(&config);
         let mut app = Self {
             doc: Document::blank(),
-            tokens: Tokens::from_palette(&palette),
-            shape: Shape::from_bar(config.bar.island_radius, config.bar.chip_radius),
+            tokens: Tokens::from_palette(&palette).frosted(WINDOW_ALPHA),
+            shape: Shape::from_bar(
+                config.bar.island_radius,
+                config.bar.chip_radius,
+            ),
+            scale: TypeScale::from_base(config.bar.font_size),
             font: config.bar.font.clone(),
             size: (WIDTH, HEIGHT),
             zoom: 1.0,
@@ -78,7 +98,14 @@ impl PicApp {
             drag_slider: None,
             shift: false,
             ctrl: false,
+            hover_close: false,
+            hover_button: None,
+            press_close: false,
+            press_button: None,
+            buttons: FeedbackSet::new(MotionSpec::from_config(&config.motion)),
+            close: FeedbackSet::new(MotionSpec::from_config(&config.motion)),
             message: None,
+            quit: false,
         };
         if let Some(path) = std::env::args().nth(1) {
             app.open(&paths::expand_tilde(&path));
@@ -89,9 +116,14 @@ impl PicApp {
     fn reload(&mut self) {
         let config = load_config();
         let palette = palette_from(&config);
-        self.tokens = Tokens::from_palette(&palette);
-        self.shape = Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
+        self.tokens = Tokens::from_palette(&palette).frosted(WINDOW_ALPHA);
+        self.shape =
+            Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
+        self.scale = TypeScale::from_base(config.bar.font_size);
         self.font = config.bar.font.clone();
+        self.buttons =
+            FeedbackSet::new(MotionSpec::from_config(&config.motion));
+        self.close = FeedbackSet::new(MotionSpec::from_config(&config.motion));
     }
 
     fn layout(&self) -> Layout {
@@ -116,7 +148,9 @@ impl PicApp {
 
     fn save(&mut self) {
         match self.doc.save() {
-            Ok(path) => self.message = Some(format!("已导出 {}", path.display())),
+            Ok(path) => {
+                self.message = Some(format!("已导出 {}", path.display()))
+            }
             Err(error) => self.message = Some(format!("导出失败：{error}")),
         }
     }
@@ -149,6 +183,7 @@ impl PicApp {
         Scene {
             tokens: &self.tokens,
             shape: &self.shape,
+            scale: self.scale,
             layout: self.layout(),
             doc: &self.doc,
             zoom: self.zoom,
@@ -156,6 +191,8 @@ impl PicApp {
             crop_mode: self.crop_mode,
             crop_drag: self.crop_drag,
             message: self.message.as_deref(),
+            buttons: &self.buttons,
+            close: self.close.get(0),
         }
     }
 
@@ -201,7 +238,8 @@ impl PicApp {
                 false
             }
             KEY_O => {
-                self.message = Some(String::from("请用 yl pic <路径> 打开图片"));
+                self.message =
+                    Some(String::from("请用 yl pic <路径> 打开图片"));
                 true
             }
             _ => false,
@@ -226,7 +264,9 @@ impl PicApp {
                     return true;
                 }
                 if self.doc.dirty {
-                    self.message = Some(String::from("有未导出的修改，Ctrl+S 导出后再关闭"));
+                    self.message = Some(String::from(
+                        "有未导出的修改，Ctrl+S 导出后再关闭",
+                    ));
                     return true;
                 }
                 false
@@ -305,8 +345,14 @@ impl PicApp {
         let view = self.layout().canvas;
         let size = self.doc.preview_size();
         let dst = layout::image_rect(view, size, self.zoom, self.pan);
-        let (x0, y0) = layout::screen_to_image(dst, size, selection.x, selection.y);
-        let (x1, y1) = layout::screen_to_image(dst, size, selection.right(), selection.bottom());
+        let (x0, y0) =
+            layout::screen_to_image(dst, size, selection.x, selection.y);
+        let (x1, y1) = layout::screen_to_image(
+            dst,
+            size,
+            selection.right(),
+            selection.bottom(),
+        );
         let left = x0.min(x1);
         let top = y0.min(y1);
         let width = (x0.max(x1) - left) + 1;
@@ -334,6 +380,11 @@ impl PicApp {
         }
         let (px, py) = (x as f32, y as f32);
         let layout = self.layout();
+
+        if layout::close_at(&layout, px, py) {
+            self.quit = true;
+            return true;
+        }
 
         if let Some(hit) = layout::button_at(&layout, px, py) {
             return self.press_button(hit);
@@ -364,7 +415,8 @@ impl PicApp {
     fn press_button(&mut self, button: Button) -> bool {
         match button {
             Button::Open => {
-                self.message = Some(String::from("请用 yl pic <路径> 打开图片"));
+                self.message =
+                    Some(String::from("请用 yl pic <路径> 打开图片"));
             }
             Button::Save => self.save(),
             Button::Undo => {
@@ -429,12 +481,19 @@ impl PicApp {
         let (px, py) = (x as f32, y as f32);
         let layout = self.layout();
 
+        let hover = layout::close_at(&layout, px, py);
+        let hover_button = layout::button_at(&layout, px, py);
+        let hover_changed =
+            hover != self.hover_close || hover_button != self.hover_button;
+        self.hover_close = hover;
+        self.hover_button = hover_button;
+
         if let Some(slider) = self.drag_slider {
             if let Some((_, value)) = layout::slider_at(&layout, px, py) {
                 self.apply_slider(slider, value);
                 return true;
             }
-            return false;
+            return hover_changed;
         }
 
         if let Some(anchor) = self.crop_anchor {
@@ -462,7 +521,7 @@ impl PicApp {
                 return true;
             }
         }
-        false
+        hover_changed
     }
 
     fn on_release(&mut self) -> bool {
@@ -470,7 +529,44 @@ impl PicApp {
         self.drag_slider = None;
         self.panning = false;
         self.pan_anchor = None;
-        was_dragging
+        let released = std::mem::take(&mut self.press_close)
+            || self.press_button.take().is_some();
+        was_dragging || released
+    }
+
+    /// 指针按下：只记录落点，动作仍在 [`Self::on_click`] 里执行。
+    fn on_press(&mut self, button: PointerButton, x: f64, y: f64) {
+        if button != PointerButton::Left {
+            return;
+        }
+        let layout = self.layout();
+        let (px, py) = (x as f32, y as f32);
+        self.press_close = layout::close_at(&layout, px, py);
+        self.press_button = layout::button_at(&layout, px, py);
+    }
+
+    /// 把悬停 / 按下落点推给进度集，返回是否还有过渡在跑。
+    fn sync_feedback(&mut self, now: Instant) -> bool {
+        let hover = self.hover_button.map(Button::index);
+        let press = self.press_button.map(Button::index);
+        let buttons = self.buttons.sync(Button::ALL.len(), hover, press, now);
+        let close = self.close.sync(
+            1,
+            self.hover_close.then_some(0),
+            self.press_close.then_some(0),
+            now,
+        );
+        buttons || close
+    }
+
+    /// 清空悬停 / 按下状态与进度，用于指针离开。
+    fn reset_feedback(&mut self) {
+        self.hover_close = false;
+        self.hover_button = None;
+        self.press_close = false;
+        self.press_button = None;
+        self.buttons.clear();
+        self.close.clear();
     }
 
     fn on_scroll(&mut self, value: f64) -> bool {
@@ -501,9 +597,11 @@ fn main_loop() -> Result<(), String> {
     let mut state = PicApp::new();
     let mut app = App::connect().map_err(|error| error.to_string())?;
     let listener = Listener::spawn(Component::Pic);
+    app.set_wake_fd(listener.wake_fd());
 
     let mut surface: Option<SurfaceId> = None;
     let mut frame: Option<Frame> = None;
+    let mut upload = FrameUpload::new();
     let mut engine: Option<TextEngine> = Some(text_engine_for(&state.font));
     let mut dirty = true;
 
@@ -512,16 +610,21 @@ fn main_loop() -> Result<(), String> {
             surface = Some(open_surface(&mut app)?);
         }
 
-        let wait = if dirty && frame.is_some() { 0 } else { IDLE_WAIT_MS };
+        let feedback_animating = state.sync_feedback(Instant::now());
+        let wait =
+            match (dirty && frame.is_some(), feedback_animating) {
+                (true, _) => 0,
+                (false, true) => ANIM_WAIT_MS,
+                (false, false) => IDLE_WAIT_MS,
+            };
         let events = app.pump(wait).map_err(|error| error.to_string())?;
 
         for request in listener.poll() {
             match request {
                 ComponentRequest::Reload => {
                     state.reload();
-                    engine = Some(text_engine_for(&state.font));
                     if let Some(frame) = frame.as_mut() {
-                        frame.tokens = state.tokens;
+                        frame.restyle(state.tokens, &state.font);
                     }
                     dirty = true;
                 }
@@ -531,19 +634,31 @@ fn main_loop() -> Result<(), String> {
                         dirty = true;
                     }
                 }
-                ComponentRequest::Quit | ComponentRequest::Hide => return Ok(()),
-                ComponentRequest::Ping => {}
+                ComponentRequest::Quit | ComponentRequest::Hide => {
+                    return Ok(())
+                }
+                ComponentRequest::Ping
+                | ComponentRequest::ShowAnchored { .. } => {}
             }
         }
 
         for event in &events {
             match event {
-                Event::Configured { id, width, height } if Some(*id) == surface => {
+                Event::Configured { id, width, height }
+                    if Some(*id) == surface =>
+                {
                     state.size = (*width, *height);
-                    let text = engine
-                        .take()
-                        .unwrap_or_else(|| text_engine_for(&state.font));
-                    frame = Some(Frame::new(*width, *height, state.tokens, text));
+                    frame = Some(yl_ui::reuse_frame(
+                        frame.take(),
+                        *width,
+                        *height,
+                        state.tokens,
+                        || {
+                            engine
+                                .take()
+                                .unwrap_or_else(|| text_engine_for(&state.font))
+                        },
+                    ));
                     if state.fit_mode {
                         state.apply_fit();
                     }
@@ -572,11 +687,31 @@ fn main_loop() -> Result<(), String> {
                             y,
                         },
                 } if Some(*id) == surface => {
-                    dirty |= if *pressed {
-                        state.on_click(*button, *x, *y)
+                    if *pressed {
+                        // 工具栏空白处按下即请求拖动：交给合成器接管之后，
+                        // 这次按下不再当成界面点击处理。
+                        if *button == PointerButton::Left
+                            && layout::title_at(
+                                &state.layout(),
+                                *x as f32,
+                                *y as f32,
+                            )
+                        {
+                            let _ = app.start_move(*id);
+                        } else {
+                            state.on_press(*button, *x, *y);
+                            dirty |= state.on_click(*button, *x, *y);
+                        }
                     } else {
-                        state.on_release()
-                    };
+                        dirty |= state.on_release();
+                    }
+                }
+                Event::Input {
+                    id,
+                    event: InputEvent::PointerLeave,
+                } if Some(*id) == surface => {
+                    state.reset_feedback();
+                    dirty = true;
                 }
                 Event::Input {
                     id,
@@ -588,7 +723,13 @@ fn main_loop() -> Result<(), String> {
             }
         }
 
-        if !dirty {
+        if state.quit {
+            return Ok(());
+        }
+
+        let now = Instant::now();
+        // 入场淡入期间持续请求帧；进度到 1 后自然停下，静止时不再唤醒。
+        if !dirty && !feedback_animating {
             continue;
         }
         let Some(frame) = frame.as_mut() else {
@@ -596,14 +737,22 @@ fn main_loop() -> Result<(), String> {
         };
         let scene = state.scene();
         paint::draw(&mut frame.canvas, &mut frame.text, &scene);
-        let pixels = frame.to_argb8888();
         let width = frame.canvas.width();
         let height = frame.canvas.height();
         let Some(id) = surface else {
             continue;
         };
-        app.commit_frame(id, &pixels, width, height)
+        // 只把真正变化的那一块转成预乘像素，并且只写脏区覆盖的行。
+        if let Some(area) = upload.update(&frame.canvas) {
+            app.commit_frame_incremental(
+                id,
+                upload.pixels(),
+                width,
+                height,
+                area.to_area(),
+            )
             .map_err(|error| error.to_string())?;
+        }
         dirty = false;
     }
 }
@@ -625,7 +774,11 @@ mod tests {
         PicApp {
             doc,
             tokens: Tokens::from_palette(&palette),
-            shape: Shape::from_bar(config.bar.island_radius, config.bar.chip_radius),
+            shape: Shape::from_bar(
+                config.bar.island_radius,
+                config.bar.chip_radius,
+            ),
+            scale: TypeScale::from_base(config.bar.font_size),
             font: config.bar.font.clone(),
             size: (WIDTH, HEIGHT),
             zoom: 1.0,
@@ -640,7 +793,14 @@ mod tests {
             drag_slider: None,
             shift: false,
             ctrl: false,
+            hover_close: false,
+            hover_button: None,
+            press_close: false,
+            press_button: None,
+            buttons: FeedbackSet::new(MotionSpec::from_config(&config.motion)),
+            close: FeedbackSet::new(MotionSpec::from_config(&config.motion)),
             message: None,
+            quit: false,
         }
     }
 
@@ -715,7 +875,9 @@ mod tests {
             (canvas.x + 100.0) as f64,
             (canvas.y + 100.0) as f64
         ));
-        assert!(app.on_motion((canvas.x + 400.0) as f64, (canvas.y + 300.0) as f64));
+        assert!(
+            app.on_motion((canvas.x + 400.0) as f64, (canvas.y + 300.0) as f64)
+        );
         app.commit_crop();
         assert!(app.doc.crop.is_some());
         assert!(!app.crop_mode);

@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-fontdue = "0.9"
+ab_glyph = "0.2"
 serde.workspace = true
 thiserror.workspace = true
 toml.workspace = true

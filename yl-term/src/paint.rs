@@ -34,7 +34,8 @@ impl Palette {
         }
         Self {
             foreground: Color::from_rgb(colors.foreground()),
-            background: Color::from_rgb(colors.background()).with_alpha(opacity),
+            background: Color::from_rgb(colors.background())
+                .with_alpha(opacity),
             cursor: Color::hex(&colors.cursor),
             cursor_text: Color::hex(&colors.cursor_text),
             selection_bg: Color::hex(&colors.selection_background),
@@ -103,7 +104,8 @@ impl Renderer {
 
     /// 第 `row` 行的基线位置。
     fn baseline(&self, top: f32, row: usize) -> f32 {
-        top + row as f32 * self.cell_h + (self.cell_h + self.ascent - self.descent) * 0.5
+        top + row as f32 * self.cell_h
+            + (self.cell_h + self.ascent - self.descent) * 0.5
     }
 }
 
@@ -125,35 +127,54 @@ pub fn draw(
     palette: &Palette,
     renderer: &Renderer,
     view: &View,
-    padding: f32,
+    area: Rect,
 ) -> Rect {
     canvas.clear(palette.background);
-    let area = canvas.bounds().inset(yl_ui::Insets::all(padding));
+    draw_body(canvas, text, grid, palette, renderer, view, area, true)
+}
+
+/// 只画内容、不铺整块底色：一窗多窗格时底色由外层统一铺好。
+///
+/// `cursor` 控制是否画光标——只有获得焦点的窗格才该有光标。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_body(
+    canvas: &mut Canvas,
+    text: &mut TextEngine,
+    grid: &Grid,
+    palette: &Palette,
+    renderer: &Renderer,
+    view: &View,
+    area: Rect,
+    cursor: bool,
+) -> Rect {
+    // 颗粒由整窗玻璃底（`widget::window_glass`）统一铺设，这里不再重复叠一层，
+    // 否则同一块区域会吃到双倍颗粒，比其它组件更脏。
     let (cols, rows) = renderer.grid_size(area);
     let cols = cols.min(grid.cols());
     let rows = rows.min(grid.rows());
     let scroll = view.scroll.min(grid.scrollback_len());
 
     for row in 0..rows {
-            let Some(cells) = grid.display_line(row, scroll) else {
-                break;
-            };
-            let line_index = match grid.display_index(row, scroll) {
-                Some(index) => index,
-                None => break,
-            };
-            let y = area.y + row as f32 * renderer.cell_h;
-            let baseline = renderer.baseline(area.y, row);
-            let mut col = 0;
-            while col < cols.min(cells.len()) {
-                let cell = cells[col];
-                let (_, bg) = resolve(palette, &cell, view, line_index, col);
+        let Some(cells) = grid.display_line(row, scroll) else {
+            break;
+        };
+        let line_index = match grid.display_index(row, scroll) {
+            Some(index) => index,
+            None => break,
+        };
+        let y = area.y + row as f32 * renderer.cell_h;
+        let baseline = renderer.baseline(area.y, row);
+        let mut col = 0;
+        while col < cols.min(cells.len()) {
+            let cell = cells[col];
+            let (_, bg) = resolve(palette, &cell, view, line_index, col);
             // 合并同色背景：一行里连续同色的格子只填一次
             let run_start = col;
             let mut run_end = col + 1;
             while run_end < cols.min(cells.len()) {
                 let next = cells[run_end];
-                let (_, next_bg) = resolve(palette, &next, view, line_index, run_end);
+                let (_, next_bg) =
+                    resolve(palette, &next, view, line_index, run_end);
                 if next_bg != bg {
                     break;
                 }
@@ -171,19 +192,38 @@ pub fn draw(
             for index in run_start..run_end {
                 let cell = cells[index];
                 let (fg, _) = resolve(palette, &cell, view, line_index, index);
-                draw_glyph(canvas, text, &cell, fg, area.x + index as f32 * renderer.cell_w, baseline, renderer);
+                draw_glyph(
+                    canvas,
+                    text,
+                    &cell,
+                    fg,
+                    area.x + index as f32 * renderer.cell_w,
+                    baseline,
+                    renderer,
+                );
             }
             col = run_end;
         }
     }
 
-    draw_cursor(canvas, text, grid, palette, renderer, view, area, cols, rows, scroll);
+    if cursor {
+        draw_cursor(
+            canvas, text, grid, palette, renderer, view, area, cols, rows,
+            scroll,
+        );
+    }
     draw_scrollbar(canvas, grid, palette, area, scroll);
     area
 }
 
 /// 解析一个格子的前景 / 背景，处理反显、选中与隐藏。
-fn resolve(palette: &Palette, cell: &Cell, view: &View, line: usize, col: usize) -> (Color, Color) {
+fn resolve(
+    palette: &Palette,
+    cell: &Cell,
+    view: &View,
+    line: usize,
+    col: usize,
+) -> (Color, Color) {
     let mut fg = palette.resolve(cell.attr.fg, palette.foreground);
     let mut bg = palette.resolve(cell.attr.bg, palette.background);
 
@@ -267,7 +307,15 @@ fn draw_cursor(
         if cell.ch != ' ' {
             let glyph = cell.ch.encode_utf8(&mut buf);
             let baseline = renderer.baseline(area.y, row);
-            text.draw_mono(canvas, glyph, x, baseline, renderer.font_size, palette.cursor_text, true);
+            text.draw_mono(
+                canvas,
+                glyph,
+                x,
+                baseline,
+                renderer.font_size,
+                palette.cursor_text,
+                true,
+            );
         }
     } else {
         let rect = Rect::new(x, y, 2.0, renderer.cell_h);
@@ -275,7 +323,13 @@ fn draw_cursor(
     }
 }
 
-fn draw_scrollbar(canvas: &mut Canvas, grid: &Grid, palette: &Palette, area: Rect, scroll: usize) {
+fn draw_scrollbar(
+    canvas: &mut Canvas,
+    grid: &Grid,
+    palette: &Palette,
+    area: Rect,
+    scroll: usize,
+) {
     let total = grid.absolute_len();
     if grid.scrollback_len() == 0 || total == 0 {
         return;
@@ -287,7 +341,7 @@ fn draw_scrollbar(canvas: &mut Canvas, grid: &Grid, palette: &Palette, area: Rec
         0.0
     } else {
         let max_scroll = grid.scrollback_len();
-        
+
         max_scroll.saturating_sub(scroll) as f32 / max_scroll as f32
     };
     let y = area.y + (area.h - thumb_h) * progress;
@@ -371,7 +425,15 @@ mod tests {
         let grid = Grid::new(4, 2, 10);
         let mut view = View::default();
         view.block_cursor = false;
-        draw(&mut canvas, &mut text, &grid, &palette, &renderer(), &view, 4.0);
+        draw(
+            &mut canvas,
+            &mut text,
+            &grid,
+            &palette,
+            &renderer(),
+            &view,
+            Rect::new(4.0, 4.0, 32.0, 32.0),
+        );
         let pixel = canvas.pixel(0, 0);
         assert_eq!(pixel[3], 128);
     }
@@ -384,8 +446,17 @@ mod tests {
         let mut grid = Grid::new(4, 2, 10);
         grid.put_char('a');
         let mut view = View::default();
-        view.selection = Some(Selection::new(Point::new(0, 0), Point::new(0, 1)));
-        draw(&mut canvas, &mut text, &grid, &palette, &renderer(), &view, 4.0);
+        view.selection =
+            Some(Selection::new(Point::new(0, 0), Point::new(0, 1)));
+        draw(
+            &mut canvas,
+            &mut text,
+            &grid,
+            &palette,
+            &renderer(),
+            &view,
+            Rect::new(4.0, 4.0, 32.0, 32.0),
+        );
         // 取单元格上沿：选区背景铺满整格，而字形墨迹只落在基线附近，
         // 这样断言的是纯背景色而不是「背景 + 抗锯齿文字」的混合色。
         let pixel = canvas.pixel(6, 5);
@@ -405,7 +476,8 @@ mod tests {
     fn point_at_clamps_out_of_bounds() {
         let grid = Grid::new(4, 2, 10);
         let area = Rect::new(4.0, 4.0, 32.0, 32.0);
-        let point = point_at(&grid, &renderer(), area, 0, 200.0, 200.0).unwrap();
+        let point =
+            point_at(&grid, &renderer(), area, 0, 200.0, 200.0).unwrap();
         assert_eq!(point.col, 3);
         assert_eq!(point.line, 1);
     }

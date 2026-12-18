@@ -21,18 +21,20 @@ mod socket;
 mod wall;
 
 use std::process::ExitCode;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use yl_core::config::{BarBackend, Config, Transform};
 use yl_core::color::Rgb;
+use yl_core::config::{BarBackend, Config, ThemeMode, Transform};
 use yl_core::display::{Mode, OutputInfo};
 use yl_core::idle::{Policy, Scheduler};
 use yl_core::palette;
 use yl_core::paths;
 use yl_core::power::{self, PowerState};
+use yl_core::render::{render_all, write_all, RenderInput};
 use yl_core::theme;
-use yl_core::wallpaper;
 use yl_core::wallgen;
+use yl_core::wallpaper;
 use yl_ipc::transport;
 use yl_ipc::{Component, ComponentRequest, Request, Response, Status};
 use yl_wayland::{App, Event};
@@ -54,7 +56,20 @@ const TICK_MS: u32 = 200;
 const CONFIG_POLL: Duration = Duration::from_secs(1);
 
 fn main() -> ExitCode {
-    match Daemon::new().and_then(|mut daemon| daemon.run()) {
+    // 先抢 socket 再建守护：抢不到说明已经有实例在跑，此时还去连合成器、
+    // 铺壁纸、写 gamma，等于第二个实例短暂地接管一遍桌面再退出。
+    let requests = match socket::spawn() {
+        Ok(requests) => requests,
+        Err(yl_ipc::IpcError::AlreadyRunning(path)) => {
+            eprintln!("yld: 已有实例在监听 {path}，本次启动放弃");
+            return ExitCode::FAILURE;
+        }
+        Err(other) => {
+            eprintln!("yld: IPC 监听启动失败：{other}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match Daemon::new().and_then(|mut daemon| daemon.run(requests)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("yld: {message}");
@@ -110,11 +125,20 @@ impl Daemon {
         daemon.apply_config_wallpaper();
         daemon.subscribe_idle();
         daemon.apply_config_night();
+        // 启动时派生文件可能落后于 config.toml（用户手改过配置、组件还没被
+        // `yl render` 刷新），这里按当前壁纸重算一遍，保证组件读到的是新色板。
+        if let Err(message) = daemon.render_configs() {
+            eprintln!("yld: {message}");
+        }
+        // 已经跑起来的组件读的是磁盘上的旧文件，启动时统一推一次重载。
+        notify_components();
         Ok(daemon)
     }
 
-    fn run(&mut self) -> Result<(), String> {
-        let requests = socket::spawn();
+    fn run(
+        &mut self,
+        requests: Receiver<socket::Incoming>,
+    ) -> Result<(), String> {
         let mut config_checked = Instant::now();
 
         loop {
@@ -122,10 +146,8 @@ impl Daemon {
                 Some(wait) => wait.as_millis().min(TICK_MS as u128) as u32,
                 None => TICK_MS,
             };
-            let events = self
-                .app
-                .pump(timeout)
-                .map_err(|error| error.to_string())?;
+            let events =
+                self.app.pump(timeout).map_err(|error| error.to_string())?;
             for event in events {
                 self.on_event(event);
             }
@@ -179,7 +201,9 @@ impl Daemon {
                 }
             }
             Event::Configured { id, width, height } => {
-                if let Err(message) = self.wall.configured(&mut self.app, id, width, height) {
+                if let Err(message) =
+                    self.wall.configured(&mut self.app, id, width, height)
+                {
                     eprintln!("yld: {message}");
                 }
             }
@@ -205,7 +229,9 @@ impl Daemon {
                 if self.idle_ready {
                     eprintln!("yld: 更新空闲订阅失败：{error}");
                 } else {
-                    eprintln!("yld: 合成器不支持空闲通知，空闲策略停用（{error}）");
+                    eprintln!(
+                        "yld: 合成器不支持空闲通知，空闲策略停用（{error}）"
+                    );
                 }
                 self.idle_ready = false;
             }
@@ -250,7 +276,10 @@ impl Daemon {
                 match self.wall.set(&mut self.app, &target) {
                     Ok(()) => (
                         Response::Ok {
-                            message: format!("壁纸已切换为 {}", target.display()),
+                            message: format!(
+                                "壁纸已切换为 {}",
+                                target.display()
+                            ),
                         },
                         false,
                     ),
@@ -258,7 +287,19 @@ impl Daemon {
                 }
             }
             Request::NextWallpaper => (self.next_wallpaper(), false),
-            Request::ReapplyWallpaper => match self.wall.reapply(&mut self.app) {
+            Request::SetBuiltinWallpaper { style } => {
+                match wallgen::Style::parse(&style) {
+                    Some(style) => (self.set_builtin(style), false),
+                    None => (
+                        Response::Error {
+                            message: format!("未知的内置壁纸风格：{style}"),
+                        },
+                        false,
+                    ),
+                }
+            }
+            Request::ReapplyWallpaper => match self.wall.reapply(&mut self.app)
+            {
                 Ok(()) => (
                     Response::Ok {
                         message: String::from("壁纸已重新应用"),
@@ -279,7 +320,9 @@ impl Daemon {
                 }
                 Err(message) => (Response::Error { message }, false),
             },
-            Request::PowerStatus => (Response::Power(self.power_state()), false),
+            Request::PowerStatus => {
+                (Response::Power(self.power_state()), false)
+            }
             Request::Outputs => (
                 Response::Outputs {
                     outputs: outputs_of(&self.app),
@@ -287,7 +330,10 @@ impl Daemon {
                 false,
             ),
             Request::SetNight { enabled } => (self.set_night(enabled), false),
-            Request::SetNightTemp { kelvin } => (self.set_night_temp(kelvin), false),
+            Request::ToggleTheme => (self.toggle_theme(), false),
+            Request::SetNightTemp { kelvin } => {
+                (self.set_night_temp(kelvin), false)
+            }
             Request::RefreshClipboard => match self.clip.refresh() {
                 Ok(message) => (Response::Ok { message }, false),
                 Err(message) => (Response::Error { message }, false),
@@ -312,8 +358,10 @@ impl Daemon {
     fn reload(&mut self) -> Result<(), String> {
         let next = load_config()?;
         let target = paths::expand_tilde(&next.wallpaper.path);
-        self.rotate
-            .configure(next.wallpaper.auto_rotate, next.wallpaper.rotate_minutes);
+        self.rotate.configure(
+            next.wallpaper.auto_rotate,
+            next.wallpaper.rotate_minutes,
+        );
         let idle_changed = next.idle != self.config.idle;
         let night_changed = next.night != self.config.night;
         self.config = next;
@@ -337,7 +385,115 @@ impl Daemon {
                 self.generate_wallpaper(&target);
             }
         }
+        // 主题、色板、状态栏配色全部只体现在派生文件里：重载配置后必须自己
+        // 再渲染一遍，否则组件重读到的还是旧文件，表现就是「改了没反应」。
+        // 渲染失败只记日志：颜色旧一点，比整个重载失败要好。
+        if let Err(message) = self.render_configs() {
+            eprintln!("yld: {message}");
+        }
         Ok(())
+    }
+
+    /// 重新渲染派生配置。
+    ///
+    /// 用当前配置与壁纸构建色板：`[theme].seeds` 显式指定优先，其次壁纸采样，
+    /// 最后才是内置默认，与 `yl render` 的口径完全一致。
+    fn render_configs(&self) -> Result<(), String> {
+        let mut config = self.config.clone();
+        yl_core::render::resolve_key_mode(&mut config);
+        let palette = self.palette();
+        let files = render_all(&RenderInput {
+            config: &config,
+            palette: &palette,
+        });
+        write_all(&files)
+            .map_err(|error| format!("写入派生配置失败：{error}"))?;
+        // 启动器条目也一起补：用户删过或换过机器目录时，一次重载就能恢复。
+        yl_core::render::write_app_entries()
+            .map_err(|error| format!("写入启动器条目失败：{error}"))?;
+        Ok(())
+    }
+
+    /// 由当前配置与壁纸算出色板。
+    fn palette(&self) -> palette::Palette {
+        let parsed: Vec<Rgb> = self
+            .config
+            .theme
+            .seeds
+            .iter()
+            .filter_map(|entry| Rgb::from_hex(entry))
+            .take(3)
+            .collect();
+        let seeds = match parsed.len() {
+            3 => [parsed[0], parsed[1], parsed[2]],
+            _ => self
+                .wall
+                .sample()
+                .map(|sample| sample.seeds)
+                .unwrap_or(palette::DEFAULT_SEEDS),
+        };
+        palette::generate(&palette::PaletteInput {
+            dark: theme::effective_dark(
+                self.config.theme.mode,
+                self.wall.luma(),
+            ),
+            seeds,
+            chroma_boost: self.config.theme.chroma_boost,
+            surface_tint: self.config.theme.surface_tint,
+        })
+    }
+
+    /// 在深色 / 浅色之间切换主题。
+    ///
+    /// `auto` 下先按壁纸亮度算出实际深浅再取反写成显式模式：用户点一下磁贴
+    /// 就是想立刻换色，若继续留在 `auto`，下一次重载会被壁纸亮度改回去。
+    fn toggle_theme(&mut self) -> Response {
+        let next = if theme::effective_dark(
+            self.config.theme.mode,
+            self.wall.luma(),
+        ) {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        };
+        self.config.theme.mode = next;
+        self.persist_theme();
+        match self.reload() {
+            Ok(()) => {
+                notify_components();
+                Response::Ok {
+                    message: format!(
+                        "主题已切换为{}",
+                        if next == ThemeMode::Dark {
+                            "深色"
+                        } else {
+                            "浅色"
+                        }
+                    ),
+                }
+            }
+            Err(message) => Response::Error { message },
+        }
+    }
+
+    /// 把主题模式写回 `config.toml`。
+    fn persist_theme(&mut self) {
+        let config_path = paths::config_file();
+        let Ok(text) = std::fs::read_to_string(&config_path) else {
+            return;
+        };
+        let mode = match self.config.theme.mode {
+            ThemeMode::Dark => "dark",
+            ThemeMode::Light => "light",
+            ThemeMode::Auto => "auto",
+        };
+        let patched =
+            yl_core::toml_patch::set_str(&text, "theme", "mode", mode);
+        if let Err(error) = paths::atomic_write(&config_path, &patched) {
+            eprintln!("yld: 写回主题失败：{error}");
+            return;
+        }
+        self.stamp = config_stamp();
     }
 
     /// 启动时按配置铺一次壁纸。
@@ -365,7 +521,10 @@ impl Daemon {
         if self.config.wallpaper.uses_file() && target.is_file() {
             return self.wall.current() == Some(target);
         }
-        match (self.config.wallpaper.generate_style(), self.wall.generated()) {
+        match (
+            self.config.wallpaper.generate_style(),
+            self.wall.generated(),
+        ) {
             (Some(wanted), Some(showing)) => {
                 wanted == showing && self.wall.current().is_none()
             }
@@ -380,17 +539,22 @@ impl Daemon {
     fn generate_wallpaper(&mut self, target: &std::path::Path) {
         let Some(style) = self.config.wallpaper.generate_style() else {
             if self.config.wallpaper.uses_file() {
-                eprintln!("yld: 壁纸文件不存在，且未配置 generate 兜底：{}", target.display());
+                eprintln!(
+                    "yld: 壁纸文件不存在，且未配置 generate 兜底：{}",
+                    target.display()
+                );
             } else {
                 eprintln!("yld: 内置壁纸已关闭（generate = \"none\"）");
             }
             return;
         };
         let base = self.wall_base_color();
-        match self
-            .wall
-            .set_generated(&mut self.app, style, wallgen::DEFAULT_SEED, base)
-        {
+        match self.wall.set_generated(
+            &mut self.app,
+            style,
+            wallgen::DEFAULT_SEED,
+            base,
+        ) {
             Ok((width, height)) => eprintln!(
                 "yld: 壁纸文件不存在，已生成 {width}×{height} 的 {} 风格壁纸",
                 style.name()
@@ -441,7 +605,10 @@ impl Daemon {
         self.persist_night();
         match self.apply_night() {
             Ok(text) if text.is_empty() => Response::Ok {
-                message: format!("夜间色温已{}", if enabled { "开启" } else { "关闭" }),
+                message: format!(
+                    "夜间色温已{}",
+                    if enabled { "开启" } else { "关闭" }
+                ),
             },
             Ok(text) => Response::Ok { message: text },
             Err(message) => Response::Error { message },
@@ -505,13 +672,19 @@ impl Daemon {
             seed_now(),
         );
         let Some(path) = next else {
-            return Response::Error {
-                message: format!("{} 中没有可用的 PNG 壁纸", dir.display()),
-            };
+            // 目录里没有图片是常见情况（用户还没往里放图）。此时报错只会让人
+            // 以为「点了没反应」，改为在内置风格之间轮换，切一张立刻可见。
+            return self.next_builtin();
         };
         match self.wall.set(&mut self.app, &path) {
             Ok(()) => {
                 self.persist_wallpaper(&path);
+                // 换图会改变亮度与采样色：派生配置与各组件必须一起刷新，
+                // 否则自动深浅主题会一直停留在旧壁纸的判断上。
+                if let Err(message) = self.render_configs() {
+                    eprintln!("yld: {message}");
+                }
+                notify_components();
                 Response::Ok {
                     message: format!("壁纸已切换为 {}", path.display()),
                 }
@@ -529,16 +702,95 @@ impl Daemon {
             return;
         };
         let value = path.to_string_lossy().replace('\\', "/");
-        let patched = yl_core::toml_patch::set_str(&text, "wallpaper", "path", &value);
+        let patched =
+            yl_core::toml_patch::set_str(&text, "wallpaper", "path", &value);
         // 轮播与「下一张」都是在用文件，来源必须跟着改成 file，否则下次重载
         // 会按 builtin 把刚切的图换回内置风格。
-        let patched = yl_core::toml_patch::set_str(&patched, "wallpaper", "source", "file");
+        let patched = yl_core::toml_patch::set_str(
+            &patched,
+            "wallpaper",
+            "source",
+            "file",
+        );
         if let Err(error) = paths::atomic_write(&config_path, &patched) {
             eprintln!("yld: 写回壁纸路径失败：{error}");
             return;
         }
         self.config.wallpaper.path = value;
         self.config.wallpaper.source = yl_core::config::WallSource::File;
+        self.stamp = config_stamp();
+    }
+
+    /// 壁纸目录为空时的兜底：在内置风格之间轮换一张。
+    ///
+    /// 当前是本地图片时从第一种风格开始，当前是内置风格时顺延到下一种，
+    /// 这样连点几次能依次看到全部风格。
+    fn next_builtin(&mut self) -> Response {
+        let styles = wallgen::Style::ALL;
+        let current = self
+            .wall
+            .generated()
+            .or_else(|| self.config.wallpaper.generate_style());
+        let next = match current
+            .and_then(|style| styles.iter().position(|item| *item == style))
+        {
+            Some(index) => styles[(index + 1) % styles.len()],
+            None => styles[0],
+        };
+        self.set_builtin(next)
+    }
+
+    /// 切到指定的内置风格：生成、写回配置、重渲染派生配置并通知组件。
+    ///
+    /// 面板的壁纸菜单直接点名某一种风格，不能借用「下一张」的顺序——否则
+    /// 用户点的是「雨夜霓虹」，落到屏幕上的却可能是列表里的下一种。
+    fn set_builtin(&mut self, style: wallgen::Style) -> Response {
+        let base = self.wall_base_color();
+        match self.wall.set_generated(
+            &mut self.app,
+            style,
+            wallgen::DEFAULT_SEED,
+            base,
+        ) {
+            Ok(_) => {
+                self.persist_builtin(style);
+                if let Err(message) = self.render_configs() {
+                    eprintln!("yld: {message}");
+                }
+                notify_components();
+                Response::Ok {
+                    message: format!("已切换到内置「{}」壁纸", style.label()),
+                }
+            }
+            Err(message) => Response::Error { message },
+        }
+    }
+
+    /// 把内置风格写回 `config.toml`，让下次启动与热重载都停在这张图上。
+    fn persist_builtin(&mut self, style: wallgen::Style) {
+        let config_path = paths::config_file();
+        let Ok(text) = std::fs::read_to_string(&config_path) else {
+            return;
+        };
+        let patched = yl_core::toml_patch::set_str(
+            &text,
+            "wallpaper",
+            "generate",
+            style.name(),
+        );
+        // 来源必须跟着改成 builtin，否则下次重载会按 file 去找那张不存在的图。
+        let patched = yl_core::toml_patch::set_str(
+            &patched,
+            "wallpaper",
+            "source",
+            "builtin",
+        );
+        if let Err(error) = paths::atomic_write(&config_path, &patched) {
+            eprintln!("yld: 写回内置壁纸失败：{error}");
+            return;
+        }
+        self.config.wallpaper.source = yl_core::config::WallSource::Builtin;
+        self.config.wallpaper.generate = style.name().to_string();
         self.stamp = config_stamp();
     }
 
@@ -555,7 +807,10 @@ impl Daemon {
             night_temp: self.config.night.temp,
             clipboard_entries: self.clip.len(),
             bar_backend: backend_name(self.config.bar.backend),
-            dark: theme::effective_dark(self.config.theme.mode, self.wall.luma()),
+            dark: theme::effective_dark(
+                self.config.theme.mode,
+                self.wall.luma(),
+            ),
         }
     }
 
@@ -567,7 +822,8 @@ impl Daemon {
         let capabilities = power::sysfs::scan_capabilities();
         let batteries = power::sysfs::scan_batteries();
         let ac_online = power::sysfs::scan_ac_online();
-        let snapshot = power::sysfs::summarize(&batteries, ac_online, false, false);
+        let snapshot =
+            power::sysfs::summarize(&batteries, ac_online, false, false);
         PowerState::assemble(&self.config.power, &capabilities, snapshot)
     }
 }
@@ -594,11 +850,13 @@ fn config_stamp() -> Option<SystemTime> {
 fn notify_components() {
     for component in [
         Component::Bar,
+        Component::Dock,
         Component::Notify,
         Component::Panel,
         Component::Term,
         Component::Files,
         Component::Settings,
+        Component::Monitor,
         Component::Note,
         Component::Pic,
         Component::Music,

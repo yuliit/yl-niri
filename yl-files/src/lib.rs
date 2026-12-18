@@ -6,7 +6,9 @@
 pub mod entry;
 pub mod layout;
 pub mod nav;
+pub mod ops;
 pub mod paint;
+pub mod prompt;
 
 #[cfg(unix)]
 pub mod app;

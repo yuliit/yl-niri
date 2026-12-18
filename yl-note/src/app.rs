@@ -7,13 +7,20 @@ use std::path::Path;
 #[cfg(test)]
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Instant;
 
 use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
-use yl_ui::{load_config, palette_from, text_engine_for, Frame, Shape, TextEngine, Tokens};
-use yl_wayland::{App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions};
+use yl_ui::{
+    load_config, palette_from, text_engine_for, FeedbackSet, Frame,
+    FrameUpload, MotionSpec, Shape, TextEngine, Tokens, TypeScale,
+    WINDOW_ALPHA,
+};
+use yl_wayland::{
+    App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions,
+};
 
 use crate::buffer::Buffer;
 #[cfg(test)]
@@ -26,6 +33,8 @@ pub const WIDTH: u32 = 1000;
 pub const HEIGHT: u32 = 700;
 
 const IDLE_WAIT_MS: u32 = 500;
+/// 反馈动画期间的单帧等待上限：约 60fps，动画收敛后立刻回到阻塞。
+const ANIM_WAIT_MS: u32 = 16;
 const WHEEL_LINES: isize = 3;
 
 const KEY_A: u32 = 30;
@@ -38,33 +47,44 @@ struct EditorApp {
     language: Language,
     tokens: Tokens,
     shape: Shape,
+    scale: TypeScale,
     font: String,
     size: (u32, u32),
     advance: f32,
     shift: bool,
     ctrl: bool,
     dragging: bool,
+    hover_close: bool,
+    press_close: bool,
+    close: FeedbackSet,
     message: Option<String>,
+    quit: bool,
 }
 
 impl EditorApp {
     fn new() -> Self {
         let config = load_config();
         let palette = palette_from(&config);
-        let tokens = Tokens::from_palette(&palette);
-        let shape = Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
+        let tokens = Tokens::from_palette(&palette).frosted(WINDOW_ALPHA);
+        let shape =
+            Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
         let mut app = Self {
             buffer: Buffer::empty(),
             language: Language::Plain,
             tokens,
             shape,
+            scale: TypeScale::from_base(config.bar.font_size),
             font: config.bar.font.clone(),
             size: (WIDTH, HEIGHT),
             advance: 8.4,
             shift: false,
             ctrl: false,
             dragging: false,
+            hover_close: false,
+            press_close: false,
+            close: FeedbackSet::new(MotionSpec::from_config(&config.motion)),
             message: None,
+            quit: false,
         };
         if let Some(path) = std::env::args().nth(1) {
             app.open(&paths::expand_tilde(&path));
@@ -75,8 +95,10 @@ impl EditorApp {
     fn reload(&mut self) {
         let config = load_config();
         let palette = palette_from(&config);
-        self.tokens = Tokens::from_palette(&palette);
-        self.shape = Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
+        self.tokens = Tokens::from_palette(&palette).frosted(WINDOW_ALPHA);
+        self.shape =
+            Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
+        self.scale = TypeScale::from_base(config.bar.font_size);
         self.font = config.bar.font.clone();
     }
 
@@ -120,11 +142,13 @@ impl EditorApp {
         Scene {
             tokens: &self.tokens,
             shape: &self.shape,
+            scale: self.scale,
             layout: self.layout(),
             buffer: &self.buffer,
             language: self.language,
             status: "编辑中",
             message: self.message.as_deref(),
+            close: self.close.get(0),
         }
     }
 
@@ -206,9 +230,11 @@ impl EditorApp {
             }
             Some(NamedKey::Escape) => {
                 if self.buffer.dirty {
-                    self.message = Some(String::from("有未保存修改，Ctrl+S 保存后再关闭"));
+                    self.message =
+                        Some(String::from("有未保存修改，Ctrl+S 保存后再关闭"));
                     return true;
                 }
+                self.quit = true;
                 return false;
             }
             _ => false,
@@ -248,24 +274,63 @@ impl EditorApp {
         if button != PointerButton::Left {
             return false;
         }
-        let pos = layout::pos_at(&self.layout(), &self.buffer, x as f32, y as f32);
+        if layout::close_at(&self.layout(), x as f32, y as f32) {
+            if self.buffer.dirty {
+                self.message =
+                    Some(String::from("有未保存修改，Ctrl+S 保存后再关闭"));
+                return true;
+            }
+            self.quit = true;
+            return true;
+        }
+        let pos =
+            layout::pos_at(&self.layout(), &self.buffer, x as f32, y as f32);
         self.buffer.set_cursor(pos, self.shift);
         self.dragging = true;
         true
     }
 
+    /// 指针按下：记录落点，供松手清空；反馈进度由 [`Self::sync_feedback`] 驱动。
+    fn on_press(&mut self, button: PointerButton, x: f64, y: f64) {
+        if button != PointerButton::Left {
+            return;
+        }
+        self.press_close = layout::close_at(&self.layout(), x as f32, y as f32);
+    }
+
     fn on_release(&mut self) -> bool {
         self.dragging = false;
-        false
+        std::mem::take(&mut self.press_close)
     }
 
     fn on_motion(&mut self, x: f64, y: f64) -> bool {
+        let hover = layout::close_at(&self.layout(), x as f32, y as f32);
+        let changed = hover != self.hover_close;
+        self.hover_close = hover;
         if !self.dragging {
-            return false;
+            return changed;
         }
-        let pos = layout::pos_at(&self.layout(), &self.buffer, x as f32, y as f32);
+        let pos =
+            layout::pos_at(&self.layout(), &self.buffer, x as f32, y as f32);
         self.buffer.set_cursor(pos, true);
         true
+    }
+
+    /// 把关闭按钮的悬停 / 按下落点推给进度集，返回是否还有过渡在跑。
+    fn sync_feedback(&mut self, now: Instant) -> bool {
+        self.close.sync(
+            1,
+            self.hover_close.then_some(0),
+            self.press_close.then_some(0),
+            now,
+        )
+    }
+
+    /// 清空悬停 / 按下状态与进度，用于指针离开。
+    fn reset_feedback(&mut self) {
+        self.hover_close = false;
+        self.press_close = false;
+        self.close.clear();
     }
 
     fn on_scroll(&mut self, value: f64) -> bool {
@@ -298,9 +363,11 @@ fn main_loop() -> Result<(), String> {
     let mut state = EditorApp::new();
     let mut app = App::connect().map_err(|error| error.to_string())?;
     let listener = Listener::spawn(Component::Note);
+    app.set_wake_fd(listener.wake_fd());
 
     let mut surface: Option<SurfaceId> = None;
     let mut frame: Option<Frame> = None;
+    let mut upload = FrameUpload::new();
     let mut engine: Option<TextEngine> = Some(text_engine_for(&state.font));
     let mut dirty = true;
 
@@ -309,16 +376,20 @@ fn main_loop() -> Result<(), String> {
             surface = Some(open_surface(&mut app)?);
         }
 
-        let wait = if dirty && frame.is_some() { 0 } else { IDLE_WAIT_MS };
+        let feedback_animating = state.sync_feedback(Instant::now());
+        let wait = match (dirty, feedback_animating) {
+            (true, _) => 0,
+            (false, true) => ANIM_WAIT_MS,
+            (false, false) => IDLE_WAIT_MS,
+        };
         let events = app.pump(wait).map_err(|error| error.to_string())?;
 
         for request in listener.poll() {
             match request {
                 ComponentRequest::Reload => {
                     state.reload();
-                    engine = Some(text_engine_for(&state.font));
                     if let Some(frame) = frame.as_mut() {
-                        frame.tokens = state.tokens;
+                        frame.restyle(state.tokens, &state.font);
                     }
                     dirty = true;
                 }
@@ -328,19 +399,31 @@ fn main_loop() -> Result<(), String> {
                         dirty = true;
                     }
                 }
-                ComponentRequest::Quit | ComponentRequest::Hide => return Ok(()),
-                ComponentRequest::Ping => {}
+                ComponentRequest::Quit | ComponentRequest::Hide => {
+                    return Ok(())
+                }
+                ComponentRequest::Ping
+                | ComponentRequest::ShowAnchored { .. } => {}
             }
         }
 
         for event in &events {
             match event {
-                Event::Configured { id, width, height } if Some(*id) == surface => {
+                Event::Configured { id, width, height }
+                    if Some(*id) == surface =>
+                {
                     state.size = (*width, *height);
-                    let text = engine
-                        .take()
-                        .unwrap_or_else(|| text_engine_for(&state.font));
-                    frame = Some(Frame::new(*width, *height, state.tokens, text));
+                    frame = Some(yl_ui::reuse_frame(
+                        frame.take(),
+                        *width,
+                        *height,
+                        state.tokens,
+                        || {
+                            engine
+                                .take()
+                                .unwrap_or_else(|| text_engine_for(&state.font))
+                        },
+                    ));
                     if let Some(frame) = frame.as_mut() {
                         state.advance = frame.text.mono_advance(FONT_SIZE);
                     }
@@ -353,6 +436,13 @@ fn main_loop() -> Result<(), String> {
                     event: InputEvent::Key { code, pressed },
                 } if Some(*id) == surface => {
                     dirty |= state.on_key(*code, *pressed);
+                }
+                Event::Input {
+                    id,
+                    event: InputEvent::PointerLeave,
+                } if Some(*id) == surface => {
+                    state.reset_feedback();
+                    dirty = true;
                 }
                 Event::Input {
                     id,
@@ -371,7 +461,21 @@ fn main_loop() -> Result<(), String> {
                         },
                 } if Some(*id) == surface => {
                     dirty |= if *pressed {
-                        state.on_click(*button, *x, *y)
+                        // 工具栏空白处按下即请求拖动：交给合成器接管之后，
+                        // 这次按下不再当成界面点击处理。
+                        if *button == PointerButton::Left
+                            && layout::title_at(
+                                &state.layout(),
+                                *x as f32,
+                                *y as f32,
+                            )
+                        {
+                            let _ = app.start_move(*id);
+                            false
+                        } else {
+                            state.on_press(*button, *x, *y);
+                            state.on_click(*button, *x, *y)
+                        }
                     } else {
                         state.on_release()
                     };
@@ -386,7 +490,12 @@ fn main_loop() -> Result<(), String> {
             }
         }
 
-        if !dirty {
+        if state.quit {
+            return Ok(());
+        }
+
+        // 静止时不再唤醒：窗口的淡入淡出交给 niri 自己的动画。
+        if !dirty && !feedback_animating {
             continue;
         }
         let Some(frame) = frame.as_mut() else {
@@ -394,14 +503,22 @@ fn main_loop() -> Result<(), String> {
         };
         let scene = state.scene();
         paint::draw(&mut frame.canvas, &mut frame.text, &scene);
-        let pixels = frame.to_argb8888();
         let width = frame.canvas.width();
         let height = frame.canvas.height();
         let Some(id) = surface else {
             continue;
         };
-        app.commit_frame(id, &pixels, width, height)
+        // 只把真正变化的那一块转成预乘像素，并且只写脏区覆盖的行。
+        if let Some(area) = upload.update(&frame.canvas) {
+            app.commit_frame_incremental(
+                id,
+                upload.pixels(),
+                width,
+                height,
+                area.to_area(),
+            )
             .map_err(|error| error.to_string())?;
+        }
         dirty = false;
     }
 }
@@ -424,13 +541,18 @@ mod tests {
             language: Language::Rust,
             tokens: Tokens::from_palette(&palette),
             shape: Shape::from_bar(20, 14),
+            scale: TypeScale::from_base(config.bar.font_size),
             font: config.bar.font.clone(),
             size: (WIDTH, HEIGHT),
             advance: 8.4,
             shift: false,
             ctrl: false,
             dragging: false,
+            hover_close: false,
+            press_close: false,
+            close: FeedbackSet::new(MotionSpec::from_config(&config.motion)),
             message: None,
+            quit: false,
         }
     }
 
@@ -461,7 +583,10 @@ mod tests {
         app.buffer.set_cursor(Pos::new(0, 5), false);
         assert!(!app.on_key(42, true));
         assert!(app.on_key(105, true));
-        assert_eq!(app.buffer.selection(), Some((Pos::new(0, 4), Pos::new(0, 5))));
+        assert_eq!(
+            app.buffer.selection(),
+            Some((Pos::new(0, 4), Pos::new(0, 5)))
+        );
         app.on_key(42, false);
     }
 
@@ -520,7 +645,12 @@ mod tests {
 
     #[test]
     fn wheel_scrolls_and_clamps() {
-        let mut app = app_with(&(0..100).map(|n| n.to_string()).collect::<Vec<_>>().join("\n"));
+        let mut app = app_with(
+            &(0..100)
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
         app.size = (WIDTH, 400);
         assert!(app.on_scroll(1.0));
         assert!(app.buffer.scroll_line > 0);
@@ -534,10 +664,66 @@ mod tests {
     fn opening_missing_file_reports_error() {
         let mut app = app_with("");
         app.open(&temp_file("missing.txt"));
-        assert!(app
-            .message
-            .as_deref()
-            .unwrap_or("")
-            .contains("打开失败"));
+        assert!(app.message.as_deref().unwrap_or("").contains("打开失败"));
+    }
+
+    #[test]
+    fn press_and_release_track_close_button() {
+        let mut app = app_with("hello");
+        app.size = (WIDTH, HEIGHT);
+        let close = app.layout().close;
+        app.on_press(
+            PointerButton::Left,
+            close.center_x() as f64,
+            close.center_y() as f64,
+        );
+        assert!(app.press_close, "落在关闭按钮上应记录按下");
+        assert!(app.on_release(), "松手应清掉按下落点");
+        assert!(!app.press_close);
+        assert!(!app.on_release(), "重复松手不该重复标脏");
+    }
+
+    #[test]
+    fn right_press_does_not_mark_pressed() {
+        let mut app = app_with("hello");
+        app.size = (WIDTH, HEIGHT);
+        let close = app.layout().close;
+        app.on_press(
+            PointerButton::Right,
+            close.center_x() as f64,
+            close.center_y() as f64,
+        );
+        assert!(!app.press_close, "右键不参与按下反馈");
+    }
+
+    #[test]
+    fn feedback_settles_and_stops_requesting_frames() {
+        let mut app = app_with("hello");
+        app.size = (WIDTH, HEIGHT);
+        let close = app.layout().close;
+        assert!(app.on_motion(close.center_x() as f64, close.center_y() as f64));
+        let mut now = Instant::now();
+        assert!(app.sync_feedback(now));
+        let mut animating = true;
+        let mut frames = 0;
+        while animating && frames < 120 {
+            now += std::time::Duration::from_millis(16);
+            animating = app.sync_feedback(now);
+            frames += 1;
+        }
+        assert!(!animating, "{frames} 帧后仍未收敛");
+        assert_eq!(app.close.get(0).hover, 1.0);
+    }
+
+    #[test]
+    fn reset_feedback_clears_close_progress() {
+        let mut app = app_with("hello");
+        app.size = (WIDTH, HEIGHT);
+        let close = app.layout().close;
+        app.on_motion(close.center_x() as f64, close.center_y() as f64);
+        app.sync_feedback(Instant::now());
+        app.reset_feedback();
+        assert!(!app.hover_close);
+        assert!(app.close.hover().is_empty(), "进度集应被清空");
     }
 }
