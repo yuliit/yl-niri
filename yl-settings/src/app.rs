@@ -15,11 +15,10 @@ use yl_core::{palette, wallgen};
 use yl_ipc::transport::{self, Listener};
 use yl_ipc::{Component, ComponentRequest, Request, Response};
 use yl_ui::paint::Canvas;
-use yl_ui::widget;
 use yl_ui::{
     load_config, palette_from, text_engine_for, FeedbackSet, Frame,
     FrameUpload, MotionSpec, Shape, Slide, TextEngine, Tokens, TypeScale,
-    ValueSet, WINDOW_ALPHA, WINDOW_GRAIN,
+    ValueSet,
 };
 use yl_wayland::{
     App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions,
@@ -109,9 +108,6 @@ struct SettingsApp {
     switch_targets: Vec<f32>,
     thumbs: Vec<Canvas>,
     thumb_size: (u32, u32),
-    /// 预烘的整窗玻璃底图，尺寸与令牌不变时每帧整块拷回。
-    backdrop: Option<Canvas>,
-    backdrop_size: (u32, u32),
     active_tile: Option<usize>,
     /// 「应用」页扫描出来的条目；其它页为空。
     apps: Vec<AppEntry>,
@@ -132,7 +128,7 @@ impl SettingsApp {
     fn new() -> Self {
         let config = load_config();
         let palette = palette_from(&config);
-        let tokens = Tokens::from_palette(&palette).frosted(WINDOW_ALPHA);
+        let tokens = Tokens::from_palette(&palette);
         let shape =
             Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
         let scale = TypeScale::from_base(config.bar.font_size);
@@ -173,8 +169,6 @@ impl SettingsApp {
             switch_targets: Vec::new(),
             thumbs: Vec::new(),
             thumb_size: (0, 0),
-            backdrop: None,
-            backdrop_size: (0, 0),
             active_tile: None,
             apps: Vec::new(),
             picker: None,
@@ -245,7 +239,6 @@ impl SettingsApp {
         }
         self.active_tile = self.current_style(&text);
         self.ensure_thumbs();
-        self.ensure_backdrop();
     }
 
     /// 当前正在使用的内置风格下标：来源是文件时画廊不高亮任何一张。
@@ -296,29 +289,10 @@ impl SettingsApp {
         self.thumb_size = (width, height);
     }
 
-    /// 整窗玻璃只取决于尺寸与令牌，两者不变就复用上一张底图。
-    fn ensure_backdrop(&mut self) {
-        let (width, height) = self.size;
-        if width == 0 || height == 0 {
-            return;
-        }
-        if self.backdrop.is_some() && self.backdrop_size == (width, height) {
-            return;
-        }
-        self.backdrop = Some(widget::glass_backdrop(
-            width,
-            height,
-            &self.tokens,
-            WINDOW_ALPHA,
-            WINDOW_GRAIN,
-        ));
-        self.backdrop_size = (width, height);
-    }
-
     fn reload(&mut self) {
         let config = load_config();
         let palette = palette_from(&config);
-        self.tokens = Tokens::from_palette(&palette).frosted(WINDOW_ALPHA);
+        self.tokens = Tokens::from_palette(&palette);
         self.shape =
             Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
         self.scale = TypeScale::from_base(config.bar.font_size);
@@ -346,9 +320,6 @@ impl SettingsApp {
         self.switch_targets.clear();
         // 主题色可能变了，缩略图得按新底色重画。
         self.thumb_size = (0, 0);
-        // 令牌变了，整窗玻璃底图作废，下次绘制时按新令牌重烘。
-        self.backdrop = None;
-        self.backdrop_size = (0, 0);
         self.refresh();
         self.reset_switches();
         self.status = String::from("配置已重载");
@@ -484,7 +455,6 @@ impl SettingsApp {
                 selected: menu.selected,
                 rows: &self.menu_rows,
             }),
-            backdrop: self.backdrop.as_ref(),
         }
     }
 
@@ -1493,7 +1463,6 @@ fn main_loop() -> Result<(), String> {
                     state.size = (*width, *height);
                     // 窗口尺寸变了，磁贴像素尺寸跟着变，缩略图要重画。
                     state.ensure_thumbs();
-                    state.ensure_backdrop();
                     frame = Some(yl_ui::reuse_frame(
                         frame.take(),
                         *width,

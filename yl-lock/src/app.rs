@@ -572,7 +572,7 @@ pub fn run() -> Result<(), String> {
     install_signal_handlers();
 
     let bar = load_bar();
-    let tokens = Tokens::from_bar(&bar.colors, 1.0, 1.0);
+    let tokens = Tokens::from_bar(&bar.colors);
     let mut app = App::connect().map_err(|error| error.to_string())?;
 
     let user = pam::current_user();

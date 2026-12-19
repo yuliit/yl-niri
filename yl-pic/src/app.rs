@@ -13,7 +13,6 @@ use yl_ipc::{Component, ComponentRequest};
 use yl_ui::{
     load_config, palette_from, text_engine_for, FeedbackSet, Frame,
     FrameUpload, MotionSpec, Rect, Shape, TextEngine, Tokens, TypeScale,
-    WINDOW_ALPHA,
 };
 use yl_wayland::{
     App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions,
@@ -78,7 +77,7 @@ impl PicApp {
         let palette = palette_from(&config);
         let mut app = Self {
             doc: Document::blank(),
-            tokens: Tokens::from_palette(&palette).frosted(WINDOW_ALPHA),
+            tokens: Tokens::from_palette(&palette),
             shape: Shape::from_bar(
                 config.bar.island_radius,
                 config.bar.chip_radius,
@@ -116,7 +115,7 @@ impl PicApp {
     fn reload(&mut self) {
         let config = load_config();
         let palette = palette_from(&config);
-        self.tokens = Tokens::from_palette(&palette).frosted(WINDOW_ALPHA);
+        self.tokens = Tokens::from_palette(&palette);
         self.shape =
             Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
         self.scale = TypeScale::from_base(config.bar.font_size);

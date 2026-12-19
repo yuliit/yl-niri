@@ -147,8 +147,8 @@ pub fn draw_body(
     area: Rect,
     cursor: bool,
 ) -> Rect {
-    // 颗粒由整窗玻璃底（`widget::window_glass`）统一铺设，这里不再重复叠一层，
-    // 否则同一块区域会吃到双倍颗粒，比其它组件更脏。
+    // 终端网格直接铺在整窗表面（`widget::window_glass`）之上，
+    // 不再额外叠底，否则会和整窗底色打架。
     let (cols, rows) = renderer.grid_size(area);
     let cols = cols.min(grid.cols());
     let rows = rows.min(grid.rows());

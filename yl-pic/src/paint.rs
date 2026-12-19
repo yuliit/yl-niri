@@ -3,7 +3,7 @@
 //! 绘制层只读 [`Document`] 的派生结果，不会改动像素或撤销栈。
 
 use yl_ui::paint::Canvas;
-use yl_ui::style::{Shape, Tokens, PLATE_ALPHA, WINDOW_ALPHA, WINDOW_GRAIN};
+use yl_ui::style::{Shape, Tokens};
 use yl_ui::text::TextEngine;
 use yl_ui::{icon, widget, Color, Feedback, FeedbackSet, Rect, TypeScale};
 
@@ -28,16 +28,10 @@ pub struct Scene<'a> {
 }
 
 pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
-    // 整窗是半透明玻璃：清成透明后铺玻璃底，桌面从窗口后面透出来。
+    // 整窗是一块实心的 M3 表面：工具栏与调整面板作为薄板压在其上。
     canvas.clear(Color::TRANSPARENT);
     let bounds = canvas.bounds();
-    widget::window_glass(
-        canvas,
-        bounds,
-        scene.tokens,
-        WINDOW_ALPHA,
-        WINDOW_GRAIN,
-    );
+    widget::window_glass(canvas, bounds, scene.tokens);
     draw_toolbar(canvas, text, scene);
     draw_canvas(canvas, scene);
     draw_panel(canvas, text, scene);
@@ -47,14 +41,8 @@ pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let tokens = scene.tokens;
     let bar = scene.layout.toolbar;
-    // 页头是压在整窗玻璃上的薄板。
-    widget::plate(
-        canvas,
-        bar,
-        [0.0; 4],
-        tokens,
-        tokens.surface_low.with_alpha(PLATE_ALPHA),
-    );
+    // 页头是压在整窗表面上的薄板。
+    widget::plate(canvas, bar, [0.0; 4], tokens, tokens.surface_low);
     canvas.hline(
         bar.x,
         bar.bottom() - 1.0,
@@ -269,13 +257,7 @@ fn draw_panel(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let tokens = scene.tokens;
     let panel = scene.layout.panel;
     // 调整面板是竖条薄板，与页头同材质，只靠左侧一道细线分界。
-    widget::plate(
-        canvas,
-        panel,
-        [0.0; 4],
-        tokens,
-        tokens.surface_container.with_alpha(PLATE_ALPHA),
-    );
+    widget::plate(canvas, panel, [0.0; 4], tokens, tokens.surface_container);
     canvas.fill_rect(
         Rect::new(panel.x, panel.y, 1.0, panel.h),
         tokens.outline_variant,
@@ -379,13 +361,7 @@ fn draw_status(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let tokens = scene.tokens;
     let bar = scene.layout.status;
     // 状态栏与页头、面板同属一层薄板。
-    widget::plate(
-        canvas,
-        bar,
-        [0.0; 4],
-        tokens,
-        tokens.surface_low.with_alpha(PLATE_ALPHA),
-    );
+    widget::plate(canvas, bar, [0.0; 4], tokens, tokens.surface_low);
     canvas.hline(bar.x, bar.y, bar.w, 1.0, tokens.outline_variant);
 
     let title = if scene.doc.dirty {
@@ -497,11 +473,10 @@ mod tests {
         let mut canvas = Canvas::new(1000, 700);
         let mut text = TextEngine::new("sans-serif", "monospace");
         draw(&mut canvas, &mut text, &scene);
-        // 整窗是一块半透明玻璃：四角必须透出桌面，但仍要盖住大部分底色，
-        // 否则正文会直接和壁纸内容打架。
+        // 整窗是一块实心的 M3 表面：四角也必须被表面色盖住，不能透出桌面。
         for (x, y) in [(0, 0), (999, 0), (0, 699), (999, 699)] {
             let alpha = canvas.pixel(x, y)[3];
-            assert!(alpha > 100 && alpha < 255, "corner {x},{y} alpha {alpha}");
+            assert_eq!(alpha, 255, "corner {x},{y} alpha {alpha}");
         }
     }
 }

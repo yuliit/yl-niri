@@ -16,11 +16,8 @@ use crate::layout::{Control, Layout};
 use crate::timeline::{clock, PlayState, Timeline};
 
 /// 控制条背景不透明度上限。压到 0.86 是为了让画面从控制条后面透出来，
-/// 控制条因此读成一块压在画面上的玻璃，而不是一条贴死的黑边。
+/// 控制条因此读成一块压在画面上的浮层，而不是一条贴死的黑边。
 const BAR_ALPHA: f32 = 0.86;
-
-/// 整窗玻璃底的不透明度与颗粒强度，与其它整窗组件共用同一份定义。
-pub use yl_ui::style::{WINDOW_ALPHA, WINDOW_GRAIN};
 
 pub struct Scene<'a> {
     pub tokens: &'a Tokens,
@@ -47,23 +44,17 @@ pub struct Scene<'a> {
 }
 
 pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
-    // 和音乐播放器一样先铺整窗玻璃：画面之外的留白处透出桌面壁纸，
-    // 而不是一块死黑的底。画面本身不透明，盖在玻璃之上。
+    // 和音乐播放器一样先铺整窗表面：留白处是 M3 的实心底色，
+    // 画面本身盖在这层表面之上。
     canvas.clear(Color::TRANSPARENT);
-    widget::window_glass(
-        canvas,
-        canvas.bounds(),
-        scene.tokens,
-        WINDOW_ALPHA,
-        WINDOW_GRAIN,
-    );
+    widget::window_glass(canvas, canvas.bounds(), scene.tokens);
     draw_video(canvas, scene);
     draw_subtitle(canvas, text, scene);
     draw_message(canvas, text, scene);
     if scene.bar_alpha > 0.01 {
         draw_bar(canvas, text, scene);
     }
-    // 顶栏最后画：它压在整窗玻璃之上，是窗口最靠前的一层。
+    // 顶栏最后画：它压在整窗表面之上，是窗口最靠前的一层。
     draw_top(canvas, text, scene);
 }
 
@@ -171,14 +162,12 @@ fn draw_message(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let area = scene.layout.video;
     let width = (text.measure(message, size) + 24.0).min(area.w - 32.0);
     let rect = Rect::new(area.x + 16.0, area.bottom() - 44.0, width, 28.0);
-    // 提示和音乐播放器用同一块玻璃底板：胶囊 + 高光渐变 + 颗粒。
+    // 提示和音乐播放器用同一块表面底板：胶囊 + 实心容器色。
     widget::glass(
         canvas,
         rect,
-        scene.tokens,
         scene.shape.pill(rect.h),
-        scene.tokens.surface_high.with_alpha(0.88),
-        0.06,
+        scene.tokens.surface_high,
     );
     text.draw_ellipsized(
         canvas,
@@ -194,28 +183,12 @@ fn draw_bar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let tokens = scene.tokens;
     let layout = scene.layout;
 
-    // 控制条是一块压在画面上的玻璃：上沿带高光渐变，再叠颗粒，
-    // 上边框只留一道极淡的分界线，不再用整条实心色块盖住画面。
-    let top = tokens
-        .surface_low
-        .lerp(tokens.glass_highlight, 0.06)
-        .with_alpha(alpha);
-    canvas.fill_rounded_rect_gradient(
+    // 控制条是一块压在画面上的 M3 表面容器：用实心色调差区分层级，
+    // 不再叠高光渐变与颗粒。
+    canvas.fill_rounded_rect(
         layout.bar,
         [0.0; 4],
-        top,
         tokens.surface_low.with_alpha(alpha),
-    );
-    // 与音乐播放条同一套材质：雾面罩 + 颗粒 + 顶部折射光。
-    // 三者的强度都要跟着 `bar_alpha` 一起衰减，否则控制条淡出时
-    // 会留下一层不动的白雾和一条亮线。
-    let fade = scene.bar_alpha.clamp(0.0, 1.0) as f64;
-    canvas
-        .fill_rect(layout.bar, tokens.glass_highlight.with_alpha(0.07 * fade));
-    canvas.grain(layout.bar, [0.0; 4], 0.03 * fade as f32);
-    canvas.fill_rect(
-        Rect::new(layout.bar.x, layout.bar.y, layout.bar.w, 1.5),
-        tokens.glass_highlight.with_alpha(alpha * 0.26),
     );
 
     let chip = tokens.surface_high.with_alpha(alpha);
@@ -397,10 +370,7 @@ mod tests {
         let center = canvas.pixel(320, 150);
         assert!(center[0] > 180 && center[1] < 60, "画面中心应是视频像素");
         let corner = canvas.pixel(2, 2);
-        assert!(
-            corner[3] > 0 && corner[3] < 255,
-            "四周留白是半透明玻璃，桌面壁纸从这里透出来"
-        );
+        assert_eq!(corner[3], 255, "留白处是实心的 M3 表面，壁纸不参与着色");
     }
 
     #[test]
@@ -441,9 +411,10 @@ mod tests {
 
         let bar_pixel = canvas
             .pixel(layout.bar.center_x() as u32, layout.bar.center_y() as u32);
-        assert!(
-            bar_pixel[3] < 255,
-            "控制条隐藏后露出整窗玻璃，不再是一块不透明的黑底"
+        assert_eq!(
+            bar_pixel,
+            [tokens.surface.r, tokens.surface.g, tokens.surface.b, 255],
+            "控制条隐藏后只剩整窗表面色"
         );
     }
 

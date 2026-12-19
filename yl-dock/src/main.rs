@@ -71,8 +71,7 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let mut mode = Mode::parse(&bar.dock);
-    let mut tokens =
-        Tokens::from_bar(&bar.colors, bar.bar_alpha, bar.chip_alpha);
+    let mut tokens = Tokens::from_bar(&bar.colors);
     let spec = MotionSpec::from_config(&load_config().motion);
 
     let mut app = App::connect().map_err(|error| error.to_string())?;
@@ -144,11 +143,7 @@ fn run() -> Result<(), String> {
                         return Ok(());
                     }
                     let next = Mode::parse(&bar.dock);
-                    tokens = Tokens::from_bar(
-                        &bar.colors,
-                        bar.bar_alpha,
-                        bar.chip_alpha,
-                    );
+                    tokens = Tokens::from_bar(&bar.colors);
                     // 字号与停靠方式都可能变，文本引擎跟着重建：直接换一套表面最省事。
                     if let Some(id) = surface.take() {
                         app.destroy_surface(id);

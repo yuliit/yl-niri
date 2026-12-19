@@ -37,7 +37,7 @@ pub const EMPTY_TEXT: &str = "暂无托盘应用";
 /// 一个图标都没有时的浮层尺寸：留出一行字的高度。
 ///
 /// 折叠箭头是常驻的，所以总会有
-/// 「点开了但还没有应用注册」的时候；这时给一句话，而不是一个空玻璃框。
+/// 「点开了但还没有应用注册」的时候；这时给一句话，而不是一个空浮层。
 pub const EMPTY_SIZE: (u32, u32) = (PAD as u32 * 2 + 116, PAD as u32 * 2 + 24);
 
 /// 浮层尺寸（像素），由图标个数算出。
@@ -316,7 +316,7 @@ mod tests {
         use yl_ui::{TextEngine, Tokens};
 
         let bar = load_bar();
-        let tokens = Tokens::from_bar(&bar.colors, 1.0, 1.0);
+        let tokens = Tokens::from_bar(&bar.colors);
         let (width, height) = size(2);
         let mut frame =
             Frame::new(width, height, tokens, TextEngine::new("mono", "mono"));

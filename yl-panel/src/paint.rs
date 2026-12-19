@@ -1,6 +1,6 @@
 //! 面板绘制。
 //!
-//! 六个视图共用一个玻璃底板，各自在内部画内容：启动器与剪贴板画搜索框与
+//! 六个视图共用一个实心表面底板，各自在内部画内容：启动器与剪贴板画搜索框与
 //! 结果行，日历画月网格，快捷设置画磁贴，音量视图画两条滑块，网络视图画
 //! 网卡与地址。启动器的命中高亮按字符位置分段着色，因此需要逐段调用文本
 //! 引擎而不是整行一次性绘制。
@@ -20,16 +20,6 @@ use crate::quick::{Action, Quick};
 use crate::view::{
     AudioState, IpMode, NetEdit, NetField, NetStage, Panel, View, WifiEdit,
 };
-
-/// 底板不透明度。面板是浮在桌面上的独立玻璃，与整窗组件用同一个透光度：
-/// 桌面壁纸要能从面板后面透出来。
-pub const PANEL_ALPHA: f64 = 0.50;
-
-/// 面板内层控件（胶囊、输入框、键帽、瓦片）的不透明度。
-///
-/// 面板底板本身已经是半透明的玻璃，内层再完全不透明就成了贴在玻璃上的
-/// 实心色块。留一点透明度，内层控件才会和底板共用同一层雾面。
-pub const PANEL_CHIP_ALPHA: f64 = 0.62;
 
 /// 画一帧面板。
 ///
@@ -131,21 +121,14 @@ pub fn draw(
     }
 }
 
-/// 玻璃底板：自上而下高光渐变 + 一圈描边。
+/// 浮层底板：一块实心 M3 表面，圆角由 `extra_large` 决定。
 fn draw_surface(
     canvas: &mut Canvas,
     tokens: &Tokens,
     shape: Shape,
     rect: Rect,
 ) {
-    widget::glass(
-        canvas,
-        rect,
-        tokens,
-        shape.extra_large,
-        tokens.surface.with_alpha(PANEL_ALPHA),
-        0.10,
-    );
+    widget::glass(canvas, rect, shape.extra_large, tokens.surface);
 }
 
 // ---------------------------------------------------------------- 启动器
@@ -1788,8 +1771,8 @@ fn draw_net_form(
         }
         let focused = *field == edit.field;
         let fill = match focused {
-            true => tokens.primary.with_alpha(0.10),
-            false => tokens.surface_container.with_alpha(0.30),
+            true => tokens.surface_highest,
+            false => tokens.surface_container,
         };
         canvas.fill_rounded_rect(*rect, radius_all(shape.medium), fill);
         let border = match focused {
@@ -1883,7 +1866,7 @@ fn draw_net_form_head(
     canvas.fill_rounded_rect(
         rect,
         radius_all(shape.medium),
-        tokens.surface_container.with_alpha(0.45),
+        tokens.surface_container,
     );
     canvas.stroke_rounded_rect(
         rect,
@@ -1975,7 +1958,7 @@ fn draw_net_segment(
     canvas.fill_rounded_rect(
         seg,
         radius_all(shape.medium),
-        tokens.surface_container.with_alpha(0.30),
+        tokens.surface_container,
     );
     canvas.stroke_rounded_rect(
         seg,
@@ -2445,8 +2428,7 @@ mod tests {
 
     fn frame(height: u32) -> Frame {
         let bar = yl_ui::load_bar();
-        let tokens =
-            Tokens::from_bar(&bar.colors, PANEL_ALPHA, PANEL_CHIP_ALPHA);
+        let tokens = Tokens::from_bar(&bar.colors);
         Frame::new(
             layout::surface_width(),
             height,

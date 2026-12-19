@@ -2,7 +2,7 @@
 //!
 //! 画面分两层，对应交互的两个阶段：
 //!
-//! - **抽屉层**（`Scene::cover`）：压暗的壁纸 + 六张独立的磨砂玻璃翻页卡；
+//! - **抽屉层**（`Scene::cover`）：压暗的壁纸 + 六张独立的翻页卡；
 //! - **登录层**：同一张壁纸 + 头像 + 密码框，抽屉向上抽走后露出来。
 //!
 //! 时钟按 Fliqlo 的样式做：每一位数字是一张独立的卡片，卡片在中线处一分为
@@ -230,7 +230,7 @@ fn seam(canvas: &mut Canvas, rect: Rect) {
 /// 壁纸只生成一次，抽屉层拆成「卡片底」和「数字」两部分：
 ///
 /// - `base`：壁纸 + 统一压暗，整屏静态，每帧一次整块拷贝就能铺底；
-/// - `card_bg`：`base` 再叠上六张卡的阴影/玻璃/接缝，只在尺寸或主题变化时重烘；
+/// - `card_bg`：`base` 再叠上六张卡的阴影/表面/接缝，只在尺寸或主题变化时重烘；
 /// - `cover`：`card_bg` 再叠上数字，只有正在翻的那一位会被重画。
 ///
 /// 翻页时每帧只把那一张卡的区域从 `card_bg` 整块拷回来、再贴一张预先烘好的
@@ -256,8 +256,7 @@ pub struct Scene {
 ///
 /// 翻页时新旧两个数字各要一份，所以固定开两格；`value` 是已经烘进去的数字，
 /// [`BLANK`] 表示这一格还没用过。`origin` 是这一格当初从 `card_bg` 的哪个位置
-/// 裁下来的 —— 卡片是半透明的，透过玻璃看到的是各自脚下的那一片壁纸，
-/// 所以不同卡片的切片不能互相顶替。
+/// 裁下来的 —— 每张卡在屏幕上的位置不同，切片因此不能互相顶替。
 struct Tile {
     canvas: Canvas,
     value: u8,
@@ -436,7 +435,7 @@ impl Scene {
         }
     }
 
-    /// 烘「卡片底」：底图 + 每张卡的阴影、玻璃、上下明暗与中线接缝。
+    /// 烘「卡片底」：底图 + 每张卡的阴影、表面、上下明暗与中线接缝。
     ///
     /// 只烘底不烘数字：翻页时才能把任意一张卡的区域整块拷回来重画。
     fn bake_cards(&mut self, tokens: &Tokens, layout: &Layout) {
@@ -462,10 +461,8 @@ impl Scene {
             widget::glass(
                 card_bg,
                 rect,
-                tokens,
                 card_radius(rect),
-                tokens.surface_container.with_alpha(0.62),
-                0.10,
+                tokens.surface_container,
             );
             // 上下两半的明暗差 + 中线接缝：翻页日历上那道折痕。
             let half = rect.h * 0.5;
@@ -563,7 +560,7 @@ impl Scene {
 
         // 翻页分前后两程：卡面绕中线转，前半程旧值上半张往下折，后半程
         // 新值下半张接着往下压。两程都只贴「没被卡面盖住的那一截」，
-        // 让新旧数字永远不重叠 —— 卡片是半透明的，叠在一起会糊成一团。
+        // 让新旧数字永远不重叠 —— 叠在一起会糊成一团。
         //
         // 可见高度：前半程按 `cos` 收（平贴 → 立起），后半程按 `sin` 涨
         // （立起 → 平贴），两程在 p=0.5 处都收敛到 0，交接时不跳。
@@ -791,14 +788,7 @@ fn draw_login(
         layout.field.w,
         layout.field.h,
     );
-    widget::glass(
-        canvas,
-        field,
-        tokens,
-        shape.pill(field.h),
-        tokens.surface_container.with_alpha(0.58),
-        0.10,
-    );
+    widget::glass(canvas, field, shape.pill(field.h), tokens.surface_container);
     let icon = Rect::new(
         layout.icon.x + shake,
         layout.icon.y,
@@ -932,7 +922,7 @@ mod tests {
 
     fn frame(width: u32, height: u32) -> Frame {
         let bar = yl_ui::load_bar();
-        let tokens = Tokens::from_bar(&bar.colors, 1.0, 1.0);
+        let tokens = Tokens::from_bar(&bar.colors);
         Frame::new(width, height, tokens, text_engine_for(&bar.font))
     }
 
@@ -1079,8 +1069,7 @@ mod tests {
             &view(&clock, &typed, 1.0),
         );
 
-        // 与「空密码」那一帧逐像素比对：磨砂玻璃自带抖动颗粒，拿同帧的
-        // 邻近像素当背景参照并不可靠，只有两张同参数的帧差异才只来自圆点。
+        // 与「空密码」那一帧逐像素比对：同参数的帧差异才只来自圆点。
         let layout = layout(1280, 720, scale());
         let row = layout.field_text.center_y() as u32;
         let left = layout.field_text.x as u32;

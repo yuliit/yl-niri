@@ -1,6 +1,6 @@
 //! 底部 Dock 的几何：一行图标格，纯计算不碰画布。
 //!
-//! 表面分两层：贴底的玻璃底板，和它上方一片透明留白。底板高度只够放
+//! 表面分两层：贴底的实心底板，和它上方一片透明留白。底板高度只够放
 //! 一排图标；留白是给「手风琴」放大用的——指针停在哪一个图标上，它和
 //! 两侧邻居一起长高，撑出底板顶边，像 macOS 的 Dock。
 //!
@@ -28,9 +28,9 @@ pub const PAD_Y: f32 = 7.0;
 pub const MAX_GROW: f32 = 0.28;
 /// 按下时图标缩小的比例。
 pub const PRESS_SHRINK: f32 = 0.08;
-/// 玻璃底板高度：上下留白 + 一格图标。
+/// 底板高度：上下留白 + 一格图标。
 pub const BAR_HEIGHT: u32 = 62;
-/// 玻璃底板的圆角半径。
+/// 底板的圆角半径。
 pub const RADIUS: f32 = 18.0;
 /// 同上的浮点版本，绘制时用。
 pub const BAR_H: f32 = BAR_HEIGHT as f32;
@@ -53,7 +53,7 @@ pub const HEIGHT: u32 = BAR_HEIGHT + (LIFT + BOUNCE_H).ceil() as u32;
 /// 一帧 Dock 的布局结果。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DockLayout {
-    /// 玻璃底板。
+    /// 底板矩形。
     pub glass: Rect,
     /// 每个图标的命中格，顺序与应用清单一致。命中测试永远用这一份：
     /// 放大只影响画出来的位置，不影响点击判定，指针才不会在邻居之间抖。

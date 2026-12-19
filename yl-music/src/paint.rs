@@ -5,7 +5,7 @@
 use yl_core::png::Image;
 use yl_ui::chrome::{self, Chrome, ChromeScene, ChromeSpec};
 use yl_ui::paint::Canvas;
-use yl_ui::style::{Shape, Spacing, Tokens, TypeScale, PLATE_ALPHA};
+use yl_ui::style::{Shape, Spacing, Tokens, TypeScale};
 use yl_ui::text::TextEngine;
 use yl_ui::{icon, widget};
 use yl_ui::{
@@ -16,9 +16,6 @@ use crate::layout::{self, Control, Layout, Tab};
 use crate::library::Repeat;
 use crate::lyrics::Lyrics;
 use crate::player::{clock, PlayState};
-
-/// 整窗玻璃底的不透明度与颗粒强度，与其它整窗组件共用同一份定义。
-pub use yl_ui::style::{WINDOW_ALPHA, WINDOW_GRAIN};
 
 pub struct Scene<'a> {
     pub tokens: &'a Tokens,
@@ -58,28 +55,13 @@ pub struct Scene<'a> {
     pub tabs_press: &'a [f32],
     pub controls: &'a FeedbackSet,
     pub row_feedback: &'a FeedbackSet,
-    /// 预先烘好的整窗玻璃。尺寸不变时每帧整块拷回，不必重算。
-    pub backdrop: Option<&'a Canvas>,
 }
 
 pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
-    // 整窗是一块磨砂玻璃：先清成透明，再铺半透明渐变与颗粒。
-    // 桌面从窗口后面透出来，静止时也不再是一块死板的纯色。
-    match scene.backdrop {
-        Some(backdrop) => canvas.copy_from(backdrop),
-        None => {
-            canvas.clear(Color::TRANSPARENT);
-            let bounds = canvas.bounds();
-            widget::window_glass(
-                canvas,
-                bounds,
-                scene.tokens,
-                WINDOW_ALPHA,
-                WINDOW_GRAIN,
-            );
-        }
-    }
+    // 整窗是一块实心的 M3 表面：铺满表面色即可，层级交给各层薄板。
+    canvas.clear(Color::TRANSPARENT);
     let bounds = canvas.bounds();
+    widget::window_glass(canvas, bounds, scene.tokens);
     draw_top(canvas, text, scene);
     match scene.tab {
         Tab::Vinyl => draw_vinyl(canvas, text, scene),
@@ -117,8 +99,8 @@ fn on_accent(tokens: &Tokens, accent: Color) -> Color {
         + 0.587 * accent.g as f32
         + 0.114 * accent.b as f32;
     if luma > 150.0 {
-        // 表面层已经是半透明的，这里要用它做文字色，必须取回不透明版本。
-        tokens.surface.with_alpha(1.0)
+        // 亮色底上用表面色作文字色，与强调色拉开对比。
+        tokens.surface
     } else {
         tokens.on_surface
     }
@@ -184,13 +166,7 @@ fn draw_top(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         });
     if let Some(track) = track {
         let radii = radius_all(scene.shape.pill(track.h));
-        widget::plate(
-            canvas,
-            track,
-            radii,
-            tokens,
-            tokens.surface_container.with_alpha(PLATE_ALPHA),
-        );
+        widget::plate(canvas, track, radii, tokens, tokens.surface_container);
     }
 
     // 先铺每项的悬停层，再铺滑动高亮块，最后统一描文字。
@@ -247,7 +223,7 @@ fn draw_rhythm(canvas: &mut Canvas, scene: &Scene, area: Rect) {
         area,
         radius_all(area.h * 0.5),
         tokens,
-        tokens.surface_container.with_alpha(PLATE_ALPHA),
+        tokens.surface_container,
     );
     const BARS: usize = 4;
     let gap = 2.0_f32;
@@ -559,8 +535,7 @@ fn draw_spectrum(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     if card.w < 8.0 || card.h < 8.0 {
         return;
     }
-    // 卡片本身也是一块磨砂面：同一份颗粒 + 内侧高光，读起来和浮层同材质。
-    widget::frost(canvas, area, radius_all(scene.shape.medium), tokens, 0.03);
+    // 卡片本身就是一块浮起的表面，M3 不再叠磨砂颗粒。
 
     let caption_h = scene.scale.line_height(scene.scale.caption, false);
     text.draw_ellipsized(
@@ -827,15 +802,9 @@ fn draw_bar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let tokens = scene.tokens;
     let bar = scene.layout.bar;
     let spacing = Spacing::standard();
-    // 播放条压在整窗玻璃上，自己也是一层玻璃：上沿带高光渐变，
-    // 再叠一层颗粒，和窗口主体靠明度差而不是靠一条硬边框分界。
-    widget::plate(
-        canvas,
-        bar,
-        [0.0; 4],
-        tokens,
-        tokens.surface_container.with_alpha(PLATE_ALPHA),
-    );
+    // 播放条压在整窗表面上，自己也是一层表面容器：靠明度差而不是
+    // 靠一条硬边框和窗口主体分界。
+    widget::plate(canvas, bar, [0.0; 4], tokens, tokens.surface_container);
 
     // 进度条内缩成胶囊，两端留白与时间文本对齐；原来贴满整宽的方块
     // 会读成「播放条的上边框」，而不是一个可拖动的轨道。
@@ -982,10 +951,8 @@ fn draw_message(
     widget::glass(
         canvas,
         rect,
-        tokens,
         scene.shape.pill(rect.h),
         tokens.surface_highest,
-        0.06,
     );
     text.draw_centered(
         canvas,
@@ -1072,7 +1039,6 @@ mod tests {
                 tabs_press: &[],
                 controls: &empty,
                 row_feedback: &empty,
-                backdrop: None,
             };
             draw(&mut canvas, &mut text, &scene);
             assert!(
@@ -1125,7 +1091,6 @@ mod tests {
             tabs_press: &[],
             controls: &empty,
             row_feedback: &empty,
-            backdrop: None,
         };
         // 只画歌词视图：脏区应完全落在文字区内，滚动中的句子不会溢到播放条。
         draw_lyrics(&mut canvas, &mut text, &scene);
@@ -1185,7 +1150,6 @@ mod tests {
             tabs_press: &[],
             controls: &empty,
             row_feedback: &empty,
-            backdrop: None,
         };
         let mut text = TextEngine::new("sans", "monospace");
         draw(&mut canvas, &mut text, &scene);
@@ -1241,7 +1205,6 @@ mod tests {
             tabs_press: &[],
             controls: &rest,
             row_feedback: &rest,
-            backdrop: None,
         };
         let mut a = Canvas::new(900, 640);
         draw(&mut a, &mut text, &base);
@@ -1297,7 +1260,6 @@ mod tests {
             tabs_press: &[],
             controls: &empty,
             row_feedback: &empty,
-            backdrop: None,
         };
         draw(&mut canvas, &mut text, &scene);
     }
@@ -1393,7 +1355,6 @@ mod tests {
             tabs_press: &[],
             controls: &empty,
             row_feedback: &empty,
-            backdrop: None,
         };
         draw(&mut canvas, &mut text, &scene);
         let (cx, cy) = disc.center();

@@ -2,34 +2,11 @@
 //!
 //! 把 `generated/` 里的十六进制色转成 [`Color`]，并补上 M3 里「组件需要但
 //! 色板不直接提供」的东西：层级叠加（elevation overlay）、状态层（state
-//! layer）、分隔线与高光。
+//! layer）与高亮色。
 
 use crate::paint::Color;
 use yl_core::generated::{BarColors, NotifyColors, TermColors};
 use yl_core::palette::Palette;
-
-/// 叠在整窗玻璃之上的「薄板」不透明度：页头、标签轨道、播放条、侧栏都用它。
-///
-/// 这些薄板本身压在 0.50 的整窗玻璃上。若直接沿用表面层的透明度，
-/// 两层叠完会接近实心，玻璃感只剩一圈边框；压到 0.34 后叠完约 0.67，
-/// 比整窗略实一档，既能分层，又仍透出背后的桌面。
-pub const PLATE_ALPHA: f64 = 0.34;
-
-/// 整窗玻璃底的不透明度。桌面壁纸要一眼看得见，同时还要压住背后的文字与
-/// 窗口边缘，保证正文读得清；0.50 是这两件事的平衡点。
-///
-/// 播放器、文件管理器、笔记、看图、设置这些「整个窗口就是一块玻璃」的
-/// 组件共用这一个值，避免各窗口透光度不同、并排看时像两套设计。
-pub const WINDOW_ALPHA: f64 = 0.50;
-
-/// 整窗颗粒强度。窗口面积大，颗粒要比浮层更淡，否则远看是一层灰。
-pub const WINDOW_GRAIN: f32 = 0.045;
-
-/// 压在整窗玻璃上的内层控件（输入框、键帽、瓦片、胶囊）的不透明度。
-///
-/// 整窗本身已经是半透明玻璃，内层再完全不透明就成了贴在玻璃上的实心
-/// 色块。留一点透明度，内层控件才会和整窗共用同一层雾面。
-pub const CHIP_ALPHA: f64 = 0.62;
 
 /// 一套完整的语义色。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,23 +34,19 @@ pub struct Tokens {
 }
 
 impl Tokens {
-    /// 由状态栏派生配置构造。`bar_alpha` / `chip_alpha` 决定玻璃底色透明度。
-    pub fn from_bar(
-        colors: &BarColors,
-        bar_alpha: f64,
-        chip_alpha: f64,
-    ) -> Self {
-        let surface = Color::hex(&colors.surface).with_alpha(bar_alpha);
-        let container =
-            Color::hex(&colors.surface_container).with_alpha(chip_alpha);
+    /// 由状态栏派生配置构造。
+    ///
+    /// M3 的表面层一律不透明，因此不再接受透明度参数：层级只靠
+    /// `surface_container_*` 的色调差与 [`Self::elevated`] 的叠加表达。
+    pub fn from_bar(colors: &BarColors) -> Self {
+        let surface = Color::hex(&colors.surface);
+        let container = Color::hex(&colors.surface_container);
         Self {
             surface,
-            surface_low: Color::hex(&colors.surface_low).with_alpha(bar_alpha),
+            surface_low: Color::hex(&colors.surface_low),
             surface_container: container,
-            surface_high: Color::hex(&colors.surface_high)
-                .with_alpha(chip_alpha),
-            surface_highest: Color::hex(&colors.surface_highest)
-                .with_alpha(chip_alpha),
+            surface_high: Color::hex(&colors.surface_high),
+            surface_highest: Color::hex(&colors.surface_highest),
             on_surface: Color::hex(&colors.on_surface),
             on_surface_variant: Color::hex(&colors.on_surface_variant),
             primary: Color::hex(&colors.primary),
@@ -93,9 +66,9 @@ impl Tokens {
     }
 
     /// 由通知派生配置构造。
-    pub fn from_notify(colors: &NotifyColors, alpha: f64) -> Self {
-        let surface = Color::hex(&colors.surface).with_alpha(alpha);
-        let container = Color::hex(&colors.surface_container).with_alpha(alpha);
+    pub fn from_notify(colors: &NotifyColors) -> Self {
+        let surface = Color::hex(&colors.surface);
+        let container = Color::hex(&colors.surface_container);
         Self {
             surface,
             surface_low: surface,
@@ -125,8 +98,8 @@ impl Tokens {
     /// 终端只有一套前景 / 背景 + 16 个 ANSI 色位，没有完整的 M3 语义色；
     /// 这里把「能映射的」映射过去（表面、前景、主色、错误色），剩下的按
     /// 终端配色推导，保证滚动条、提示条这类 UI 部件与终端本身同调。
-    pub fn from_term(colors: &TermColors, alpha: f64) -> Self {
-        let background = Color::hex(&colors.background).with_alpha(alpha);
+    pub fn from_term(colors: &TermColors) -> Self {
+        let background = Color::hex(&colors.background);
         let foreground = Color::hex(&colors.foreground);
         let primary = Color::hex(&colors.cursor);
         let on_primary = Color::hex(&colors.cursor_text);
@@ -184,21 +157,6 @@ impl Tokens {
         }
     }
 
-    /// 把表面层整体改成半透明，供「整窗磨砂玻璃」的组件使用。
-    ///
-    /// 只改五个表面层：文字、图标、强调色保持不透明。否则半透明底上再叠
-    /// 半透明文字，对比度会随桌面内容一起抖动，读起来发虚。
-    /// 容器层与底层取同一透明度，是为了让叠在上面的卡片不会变成一块实心色。
-    pub fn frosted(mut self, alpha: f64) -> Self {
-        let alpha = alpha.clamp(0.0, 1.0);
-        self.surface = self.surface.with_alpha(alpha);
-        self.surface_low = self.surface_low.with_alpha(alpha);
-        self.surface_container = self.surface_container.with_alpha(alpha);
-        self.surface_high = self.surface_high.with_alpha(alpha);
-        self.surface_highest = self.surface_highest.with_alpha(alpha);
-        self
-    }
-
     /// M3 层级叠加：越高的层用主色淡淡地罩一层。
     pub fn elevated(&self, base: Color, level: u8) -> Color {
         let opacity = match level {
@@ -233,8 +191,8 @@ impl Tokens {
     /// 半透明状态层：只给一层淡色，直接叠到已有像素上。
     ///
     /// 图标按钮、列表行这类「没有自己底色」的控件只能用这个。若用
-    /// [`Self::state_layer`] 预混表面色，在半透明表面上会画出一块近乎不透明
-    /// 的色块，把毛玻璃背景整个盖住。
+    /// [`Self::state_layer`] 预混表面色，会在已有底色上画出一块近乎不透明
+    /// 的色块，把下层内容整个盖住。
     pub fn state_overlay(&self, state: InteractionState) -> Color {
         match layer_opacity(state) {
             Some(opacity) => self.on_surface.with_alpha(opacity),
@@ -301,13 +259,13 @@ pub enum InteractionState {
     Drag,
 }
 
-/// 各交互态的状态层不透明度。`Rest` 不叠层，返回 `None`。
+/// 各交互态的状态层不透明度，取 M3 规范值。`Rest` 不叠层，返回 `None`。
 fn layer_opacity(state: InteractionState) -> Option<f64> {
     match state {
         InteractionState::Rest => None,
         InteractionState::Hover => Some(0.08),
-        InteractionState::Focus => Some(0.12),
-        InteractionState::Press => Some(0.12),
+        InteractionState::Focus => Some(0.10),
+        InteractionState::Press => Some(0.10),
         InteractionState::Drag => Some(0.16),
     }
 }
@@ -325,15 +283,19 @@ pub struct Shape {
 
 impl Shape {
     /// 由状态栏的 `island_radius` / `chip_radius` 派生。
+    ///
+    /// 两个配置值只锚定「小圆角」与「大圆角」两档，其余三档按 M3 规范的
+    /// 递增关系推出来：默认 8 / 16 正好得到 4 / 8 / 12 / 16 / 28 这一组
+    /// 标准值，用户调大调小时整套圆角一起按比例走。
     pub fn from_bar(island_radius: u32, chip_radius: u32) -> Self {
         let island = island_radius as f32;
         let chip = chip_radius as f32;
         Self {
-            extra_small: (chip * 0.5).max(2.0),
-            small: chip.max(4.0),
-            medium: chip.max(6.0),
-            large: island.max(8.0),
-            extra_large: island.max(12.0),
+            extra_small: (chip * 0.5).max(4.0),
+            small: chip.max(8.0),
+            medium: (chip + 4.0).max(12.0),
+            large: island.max(16.0),
+            extra_large: (island + 12.0).max(28.0),
             full: f32::MAX,
         }
     }
@@ -364,23 +326,28 @@ pub struct TypeScale {
 }
 
 impl TypeScale {
+    /// 以正文为基准推导整套字号，比例取 M3 type scale。
+    ///
+    /// 基准对应 M3 的 body medium（14sp）：label small 12、label 14、
+    /// title large 22、headline medium 28、display small 36、caption 11。
+    /// 各档之间的跨度比原来的 1.15 / 1.35 更开，标题与正文一眼能分出层级。
     pub fn from_base(base: u32) -> Self {
         let base = base as f32;
         Self {
-            label_small: (base * 0.82).round().max(8.0),
+            label_small: (base * 0.857).round().max(8.0),
             label: base,
             body: base,
-            title: (base * 1.15).round(),
-            headline: (base * 1.35).round(),
-            display: (base * 1.7).round(),
-            subtitle: (base * 0.92).round().max(9.0),
-            caption: (base * 0.75).round().max(8.0),
+            title: (base * 1.571).round(),
+            headline: (base * 2.0).round(),
+            display: (base * 2.571).round(),
+            subtitle: (base * 1.143).round().max(9.0),
+            caption: (base * 0.786).round().max(8.0),
         }
     }
 
-    /// 单行文本的建议行高：正文 1.45 倍，标题 1.2 倍。
+    /// 单行文本的建议行高：正文 1.5 倍，标题 1.27 倍（M3 行高规范）。
     pub fn line_height(&self, size: f32, heading: bool) -> f32 {
-        size * if heading { 1.2 } else { 1.45 }
+        size * if heading { 1.27 } else { 1.5 }
     }
 }
 
@@ -483,7 +450,11 @@ pub struct Elevation {
 }
 
 impl Elevation {
-    /// 标准投影刻度。
+    /// 标准投影刻度，取 M3 elevation 的柔和值。
+    ///
+    /// M3 的投影只负责「和背景拉开一点距离」，真正的层级由
+    /// [`Tokens::elevated`] 的色调叠加表达。所以这里的透明度比常见
+    /// 拟物投影低得多：0.14 ~ 0.18，再高就会在深色主题上糊成一圈黑边。
     pub const fn standard() -> Self {
         Self {
             level0: Shadow {
@@ -492,29 +463,29 @@ impl Elevation {
                 alpha: 0.0,
             },
             level1: Shadow {
-                blur: 4.0,
-                offset_y: 2.0,
-                alpha: 0.28,
+                blur: 3.0,
+                offset_y: 1.0,
+                alpha: 0.14,
             },
             level2: Shadow {
-                blur: 8.0,
-                offset_y: 3.0,
-                alpha: 0.30,
+                blur: 6.0,
+                offset_y: 2.0,
+                alpha: 0.15,
             },
             level3: Shadow {
-                blur: 16.0,
-                offset_y: 6.0,
-                alpha: 0.32,
+                blur: 8.0,
+                offset_y: 4.0,
+                alpha: 0.16,
             },
             level4: Shadow {
-                blur: 24.0,
-                offset_y: 8.0,
-                alpha: 0.34,
+                blur: 10.0,
+                offset_y: 6.0,
+                alpha: 0.17,
             },
             level5: Shadow {
-                blur: 32.0,
-                offset_y: 12.0,
-                alpha: 0.36,
+                blur: 12.0,
+                offset_y: 8.0,
+                alpha: 0.18,
             },
         }
     }
@@ -591,7 +562,7 @@ mod tests {
         let tokens = Tokens::from_palette(&palette());
         let hover = tokens.state_overlay(InteractionState::Hover);
         assert_eq!(hover.r, tokens.on_surface.r);
-        // 只叠一层淡色：必须远低于不透明，否则会盖住毛玻璃背景
+        // 只叠一层淡色：必须远低于不透明，否则会盖住下层内容
         assert!(hover.a > 0 && hover.a < 40, "状态层应当很淡");
         assert_eq!(
             tokens.state_overlay(InteractionState::Rest),

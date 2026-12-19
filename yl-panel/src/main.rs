@@ -186,11 +186,7 @@ struct StatusTask {
 
 impl PanelApp {
     fn new(bar: BarFile) -> Self {
-        let tokens = Tokens::from_bar(
-            &bar.colors,
-            paint::PANEL_ALPHA,
-            paint::PANEL_CHIP_ALPHA,
-        );
+        let tokens = Tokens::from_bar(&bar.colors);
         let today = local_today();
         let entries = load_entries();
         let mut panel = Panel::new(today);
@@ -227,11 +223,7 @@ impl PanelApp {
     /// 重新读取派生配置与应用索引。
     fn reload(&mut self) {
         self.bar = load_bar();
-        self.tokens = Tokens::from_bar(
-            &self.bar.colors,
-            paint::PANEL_ALPHA,
-            paint::PANEL_CHIP_ALPHA,
-        );
+        self.tokens = Tokens::from_bar(&self.bar.colors);
         self.entries = load_entries();
         self.panel.refilter(&self.entries);
         // 应用目录变了，开始菜单的固定区与结果都要按新索引重算：

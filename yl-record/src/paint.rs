@@ -12,9 +12,6 @@ use yl_ui::{
 use crate::layout::{Button, Layout};
 use crate::session::{clock, State};
 
-/// 面板底色不透明度。HUD 与整窗组件用同一个透光度，桌面壁纸从胶囊后面透出。
-const PANEL_ALPHA: f64 = 0.50;
-
 pub struct Scene<'a> {
     pub tokens: &'a Tokens,
     pub shape: &'a Shape,
@@ -33,14 +30,12 @@ pub struct Scene<'a> {
 
 pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     canvas.clear(Color::TRANSPARENT);
-    // HUD 整块是一枚玻璃胶囊：底板、颗粒、描边与面板浮层共用同一份实现。
+    // HUD 整块是一枚实心胶囊：底板与面板浮层共用同一份实现。
     widget::glass(
         canvas,
         canvas.bounds(),
-        scene.tokens,
         scene.shape.extra_large,
-        scene.tokens.surface_low.with_alpha(PANEL_ALPHA),
-        0.10,
+        scene.tokens.surface_low,
     );
     draw_state(canvas, text, scene);
     draw_format(canvas, text, scene);

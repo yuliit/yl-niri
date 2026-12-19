@@ -5,7 +5,7 @@
 
 use yl_ui::icon;
 use yl_ui::paint::Canvas;
-use yl_ui::style::{Shape, Tokens, CHIP_ALPHA, WINDOW_ALPHA, WINDOW_GRAIN};
+use yl_ui::style::{Shape, Tokens};
 use yl_ui::text::TextEngine;
 use yl_ui::widget::{self, WidgetState};
 use yl_ui::{radius_all, Color, Feedback, FeedbackSet, Rect, TypeScale};
@@ -72,13 +72,7 @@ pub struct Scene<'a> {
 pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     canvas.clear(Color::TRANSPARENT);
     let bounds = canvas.bounds();
-    widget::window_glass(
-        canvas,
-        bounds,
-        scene.tokens,
-        WINDOW_ALPHA,
-        WINDOW_GRAIN,
-    );
+    widget::window_glass(canvas, bounds, scene.tokens);
     draw_toolbar(canvas, text, scene);
     draw_metrics(canvas, text, scene);
     draw_tabs(canvas, text, scene);
@@ -1048,7 +1042,7 @@ fn draw_status(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         canvas.fill_rounded_rect(
             chip,
             radius_all(chip.h * 0.5),
-            t.surface_high.with_alpha(CHIP_ALPHA),
+            t.surface_high,
         );
         let inner =
             Rect::new(chip.x + 8.0, chip.y, (chip.w - 16.0).max(0.0), chip.h);
@@ -1175,7 +1169,7 @@ mod tests {
         assert_eq!(texts.memory, "0.0%");
     }
 
-    /// 两个像素差得够远，才说明那里确实画了东西，而不是同一层玻璃底。
+    /// 两个像素差得够远，才说明那里确实画了东西，而不是同一层表面底。
     fn differs(a: [u8; 4], b: [u8; 4]) -> bool {
         a.iter()
             .zip(b.iter())

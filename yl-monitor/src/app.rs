@@ -16,7 +16,6 @@ use yl_ipc::{Component, ComponentRequest};
 use yl_ui::{
     load_config, palette_from, text_engine_for, FeedbackSet, Frame,
     FrameUpload, MotionSpec, Shape, TextEngine, Tokens, TypeScale,
-    WINDOW_ALPHA,
 };
 use yl_wayland::{
     App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions,
@@ -100,7 +99,7 @@ impl MonitorApp {
     fn new() -> Self {
         let config = load_config();
         let palette = palette_from(&config);
-        let tokens = Tokens::from_palette(&palette).frosted(WINDOW_ALPHA);
+        let tokens = Tokens::from_palette(&palette);
         let shape =
             Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
         let spec = MotionSpec::from_config(&config.motion);
@@ -156,7 +155,7 @@ impl MonitorApp {
     fn reload(&mut self) {
         let config = load_config();
         let palette = palette_from(&config);
-        self.tokens = Tokens::from_palette(&palette).frosted(WINDOW_ALPHA);
+        self.tokens = Tokens::from_palette(&palette);
         self.shape =
             Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
         self.scale = TypeScale::from_base(config.bar.font_size);

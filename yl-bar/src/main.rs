@@ -100,8 +100,7 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let mut bar = load_bar();
-    let mut tokens =
-        Tokens::from_bar(&bar.colors, bar.bar_alpha, bar.chip_alpha);
+    let mut tokens = Tokens::from_bar(&bar.colors);
     let spec = MotionSpec::from_config(&load_config().motion);
 
     let mut app = App::connect().map_err(|error| error.to_string())?;
@@ -1010,7 +1009,7 @@ fn reload(
     frame: &mut Option<Frame>,
 ) -> Result<(), String> {
     let next = load_bar();
-    *tokens = Tokens::from_bar(&next.colors, next.bar_alpha, next.chip_alpha);
+    *tokens = Tokens::from_bar(&next.colors);
 
     let resized = next.height != bar.height
         || next.margin_top != bar.margin_top

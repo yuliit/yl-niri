@@ -8,9 +8,7 @@ use std::time::SystemTime;
 use yl_core::config::FilesView;
 use yl_ui::icon;
 use yl_ui::paint::Canvas;
-use yl_ui::style::{
-    Shape, Tokens, CHIP_ALPHA, PLATE_ALPHA, WINDOW_ALPHA, WINDOW_GRAIN,
-};
+use yl_ui::style::{Shape, Tokens};
 use yl_ui::text::TextEngine;
 use yl_ui::widget::{self, ButtonVariant, WidgetState};
 use yl_ui::{
@@ -68,17 +66,10 @@ pub struct MenuItemView {
 }
 
 pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
-    // 整窗是一块磨砂玻璃：清成透明后铺半透明渐变与颗粒，
-    // 桌面从窗口后面透出来，页头与侧栏再作为薄板压在这层玻璃上。
+    // 整窗是一块实心的 M3 表面：页头与侧栏作为薄板压在这层表面上。
     canvas.clear(Color::TRANSPARENT);
     let bounds = canvas.bounds();
-    widget::window_glass(
-        canvas,
-        bounds,
-        scene.tokens,
-        WINDOW_ALPHA,
-        WINDOW_GRAIN,
-    );
+    widget::window_glass(canvas, bounds, scene.tokens);
     draw_toolbar(canvas, text, scene);
     draw_address(canvas, text, scene);
     draw_sidebar(canvas, text, scene);
@@ -126,13 +117,9 @@ fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 
     let field = layout.search;
     let radii = radius_all(scene.shape.small);
-    // 搜索框是压在整窗玻璃上的内层控件：用薄于整窗的透明度，
-    // 否则它会读成一块贴在玻璃上的实心色块。
-    canvas.fill_rounded_rect(
-        field,
-        radii,
-        t.surface_high.with_alpha(CHIP_ALPHA),
-    );
+    // 搜索框是压在整窗表面上的内层控件：用更亮一级的容器色，
+    // 与整窗形成色调差，而不是靠透明度区分。
+    canvas.fill_rounded_rect(field, radii, t.surface_high);
     if let Some(index) = Button::Search.index() {
         widget::feedback_overlay(
             canvas,
@@ -266,11 +253,7 @@ fn draw_address(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         return;
     }
     let radii = radius_all(scene.shape.small);
-    canvas.fill_rounded_rect(
-        rect,
-        radii,
-        t.surface_high.with_alpha(CHIP_ALPHA),
-    );
+    canvas.fill_rounded_rect(rect, radii, t.surface_high);
     canvas.stroke_rounded_rect(rect, radii, 1.0, t.outline_variant.fade(0.5));
     let icon_rect = Rect::new(rect.x + 10.0, rect.center_y() - 9.0, 18.0, 18.0);
     icon::folder(canvas, icon_rect, t.on_surface_variant);
@@ -300,14 +283,8 @@ fn draw_sidebar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     if layout.sidebar.w <= 0.0 {
         return;
     }
-    // 侧栏是压在整窗玻璃上的薄板：用薄板透明度，才能透出窗口后面的桌面。
-    widget::plate(
-        canvas,
-        layout.sidebar,
-        [0.0; 4],
-        t,
-        t.surface_low.with_alpha(PLATE_ALPHA),
-    );
+    // 侧栏是压在整窗表面上的薄板：用比整窗更亮的容器色区分层级。
+    widget::plate(canvas, layout.sidebar, [0.0; 4], t, t.surface_low);
 
     let rects = layout::place_rects(layout, scene.places.len());
     // 高亮块先铺底：位置按滑动进度插值，切换快捷入口时在两项之间连续移动。
@@ -583,13 +560,7 @@ fn draw_status(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let t = scene.tokens;
     let layout = &scene.layout;
     // 状态栏与侧栏同一种薄板材质，底边不再用硬色块收尾。
-    widget::plate(
-        canvas,
-        layout.status,
-        [0.0; 4],
-        t,
-        t.surface_low.with_alpha(PLATE_ALPHA),
-    );
+    widget::plate(canvas, layout.status, [0.0; 4], t, t.surface_low);
     canvas.hline(
         layout.status.x,
         layout.status.y,

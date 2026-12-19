@@ -7,9 +7,7 @@ use std::path::PathBuf;
 use yl_ui::chrome::{self, Chrome, ChromeScene, ChromeSpec};
 use yl_ui::icon;
 use yl_ui::paint::Canvas;
-use yl_ui::style::{
-    Shape, Spacing, Tokens, TypeScale, PLATE_ALPHA, WINDOW_ALPHA, WINDOW_GRAIN,
-};
+use yl_ui::style::{Shape, Spacing, Tokens, TypeScale};
 use yl_ui::text::TextEngine;
 use yl_ui::widget::{self, WidgetState};
 use yl_ui::{radius_all, slide_rect, Feedback, FeedbackSet, Rect};
@@ -52,8 +50,6 @@ pub struct Scene<'a> {
     pub picker: Option<PickerView<'a>>,
     /// 多选行展开的下拉菜单；没展开时为 `None`。
     pub menu: Option<MenuView<'a>>,
-    /// 预先烘好的整窗玻璃。尺寸不变时每帧整块拷回，不必重算。
-    pub backdrop: Option<&'a Canvas>,
 }
 
 /// 多选行展开的下拉菜单。
@@ -92,22 +88,10 @@ pub struct PickerView<'a> {
 }
 
 pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
-    // 整窗是一块磨砂玻璃：先清成透明，再铺半透明渐变与颗粒。
-    // 玻璃只取决于尺寸与令牌，预烘好的底图每帧整块拷回即可。
-    match scene.backdrop {
-        Some(backdrop) => canvas.copy_from(backdrop),
-        None => {
-            canvas.clear(yl_ui::Color::TRANSPARENT);
-            let bounds = canvas.bounds();
-            widget::window_glass(
-                canvas,
-                bounds,
-                scene.tokens,
-                WINDOW_ALPHA,
-                WINDOW_GRAIN,
-            );
-        }
-    }
+    // 整窗是一块实心的 M3 表面：铺满表面色即可，层级交给各层薄板。
+    canvas.clear(yl_ui::Color::TRANSPARENT);
+    let bounds = canvas.bounds();
+    widget::window_glass(canvas, bounds, scene.tokens);
     draw_header(canvas, text, scene);
     draw_sidebar(canvas, text, scene);
     draw_rows(canvas, text, scene);
@@ -160,14 +144,8 @@ fn draw_sidebar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     if layout.sidebar.w <= 0.0 {
         return;
     }
-    // 侧栏是压在整窗玻璃上的竖条薄板。
-    widget::plate(
-        canvas,
-        layout.sidebar,
-        [0.0; 4],
-        t,
-        t.surface_low.with_alpha(PLATE_ALPHA),
-    );
+    // 侧栏是压在整窗表面上的竖条薄板。
+    widget::plate(canvas, layout.sidebar, [0.0; 4], t, t.surface_low);
     // 页数多时导航栏整体上移：先夹到可滚动范围，再按偏移排布每一项。
     let rects = layout::nav_rects(layout, PAGES.len(), scene.nav_scroll);
     // 高亮块先铺底：位置按滑动进度插值，切页时在两项之间连续移动。
@@ -844,13 +822,7 @@ fn draw_footer(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let t = scene.tokens;
     let layout = &scene.layout;
     // 底栏与页头、侧栏同属一层薄板。
-    widget::plate(
-        canvas,
-        layout.footer,
-        [0.0; 4],
-        t,
-        t.surface_low.with_alpha(PLATE_ALPHA),
-    );
+    widget::plate(canvas, layout.footer, [0.0; 4], t, t.surface_low);
     canvas.hline(
         layout.footer.x,
         layout.footer.y,

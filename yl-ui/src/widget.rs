@@ -492,225 +492,37 @@ pub fn card(
     rect.shrink(pad)
 }
 
-/// 玻璃描边的透明度。四个组件原本各写一个值（0.30 ~ 0.34），
-/// 视觉上无法分辨，这里统一成一份，避免以后各处继续漂移。
-const GLASS_STROKE: f64 = 0.30;
-
-/// 玻璃颗粒强度。颗粒只负责「这不是一块纯色塑料」的暗示，
-/// 所以上限压在 0.05：再高就从磨砂变成噪点。
-const GLASS_GRAIN: f32 = 0.045;
-
-/// 玻璃内侧高光的透明度。光在玻璃边缘散射，内圈比外描边更亮更细。
-const GLASS_INNER_LIGHT: f64 = 0.10;
-
-/// 雾面罩层的不透明度。没有合成器模糊可用时，这层是磨砂感的主要来源：
-/// 它把从背后透上来的桌面内容整体提亮、压低对比，读起来才像隔着一层磨砂，
-/// 而不是一块有颜色的塑料板。再高就会把底板颜色冲淡成灰白。
-const GLASS_VEIL: f64 = 0.03;
-
-/// 顶部内缘折射光的高度（像素）。玻璃上边缘受光最强，一条细亮线就能立起
-/// 厚度感；放在内侧而不是压在外描边上，圆角处才不会和描边糊成一片。
-const GLASS_RIM: f32 = 1.5;
-
-/// 顶部内缘折射光的透明度。比内侧一圈的散射光更亮，因为它只占一条线。
-const GLASS_RIM_LIGHT: f64 = 0.22;
-
-/// 磨砂质感：细砂颗粒 + 内侧一圈高光边。
+/// 画浮层底板：一块实心的 M3 表面。
 ///
-/// 只叠质感、不改底色，因此同一份实现既能盖在面板浮层的渐变底上，
-/// 也能盖在播放器整窗的半透明底上。`amount` 为 0 时整段跳过，
-/// 调用方想关掉磨砂不必自己判断。
-pub fn frost(
-    canvas: &mut Canvas,
-    rect: Rect,
-    radii: Radii,
-    tokens: &Tokens,
-    amount: f32,
-) {
-    if amount <= 0.0 {
-        return;
-    }
-    canvas.grain(rect, radii, amount);
-    let inner = inset_radii(radii, 1.0);
-    canvas.stroke_rounded_rect(
-        rect.shrink(1.0),
-        inner,
-        1.0,
-        tokens.glass_highlight.with_alpha(GLASS_INNER_LIGHT),
-    );
-}
-
-/// 内缩后的圆角：半径要跟着矩形一起收，否则内圈描边会在圆角处凸出去。
-fn inset_radii(radii: Radii, amount: f32) -> Radii {
-    radii.map(|radius| (radius - amount).max(0.0))
-}
-
-/// 顶部内缘的折射光：沿上边缘内侧画一条极细的亮线。
+/// 状态栏岛屿、通知卡片、面板浮层、锁屏卡片共用这份实现。M3 不靠透出
+/// 桌面来表达层级，`color` 直接是不透明的表面色，调用方用不同的
+/// `surface_container_*` 明度区分层次。
 ///
-/// 左右两端各让出一个圆角半径，避免细线在圆角处伸到描边外面。
-fn rim(canvas: &mut Canvas, rect: Rect, radii: Radii, tokens: &Tokens) {
-    let inset = radii[0].min(rect.w * 0.5).max(0.0);
-    let width = rect.w - inset * 2.0;
-    if width <= 0.0 {
-        return;
-    }
-    canvas.fill_rounded_rect(
-        Rect::new(rect.x + inset, rect.y + 1.0, width, GLASS_RIM),
-        radius_all(GLASS_RIM * 0.5),
-        tokens.glass_highlight.with_alpha(GLASS_RIM_LIGHT),
-    );
+/// 名字沿用 `glass` 是为了不动调用点，实现已经是纯色表面。
+pub fn glass(canvas: &mut Canvas, rect: Rect, radius: f32, color: Color) {
+    canvas.fill_rounded_rect(rect, radius_all(radius), color);
 }
 
-/// 画玻璃底板：自上而下高光渐变 + 磨砂颗粒 + 一圈细描边 + 内侧高光。
+/// 整窗底色：一块实心的 M3 表面色，不描边也不做圆角。
 ///
-/// 状态栏岛屿、通知卡片、面板浮层、锁屏卡片都是这块底板，因此只有一份实现。
-/// `bottom` 是底板主色（通常已带配置里的透明度），`highlight` 是高光层的
-/// 不透明度——面积越大越淡，由调用方按视觉分量给。
-pub fn glass(
-    canvas: &mut Canvas,
-    rect: Rect,
-    tokens: &Tokens,
-    radius: f32,
-    bottom: Color,
-    highlight: f64,
-) {
-    let radii = radius_all(radius);
-    // 高光只给底板叠色，不改透明度：面板透明与否完全由 `bottom` 决定。
-    // 若把高光当成「顶部更透」，整块底板会变成上淡下浓，玻璃质感反而消失。
-    let top = bottom
-        .lerp(tokens.glass_highlight, highlight as f32)
-        .with_alpha(bottom.a as f64 / 255.0);
-    canvas.fill_rounded_rect_gradient(rect, radii, top, bottom);
-    // 雾面罩层压在渐变之上：底板颜色仍由 `bottom` 定，这层只负责把背后的
-    // 桌面内容糊掉一点，所以透明度固定，不随调用方的 highlight 走。
-    canvas.fill_rounded_rect(
-        rect,
-        radii,
-        tokens.glass_highlight.with_alpha(GLASS_VEIL),
-    );
-    frost(canvas, rect, radii, tokens, GLASS_GRAIN);
-    rim(canvas, rect, radii, tokens);
-    canvas.stroke_rounded_rect(
-        rect,
-        radii,
-        1.0,
-        tokens.outline_variant.with_alpha(GLASS_STROKE),
-    );
+/// 播放器、设置页这类「整个窗口」的场景用这块底板。圆角由合成器按窗口
+/// 规则裁，这里再画一圈圆角会和它打架。
+pub fn window_glass(canvas: &mut Canvas, rect: Rect, tokens: &Tokens) {
+    canvas.fill_rect(rect, tokens.surface);
 }
 
-/// 整窗磨砂底板：半透明主色渐变 + 颗粒，不描边也不做圆角。
+/// 压在整窗底色上的薄板：页头、侧栏、状态栏、标签轨道、播放条。
 ///
-/// 播放器、设置页这类「整个窗口就是一块玻璃」的场景用这块底板。
-/// 圆角由合成器按窗口规则裁，这里再画一圈圆角会和它打架。
-pub fn window_glass(
-    canvas: &mut Canvas,
-    rect: Rect,
-    tokens: &Tokens,
-    alpha: f64,
-    grain: f32,
-) {
-    let top = tokens.surface.lerp(tokens.glass_highlight, 0.10);
-    canvas.fill_rounded_rect_gradient(
-        rect,
-        [0.0; 4],
-        top.with_alpha(alpha),
-        tokens.surface.with_alpha(alpha),
-    );
-    // 和浮层用同一层雾面罩，整窗与面板因此是「同一种玻璃」，只是尺寸不同。
-    canvas.fill_rect(rect, tokens.glass_highlight.with_alpha(GLASS_VEIL));
-    canvas.grain(rect, [0.0; 4], grain);
-    // 窗口没有合成器描边，顶部这条折射光就是玻璃的上边缘。
-    canvas.fill_rect(
-        Rect::new(rect.x, rect.y + 1.0, rect.w, GLASS_RIM),
-        tokens.glass_highlight.with_alpha(GLASS_RIM_LIGHT),
-    );
-}
-
-/// 把整窗玻璃预先烘到一张离屏画布上。
-///
-/// 玻璃只有「尺寸 + 令牌」两个输入，窗口不变它就不变。把它烘一次存起来，
-/// 每帧用 [`Canvas::copy_from`] 整块拷回，就省掉了整窗的渐变、雾面罩和
-/// 颗粒三层逐像素计算——这是标签切换、悬停过渡这类全窗重绘里最贵的一段。
-pub fn glass_backdrop(
-    width: u32,
-    height: u32,
-    tokens: &Tokens,
-    alpha: f64,
-    grain: f32,
-) -> Canvas {
-    let mut canvas = Canvas::new(width, height);
-    let bounds = canvas.bounds();
-    window_glass(&mut canvas, bounds, tokens, alpha, grain);
-    canvas
-}
-
-/// 整窗玻璃底的缓存：尺寸不变就一直复用同一张预烘画布。
-///
-/// 各组件每帧只做一次 `copy_from`，玻璃本身的重绘被摊到「首次打开」和
-/// 「改尺寸」两个时刻。令牌变了要调 [`GlassCache::invalidate`]，
-/// 否则会继续用旧主题的底图。
-#[derive(Default)]
-pub struct GlassCache {
-    canvas: Option<Canvas>,
-    size: (u32, u32),
-}
-
-impl GlassCache {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// 尺寸或令牌变了，作废旧底图，下次 [`GlassCache::ensure`] 重烘。
-    pub fn invalidate(&mut self) {
-        self.canvas = None;
-        self.size = (0, 0);
-    }
-
-    /// 确保底图与当前窗口尺寸一致；尺寸没变就直接返回。
-    pub fn ensure(
-        &mut self,
-        width: u32,
-        height: u32,
-        tokens: &Tokens,
-        alpha: f64,
-        grain: f32,
-    ) {
-        if width == 0 || height == 0 {
-            return;
-        }
-        if self.canvas.is_some() && self.size == (width, height) {
-            return;
-        }
-        self.canvas = Some(glass_backdrop(width, height, tokens, alpha, grain));
-        self.size = (width, height);
-    }
-
-    pub fn get(&self) -> Option<&Canvas> {
-        self.canvas.as_ref()
-    }
-}
-
-/// 薄板颗粒强度。薄板面积介于浮层与整窗之间，颗粒也取中间值。
-const PLATE_GRAIN: f32 = 0.03;
-
-/// 压在整窗玻璃上的薄板：页头、侧栏、状态栏、标签轨道、播放条。
-///
-/// `color` 应当已经带上 [`PLATE_ALPHA`](crate::style::PLATE_ALPHA)：薄板自身
-/// 要能透出整窗玻璃，否则两层不透明色叠起来会把整窗的透光彻底封死。
-/// 高光渐变只改颜色不改透明度，所以这里重新按 `color` 的 alpha 铺一遍。
+/// `color` 应当是实心的表面容器色（`surface_container_low/high`）。
+/// M3 的层级靠色调差表达，所以这里只做一次实心填充，不叠颗粒与高光。
 pub fn plate(
     canvas: &mut Canvas,
     rect: Rect,
     radii: Radii,
-    tokens: &Tokens,
+    _tokens: &Tokens,
     color: Color,
 ) {
-    let top = color
-        .lerp(tokens.glass_highlight, 0.06)
-        .with_alpha(color.a as f64 / 255.0);
-    canvas.fill_rounded_rect_gradient(rect, radii, top, color);
-    canvas.grain(rect, radii, PLATE_GRAIN);
-    rim(canvas, rect, radii, tokens);
+    canvas.fill_rounded_rect(rect, radii, color);
 }
 
 /// 画列表行：悬停/按下时铺一层状态背景，返回去掉左右内边距的内容区。
@@ -1509,24 +1321,17 @@ mod tests {
     }
 
     #[test]
-    fn glass_covers_backdrop_but_keeps_corners_transparent() {
+    fn glass_fills_panel_and_keeps_corners_transparent() {
         let tokens = tokens();
         let mut canvas = Canvas::new(120, 80);
         let rect = Rect::new(4.0, 4.0, 112.0, 72.0);
-        glass(
-            &mut canvas,
-            rect,
-            &tokens,
-            shape().large,
-            tokens.surface_container.with_alpha(1.0),
-            0.08,
-        );
+        glass(&mut canvas, rect, shape().large, tokens.surface_container);
         assert_eq!(canvas.pixel(60, 40)[3], 255, "底板必须完全不透明");
         assert_eq!(canvas.pixel(0, 0)[3], 0, "圆角外应保持透明");
-        assert_ne!(
+        assert_eq!(
             canvas.pixel(60, 4),
             canvas.pixel(60, 40),
-            "描边必须与底板可区分"
+            "M3 表面是纯色，不叠渐变与描边"
         );
     }
 

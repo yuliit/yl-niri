@@ -76,8 +76,7 @@ impl VideoApp {
     fn new() -> Self {
         let config = load_config();
         let palette = palette_from(&config);
-        let tokens =
-            Tokens::from_palette(&palette).frosted(paint::WINDOW_ALPHA);
+        let tokens = Tokens::from_palette(&palette);
         let motion = MotionSpec::from_config(&config.motion);
         let mut app = Self {
             fit: config.video.fit,
@@ -126,8 +125,7 @@ impl VideoApp {
     fn reload(&mut self) {
         self.config = load_config();
         let palette = palette_from(&self.config);
-        self.tokens =
-            Tokens::from_palette(&palette).frosted(paint::WINDOW_ALPHA);
+        self.tokens = Tokens::from_palette(&palette);
         self.shape = Shape::from_bar(
             self.config.bar.island_radius,
             self.config.bar.chip_radius,

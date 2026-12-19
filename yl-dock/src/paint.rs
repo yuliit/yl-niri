@@ -1,4 +1,4 @@
-//! Dock 绘制：玻璃底板与一行图标。
+//! Dock 绘制：实心底板与一行图标。
 //!
 //! 绘制顺序：底板 → 逐个图标（悬停淡染的方块、图标本身、运行中的小圆点）。
 //! 图标的尺寸和位置来自 [`layout::magnified`]：指针附近的那几格各自绕自己
@@ -30,8 +30,6 @@ const IMAGE_SIDE: f32 = GLYPH_SIDE * 0.79;
 const CHIP_TINT: f64 = 0.12;
 /// 按下再叠的透明度。
 const PRESS_TINT: f64 = 0.08;
-/// 玻璃底板的高光强度。
-const GLASS_HIGHLIGHT: f64 = 0.08;
 /// 运行中小圆点的半径。
 const DOT_RADIUS: f32 = 2.6;
 
@@ -71,10 +69,8 @@ pub fn draw(
     widget::glass(
         canvas,
         base.glass,
-        tokens,
         RADIUS.min(base.glass.h * 0.5),
         tokens.surface,
-        GLASS_HIGHLIGHT,
     );
 
     for (index, app) in state.apps.iter().enumerate() {

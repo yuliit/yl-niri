@@ -1,4 +1,4 @@
-//! 通知卡片绘制：把 [`crate::card::Card`] 的矩形涂成玻璃卡片。
+//! 通知卡片绘制：把 [`crate::card::Card`] 的矩形涂成实心表面卡片。
 
 use yl_core::generated::NotifyFile;
 use yl_ui::widget;
@@ -8,12 +8,6 @@ use yl_ui::{
 };
 
 use crate::card::{Card, ACCENT_W, SHADOW};
-
-/// 通知卡片的整体不透明度。
-///
-/// 卡片是浮在桌面上的玻璃，和整窗组件用同一个透光度：桌面壁纸要能从卡片
-/// 后面透出来。文字与强调条本身不透明，因此阅读清晰度不受影响。
-pub const CARD_ALPHA: f64 = 0.5;
 
 /// 入场滑入距离，恰好不超过投影预留的透明边距，不会画出表面之外。
 const SLIDE: f32 = SHADOW;
@@ -96,7 +90,7 @@ fn moved(rect: Rect, dx: f32, dy: f32) -> Rect {
     Rect::new(rect.x + dx, rect.y + dy, rect.w, rect.h)
 }
 
-/// 单张卡片：玻璃底 + 状态层 + 强调条 + 三行文字。
+/// 单张卡片：实心表面底 + 状态层 + 强调条 + 三行文字。
 fn draw_card(
     canvas: &mut Canvas,
     tokens: &Tokens,
@@ -110,17 +104,10 @@ fn draw_card(
     let (dx, dy) = slide_offset(file, card.enter, card.leave);
     let fade = card_alpha(card.enter, card.leave);
     let bottom = tokens.surface_container.with_alpha(fade);
-    widget::glass(
-        canvas,
-        moved(card.rect, dx, dy),
-        tokens,
-        radius,
-        bottom,
-        0.07,
-    );
+    widget::glass(canvas, moved(card.rect, dx, dy), radius, bottom);
 
-    // 状态层压在玻璃底之上、文字之下：悬停变亮而文字始终清晰。
-    // 入场期间状态层跟着卡片一起淡入，否则半透明的卡片上会浮着一块实色。
+    // 状态层压在卡片底之上、文字之下：悬停变亮而文字始终清晰。
+    // 入场期间卡片整体还在淡入，状态层要跟着一起淡入，否则会提前浮现。
     let overlay = tokens.feedback_overlay(feedback.hover, feedback.press);
     if overlay.a > 0 {
         canvas.fill_rounded_rect(
@@ -172,7 +159,7 @@ mod tests {
     use crate::stack::Notification;
 
     fn frame_for(file: &NotifyFile, height: u32) -> Frame {
-        let tokens = Tokens::from_notify(&file.colors, CARD_ALPHA);
+        let tokens = Tokens::from_notify(&file.colors);
         // 表面宽度与主程序一致：卡片宽度 + 两圈投影边距。
         Frame::new(
             file.width + (SHADOW * 2.0) as u32,

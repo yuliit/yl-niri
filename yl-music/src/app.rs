@@ -17,8 +17,8 @@ use yl_core::png::{self, Image};
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
 use yl_ui::{
-    load_config, palette_from, text_engine_for, Canvas, Color, FeedbackSet,
-    Frame, MotionSpec, Shape, Slide, TextEngine, Tokens, TypeScale,
+    load_config, palette_from, text_engine_for, Color, FeedbackSet, Frame,
+    MotionSpec, Shape, Slide, TextEngine, Tokens, TypeScale,
 };
 use yl_wayland::{
     App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions,
@@ -94,8 +94,6 @@ struct MusicApp {
     lyric_line: Option<usize>,
     /// 平滑后的滚动中心（单位：行，可为小数），逐帧向当前行靠拢。
     lyric_scroll: f32,
-    /// 预烘的整窗玻璃底图。只有尺寸或令牌变了才重建。
-    backdrop: Option<Canvas>,
     quit: bool,
 }
 
@@ -103,8 +101,7 @@ impl MusicApp {
     fn new() -> Self {
         let config = load_config();
         let palette = palette_from(&config);
-        let tokens =
-            Tokens::from_palette(&palette).frosted(paint::WINDOW_ALPHA);
+        let tokens = Tokens::from_palette(&palette);
         let motion = MotionSpec::from_config(&config.motion);
         let mut app = Self {
             tab: tab_from_view(config.music.view),
@@ -147,10 +144,8 @@ impl MusicApp {
             lyrics: Lyrics::default(),
             lyric_line: None,
             lyric_scroll: 0.0,
-            backdrop: None,
             quit: false,
         };
-        app.rebuild_backdrop();
         // 启动时的标签直接落到当前位置，不播一次滑动。
         app.tab_slide.snap_to(app.tab.index() as f32);
         let root = paths::expand_tilde(&app.config.music.library);
@@ -165,22 +160,10 @@ impl MusicApp {
         layout::compute(self.size.0 as f32, self.size.1 as f32)
     }
 
-    /// 重建整窗玻璃底图。玻璃只取决于尺寸与令牌，两者不变就不必重算。
-    fn rebuild_backdrop(&mut self) {
-        self.backdrop = Some(yl_ui::widget::glass_backdrop(
-            self.size.0,
-            self.size.1,
-            &self.tokens,
-            paint::WINDOW_ALPHA,
-            paint::WINDOW_GRAIN,
-        ));
-    }
-
     fn reload(&mut self) {
         self.config = load_config();
         let palette = palette_from(&self.config);
-        self.tokens =
-            Tokens::from_palette(&palette).frosted(paint::WINDOW_ALPHA);
+        self.tokens = Tokens::from_palette(&palette);
         self.shape = Shape::from_bar(
             self.config.bar.island_radius,
             self.config.bar.chip_radius,
@@ -197,8 +180,6 @@ impl MusicApp {
         // 动效配置可能变了，指示器直接落到当前标签，避免重建后再滑一遍。
         self.tab_slide = Slide::new(motion);
         self.tab_slide.snap_to(self.tab.index() as f32);
-        // 令牌换了，玻璃底图必须跟着重烘。
-        self.rebuild_backdrop();
         let root = paths::expand_tilde(&self.config.music.library);
         self.rescan(&root);
     }
@@ -250,8 +231,7 @@ impl MusicApp {
         self.lyric_line = None;
         self.lyric_scroll = 0.0;
         self.spectrum.reset();
-        self.tokens = Tokens::from_palette(&palette_from(&self.config))
-            .frosted(paint::WINDOW_ALPHA);
+        self.tokens = Tokens::from_palette(&palette_from(&self.config));
         self.accent = self.tokens.primary;
 
         let Some(track) = self.player.track() else {
@@ -335,8 +315,7 @@ impl MusicApp {
             hsv.rotated(120.0).to_rgb().to_hex(),
             hsv.rotated(240.0).to_rgb().to_hex(),
         ];
-        self.tokens = Tokens::from_palette(&palette_from(&config))
-            .frosted(paint::WINDOW_ALPHA);
+        self.tokens = Tokens::from_palette(&palette_from(&config));
         self.accent = self.tokens.primary;
     }
 
@@ -825,7 +804,6 @@ impl MusicApp {
             tabs_press: self.top_fb.press().get(1..).unwrap_or(&[]),
             controls: &self.bar_fb,
             row_feedback: &self.row_fb,
-            backdrop: self.backdrop.as_ref(),
         }
     }
 
@@ -1036,7 +1014,6 @@ fn main_loop() -> Result<(), String> {
                     if Some(*id) == surface =>
                 {
                     state.size = (*width, *height);
-                    state.rebuild_backdrop();
                     frame = Some(yl_ui::reuse_frame(
                         frame.take(),
                         *width,
@@ -1207,7 +1184,6 @@ mod tests {
             lyrics: Lyrics::default(),
             lyric_line: None,
             lyric_scroll: 0.0,
-            backdrop: None,
             quit: false,
         }
     }

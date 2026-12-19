@@ -3,9 +3,7 @@
 //! 只读地消费 [`Buffer`]，所有修改都发生在 `buffer` 模块，绘制层不会意外改状态。
 
 use yl_ui::paint::Canvas;
-use yl_ui::style::{
-    Shape, Tokens, CHIP_ALPHA, PLATE_ALPHA, WINDOW_ALPHA, WINDOW_GRAIN,
-};
+use yl_ui::style::{Shape, Tokens};
 use yl_ui::text::TextEngine;
 use yl_ui::{icon, widget, Color, Feedback, TypeScale};
 
@@ -28,17 +26,10 @@ pub struct Scene<'a> {
 }
 
 pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
-    // 整窗是一块磨砂玻璃：清成透明后铺半透明渐变与颗粒，
-    // 页头、行号槽与状态栏再作为薄板压在这层玻璃上。
+    // 整窗是一块实心的 M3 表面：页头、行号槽与状态栏作为薄板压在其上。
     canvas.clear(Color::TRANSPARENT);
     let bounds = canvas.bounds();
-    widget::window_glass(
-        canvas,
-        bounds,
-        scene.tokens,
-        WINDOW_ALPHA,
-        WINDOW_GRAIN,
-    );
+    widget::window_glass(canvas, bounds, scene.tokens);
     draw_toolbar(canvas, text, scene);
     draw_gutter(canvas, text, scene);
     draw_current_line(canvas, scene);
@@ -51,14 +42,8 @@ pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let t = scene.tokens;
     let bar = scene.layout.toolbar;
-    // 页头是压在整窗玻璃上的薄板，底边仍留一道细线作为分界。
-    widget::plate(
-        canvas,
-        bar,
-        [0.0; 4],
-        t,
-        t.surface_low.with_alpha(PLATE_ALPHA),
-    );
+    // 页头是压在整窗表面上的薄板，底边仍留一道细线作为分界。
+    widget::plate(canvas, bar, [0.0; 4], t, t.surface_low);
     canvas.hline(bar.x, bar.bottom() - 1.0, bar.w, 1.0, t.outline_variant);
 
     let title = if scene.buffer.dirty {
@@ -123,13 +108,7 @@ fn draw_gutter(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let t = scene.tokens;
     let layout = &scene.layout;
     // 行号槽是一列竖长的薄板：与页头同一种材质，靠明度差和正文分界。
-    widget::plate(
-        canvas,
-        layout.gutter,
-        [0.0; 4],
-        t,
-        t.surface_low.with_alpha(PLATE_ALPHA),
-    );
+    widget::plate(canvas, layout.gutter, [0.0; 4], t, t.surface_low);
     canvas.fill_rect(
         yl_ui::Rect::new(
             layout.gutter.right() - 1.0,
@@ -170,8 +149,8 @@ fn draw_current_line(canvas: &mut Canvas, scene: &Scene) {
         return;
     }
     let rect = layout::line_rect(layout, row);
-    // 当前行用一层很淡的高亮带，不能盖成实心色块，否则会挡住玻璃透光。
-    canvas.fill_rect(rect, scene.tokens.surface_high.with_alpha(CHIP_ALPHA));
+    // 当前行用一层很淡的高亮带，不能盖成实心色块，否则会挡住代码文字。
+    canvas.fill_rect(rect, scene.tokens.surface_high);
 }
 
 fn draw_selection(canvas: &mut Canvas, scene: &Scene) {
@@ -252,14 +231,8 @@ fn draw_cursor(canvas: &mut Canvas, scene: &Scene) {
 fn draw_status(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let t = scene.tokens;
     let bar = scene.layout.status;
-    // 状态栏同样是压在整窗玻璃上的薄板，与页头、行号槽同材质。
-    widget::plate(
-        canvas,
-        bar,
-        [0.0; 4],
-        t,
-        t.surface_low.with_alpha(PLATE_ALPHA),
-    );
+    // 状态栏同样是压在整窗表面上的薄板，与页头、行号槽同材质。
+    widget::plate(canvas, bar, [0.0; 4], t, t.surface_low);
     canvas.hline(bar.x, bar.y, bar.w, 1.0, t.outline_variant);
 
     let cursor: Pos = scene.buffer.cursor;

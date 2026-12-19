@@ -129,7 +129,7 @@ pub fn draw(frame: &mut Frame, bar: &BarFile, state: &BarState) -> BarLayout {
 
     match bar.is_islands() {
         true => {
-            // 岛屿是浮在壁纸上的，先铺投影再铺玻璃，才有「浮起」的层次。
+            // 岛屿是浮在壁纸上的，先铺投影再铺表面，才有「浮起」的层次。
             draw_shadow(canvas, tokens, left_bg, shape.large);
             draw_shadow(canvas, tokens, center_bg, shape.large);
             if layout.right.w > 0.0 {
@@ -181,7 +181,7 @@ pub fn draw(frame: &mut Frame, bar: &BarFile, state: &BarState) -> BarLayout {
     layout
 }
 
-/// 悬停 / 按下反馈：铺在岛屿玻璃之上、文字之下。
+/// 悬停 / 按下反馈：铺在岛屿表面之上、文字之下。
 fn draw_feedback(
     canvas: &mut Canvas,
     tokens: &Tokens,
@@ -248,7 +248,7 @@ fn draw_feedback(
 
 /// 悬停 / 按下高亮：主色淡染。
 ///
-/// 默认反馈层是 8% 表面色，压在玻璃上几乎看不出来。胶囊只有一行高，
+/// 默认反馈层是 8% 表面色，压在表面上几乎看不出来。胶囊只有一行高，
 /// 面积越小越需要更高的对比度，所以统一换成主色：悬停吃满 `base`，
 /// 按下再叠 0.6 倍——和 Material 的 hover / press 层级一致，只换了色相。
 fn draw_hover_tint(
@@ -311,7 +311,7 @@ fn draw_tray_feedback(
 /// 窗口胶囊：每个胶囊只画应用图标，聚焦与否只改图标配色，紧急窗口用错误色。
 ///
 /// 焦点不铺底色：合成器已经给聚焦窗口画了边框，状态栏里再垫一层容器色会把
-/// 半透明玻璃盖成一块实心灰，反而比边框更抢眼。
+/// 表面盖成一块实心灰，反而比边框更抢眼。
 ///
 /// 胶囊内容画应用图标（Win11 任务栏的辨认方式），图标由主循环预解码，绘制
 /// 阶段只做一次贴图。套件自己的组件优先用内置图标（与启动器结果行同源），
@@ -330,7 +330,7 @@ fn draw_windows(
             continue;
         };
         // 聚焦状态交给合成器的窗口边框：这里再铺一层容器色，会把状态栏的
-        // 半透明玻璃盖成一块实心灰，比边框本身还显眼。
+        // 表面盖成一块实心灰，比边框本身还显眼。
         // 图标按短边取方，胶囊太矮时收一点，保证四周留出内边距。
         // 横向贴左：右边那一格留给关闭按钮。
         let side = WINDOW_ICON.min(rect.h - 4.0).max(1.0);
@@ -552,12 +552,12 @@ fn draw_tray(
     }
 }
 
-/// 一块玻璃岛屿：自上而下的高光渐变加一圈描边。
+/// 一块表面岛屿：M3 的实心圆角底板。
 fn draw_island(canvas: &mut Canvas, tokens: &Tokens, rect: Rect, radius: f32) {
-    widget::glass(canvas, rect, tokens, radius, tokens.surface, 0.08);
+    widget::glass(canvas, rect, radius, tokens.surface);
 }
 
-/// 岛屿投影：只画在轮廓之外，不会盖住玻璃本体。
+/// 岛屿投影：只画在轮廓之外，不会盖住表面本体。
 fn draw_shadow(canvas: &mut Canvas, tokens: &Tokens, rect: Rect, radius: f32) {
     let shadow = Elevation::standard().level(2);
     canvas.soft_shadow(
@@ -628,7 +628,7 @@ fn percent_label(percent: u8) -> String {
     format!("{percent}%")
 }
 
-/// 画一帧应用托盘浮层：一块玻璃岛屿，里面按格子摆第三方图标。
+/// 画一帧应用托盘浮层：一块表面岛屿，里面按格子摆第三方图标。
 ///
 /// 浮层表面就是岛屿本身，不画投影——投影得画在表面之外，而表面之外
 /// 会被合成器裁掉，硬画只会得到一圈脏边。
@@ -646,7 +646,7 @@ pub fn draw_flyout(
     let surface = canvas.bounds();
     draw_island(canvas, tokens, surface, shape.large);
 
-    // 还没有应用注册时画一句话：空玻璃框看起来像画错了。
+    // 还没有应用注册时画一句话：空表面框看起来像画错了。
     if flyout.visible.is_empty() {
         let scale = TypeScale::from_base(bar.font_size);
         frame.text.draw_centered(
@@ -718,7 +718,7 @@ mod tests {
 
     fn frame() -> Frame {
         let bar = load_bar();
-        let tokens = Tokens::from_bar(&bar.colors, 1.0, 1.0);
+        let tokens = Tokens::from_bar(&bar.colors);
         Frame::new(400, 32, tokens, TextEngine::new("mono", "mono"))
     }
 
@@ -795,7 +795,7 @@ mod tests {
         assert!(!layout.windows.is_empty());
         assert_eq!(layout.window_start, 0);
         assert_eq!(layout.windows[0].x, layout.title.right() + TITLE_GAP);
-        // 聚焦不再铺底色（那会把状态栏的半透明玻璃盖成一块实心灰），改由
+        // 聚焦不再铺底色（那会把状态栏的表面盖成一块实心灰），改由
         // 图标配色表达；胶囊中心一定落在图标笔画或首字母上，像素非透明即可。
         let focused = layout.windows[0];
         let pixel = frame

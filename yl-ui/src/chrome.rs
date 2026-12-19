@@ -11,7 +11,7 @@ use crate::geom::Rect;
 use crate::icon;
 use crate::motion::Feedback;
 use crate::paint::Canvas;
-use crate::style::{Shape, Spacing, Tokens, TypeScale, PLATE_ALPHA};
+use crate::style::{Shape, Spacing, Tokens, TypeScale};
 use crate::text::TextEngine;
 use crate::widget::icon_button_feedback;
 
@@ -159,10 +159,9 @@ pub fn draw(
     scene: &ChromeScene,
 ) -> Rect {
     let t = scene.tokens;
-    // 页头是压在整窗玻璃上的一层薄板，用薄板透明度而不是表面层透明度：
-    // 直接用表面层的透明度会和整窗玻璃叠成一条近乎实心的色带，
-    // 页头反而比正文更实，玻璃感只剩顶部一圈。
-    canvas.fill_rect(chrome.bar, t.surface_low.with_alpha(PLATE_ALPHA));
+    // 页头是压在整窗表面上的一层薄板：用比整窗更亮的表面容器色，
+    // 靠色调差而不是透明度把页头和正文分开。
+    canvas.fill_rect(chrome.bar, t.surface_low);
     if chrome.spec.divider && chrome.bar.h > 0.0 {
         canvas.hline(
             chrome.bar.x,

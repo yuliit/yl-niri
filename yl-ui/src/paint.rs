@@ -428,7 +428,7 @@ impl Canvas {
         }
         // 圆角矩形是凸形：一行与它的交集就是一段连续区间，内部整段覆盖率
         // 恒为 1，只有贴边的两小段需要抗锯齿。每行只算两次圆弧收进量，
-        // 不再为每个像素跑一次距离场（含开方）——大块玻璃底板因此从
+        // 不再为每个像素跑一次距离场（含开方）——大块表面底板因此从
         // 「每像素一次 SDF」降到「每行两次」。
         let src = self.source_alpha(color.a, 1.0);
         for y in y0..y1 {
@@ -510,7 +510,7 @@ impl Canvas {
         }
     }
 
-    /// 圆角矩形内部填充垂直渐变（用于玻璃高光）。
+    /// 圆角矩形内部填充垂直渐变。
     pub fn fill_rounded_rect_gradient(
         &mut self,
         rect: Rect,
@@ -549,69 +549,6 @@ impl Canvas {
                 if coverage > 0.0 {
                     self.paint_px(x, y, color, coverage);
                 }
-            }
-        }
-    }
-
-    /// 磨砂颗粒：按 4×4 有序抖动矩阵给每个像素叠一层极淡的明暗噪点。
-    ///
-    /// 用确定性矩阵而不是随机数：同一像素每帧得到同一个值，重绘时纹理不会
-    /// 「沸腾」，静止后也不会因此产生新的请求帧。`amount` 是单像素最大透明度，
-    /// 通常 0.02~0.05，再大就从「磨砂」变成「噪点图」。
-    pub fn grain(&mut self, rect: Rect, radii: Radii, amount: f32) {
-        if rect.w <= 0.0 || rect.h <= 0.0 || amount <= 0.0 {
-            return;
-        }
-        self.add_damage(rect);
-        let (x0, y0, x1, y1) = self.pixel_bounds(rect);
-        if x1 <= x0 || y1 <= y0 {
-            return;
-        }
-        // 抖动矩阵只有 16 个取值，透明度先算好再逐像素查表：整窗玻璃的
-        // 颗粒层因此不再为每个像素做一次浮点折算。
-        let mut light = [0u32; 16];
-        let mut dark = [0u32; 16];
-        for (index, value) in GRAIN_MATRIX.iter().enumerate() {
-            let src = self.source_alpha(255, amount * value.abs());
-            match *value >= 0.0 {
-                true => light[index] = src,
-                false => dark[index] = src,
-            }
-        }
-        for y in y0..y1 {
-            let py = y as f32 + 0.5;
-            let row = (y & 3) as usize * 4;
-            let (lx, rx) = row_span(rect, radii, py);
-            let (in_x0, in_x1) = inner_span(lx, rx);
-            let mid0 = in_x0.max(x0);
-            let mid1 = in_x1.min(x1);
-            if mid1 > mid0 {
-                let mut offset =
-                    (y as usize * self.width as usize + mid0 as usize) * 4;
-                for x in mid0..mid1 {
-                    let index = row + (x & 3) as usize;
-                    let (r, g, b, src) = match GRAIN_MATRIX[index] >= 0.0 {
-                        true => (255u8, 255u8, 255u8, light[index]),
-                        false => (0u8, 0u8, 0u8, dark[index]),
-                    };
-                    if src > 0 {
-                        self.blend_at(offset, r, g, b, src);
-                    }
-                    offset += 4;
-                }
-            }
-            for x in (x0..mid0).chain(mid1..x1) {
-                let coverage = span_coverage(x as f32 + 0.5, lx, rx);
-                if coverage <= 0.0 {
-                    continue;
-                }
-                let value = GRAIN_MATRIX[row + (x & 3) as usize];
-                let (color, weight) = match value >= 0.0 {
-                    true => (Color::WHITE, value),
-                    false => (Color::BLACK, -value),
-                };
-                let alpha = f64::from(amount * weight);
-                self.paint_px(x, y, color.with_alpha(alpha), coverage);
             }
         }
     }
@@ -1118,14 +1055,6 @@ impl Canvas {
         }
     }
 
-    /// 用另一块同尺寸画布整块覆盖本画布（替换，不是叠加）。
-    ///
-    /// 用于「预烘好的背景」：整窗玻璃这类尺寸不变、内容也不变的底图
-    /// 每帧只需一次整块拷贝，不必重新算渐变、雾面和颗粒。
-    ///
-    /// 必须是替换：每帧都往同一块画布上重画，若按 alpha 叠加，玻璃就会
-    /// 一帧比一帧更厚，入场淡入期间肉眼可见地越变越深。整块画布的不透明度
-    /// 直接乘在源像素上，淡入淡出的正是这块底图本身。
     /// 垂直缩放贴图：源与目标的水平范围必须 1:1（整行一一对应）。
     ///
     /// 翻页动画里卡片只沿垂直方向压缩，水平像素完全对齐。用通用逐像素
@@ -1179,6 +1108,14 @@ impl Canvas {
         self.add_damage(dst);
     }
 
+    /// 用另一块同尺寸画布整块覆盖本画布（替换，不是叠加）。
+    ///
+    /// 用于「预烘好的背景」：整窗表面这类尺寸不变、内容也不变的底图
+    /// 每帧只需一次整块拷贝，不必重新逐像素重画。
+    ///
+    /// 必须是替换：每帧都往同一块画布上重画，若按 alpha 叠加，底图就会
+    /// 一帧比一帧更厚，入场淡入期间肉眼可见地越变越深。整块画布的不透明度
+    /// 直接乘在源像素上，淡入淡出的正是这块底图本身。
     pub fn copy_from(&mut self, source: &Canvas) {
         if source.width != self.width || source.height != self.height {
             return;
@@ -1470,15 +1407,6 @@ fn rounded_rect_distance(px: f32, py: f32, rect: Rect, radii: Radii) -> f32 {
     outside + dx.max(dy).min(0.0) - radius
 }
 
-/// 磨砂颗粒的 4×4 有序抖动矩阵，取值 -1..1。
-///
-/// Bayer 矩阵的取值分布均匀、没有可见的重复周期，用作颗粒比伪随机
-/// 更稳定：亮度均值严格为 0，叠上去不会让底色整体偏亮或偏暗。
-const GRAIN_MATRIX: [f32; 16] = [
-    -1.0, 0.0667, -0.7333, 0.3333, 0.6, -0.4667, 0.8667, -0.2, -0.6, 0.4667,
-    -0.8667, 0.2, 1.0, -0.0667, 0.7333, -0.3333,
-];
-
 /// 直角矩形在某一轴上「覆盖率恒为 1」的像素区间（左闭右开）。
 ///
 /// 覆盖率是 `0.5 + 距边界的距离`，像素中心只要离边界 0.5px 以上就已经
@@ -1758,7 +1686,7 @@ mod tests {
         assert_eq!(
             canvas.pixel(1, 1),
             [255, 0, 0, 128],
-            "每帧都往同一块画布上重画，拷贝必须替换，否则玻璃会一帧比一帧厚"
+            "每帧都往同一块画布上重画，拷贝必须替换，否则底图会一帧比一帧厚"
         );
     }
 

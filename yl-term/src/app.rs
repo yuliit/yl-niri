@@ -17,7 +17,6 @@ use yl_core::generated::TermFile;
 use yl_core::keymap::{self, NamedKey};
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
-use yl_ui::style::{WINDOW_ALPHA, WINDOW_GRAIN};
 use yl_ui::{
     chrome, icon, load_config, load_term, radius_all, text_engine_for, widget,
     Canvas, Chrome, ChromeScene, ChromeSpec, Color, FeedbackSet, Frame,
@@ -229,7 +228,7 @@ impl Term {
         args: Vec<String>,
     ) -> Result<Self, String> {
         let palette = Palette::from(&file.colors, file.opacity);
-        let tokens = Tokens::from_term(&file.colors, file.opacity);
+        let tokens = Tokens::from_term(&file.colors);
         let scale = TypeScale::from_base(file.font_size);
         let motion = MotionSpec::from_config(&load_config().motion);
         let scrollback = file.scrollback as usize;
@@ -271,7 +270,7 @@ impl Term {
     fn reload(&mut self) {
         self.file = load_term();
         self.palette = Palette::from(&self.file.colors, self.file.opacity);
-        self.tokens = Tokens::from_term(&self.file.colors, self.file.opacity);
+        self.tokens = Tokens::from_term(&self.file.colors);
         self.scale = TypeScale::from_base(self.file.font_size);
         self.relayout_needed = true;
     }
@@ -896,16 +895,9 @@ impl Term {
             self.relayout(bounds, &mut frame.text, renderer);
         }
         let Frame { canvas, text, .. } = frame;
-        // 整窗与其它组件是同一块磨砂玻璃：先清成透明，再铺半透明渐变与颗粒。
-        // 桌面壁纸从窗口后面透出来，终端不再是贴在壁纸上的一块纯色胶片。
+        // 整窗与其它组件共用同一块实心 M3 表面，终端不再是贴在壁纸上的胶片。
         canvas.clear(Color::TRANSPARENT);
-        widget::window_glass(
-            canvas,
-            bounds,
-            &self.tokens,
-            WINDOW_ALPHA,
-            WINDOW_GRAIN,
-        );
+        widget::window_glass(canvas, bounds, &self.tokens);
 
         let rects = self.rects.clone();
         let active = self.active;

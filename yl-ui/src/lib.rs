@@ -34,7 +34,6 @@ pub use motion::{
 pub use paint::{Canvas, Color, FrameUpload};
 pub use style::{
     Elevation, InteractionState, Shadow, Shape, Spacing, Tokens, TypeScale,
-    CHIP_ALPHA, PLATE_ALPHA, WINDOW_ALPHA, WINDOW_GRAIN,
 };
 pub use text::{Layout, LayoutItem, TextEngine};
 pub use widget::{ButtonVariant, WidgetState};
@@ -339,14 +338,7 @@ mod probe {
         let t = Instant::now();
         for _ in 0..rounds {
             canvas.clear(Color::TRANSPARENT);
-            widget::glass(
-                &mut canvas,
-                rect,
-                &tokens,
-                28.0,
-                tokens.surface.with_alpha(0.92),
-                0.10,
-            );
+            widget::glass(&mut canvas, rect, 28.0, tokens.surface);
         }
         eprintln!("panel glass: {:?}", t.elapsed() / rounds);
 

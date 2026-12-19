@@ -147,7 +147,7 @@ fn render_layout(out: &mut String, input: &RenderInput<'_>) {
     // 这里刻意不写 `prefer-no-csd`：yl 组件自己画标题栏，但 niri 不画服务端
     // 装饰，一旦让客户端也放弃 CSD，Alacritty 这类依赖装饰的终端就既没有标题栏
     // 也没有关闭按钮，只能靠快捷键关窗。保留默认的 CSD 偏好，外部应用各自画
-    // 自己的关闭按钮；玻璃透壁纸只由 `draw-border-with-background false` 负责。
+    // 自己的关闭按钮；窗口背景只由 `draw-border-with-background false` 负责。
     let _ = writeln!(out, "layout {{");
     let _ = writeln!(out, "    gaps {}", cfg.layout.gaps);
     let _ = writeln!(
@@ -305,9 +305,12 @@ fn render_window_rules(out: &mut String, input: &RenderInput<'_>) {
     );
     let _ = writeln!(
         out,
-        "    // 半透明窗口会把这层颜色透上来，桌面壁纸就被一块亮板盖住了。"
+        "    // 半透明窗口会把这层颜色透上来，窗口底色就被一块亮板盖住了。"
     );
-    let _ = writeln!(out, "    // 改成只沿窗口外沿描边，玻璃才真的透出壁纸。");
+    let _ = writeln!(
+        out,
+        "    // 改成只沿窗口外沿描边，窗口才按自己的表面色呈现。"
+    );
     let _ = writeln!(out, "    draw-border-with-background false");
     let _ = writeln!(out, "}}");
     out.push('\n');

@@ -28,7 +28,6 @@ use yl_wayland::{
     SurfaceId,
 };
 
-use crate::paint::CARD_ALPHA;
 use crate::stack::Stack;
 
 /// 轮询上限：IPC 指令与总线事件都是异步来的，超时太长会拖慢热重载。
@@ -70,7 +69,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let mut file = load_notify();
-    let mut tokens = Tokens::from_notify(&file.colors, CARD_ALPHA);
+    let mut tokens = Tokens::from_notify(&file.colors);
 
     let mut app = App::connect().map_err(|error| error.to_string())?;
     let listener = Listener::spawn(Component::Notify);
@@ -118,7 +117,7 @@ fn run() -> Result<(), String> {
                 ComponentRequest::Reload => {
                     let old_position = file.position.clone();
                     file = load_notify();
-                    tokens = Tokens::from_notify(&file.colors, CARD_ALPHA);
+                    tokens = Tokens::from_notify(&file.colors);
                     // 动效参数也跟着配置走，重载后从静止重新开始，避免旧进度残留。
                     feedback = FeedbackSet::new(MotionSpec::from_config(
                         &load_config().motion,
