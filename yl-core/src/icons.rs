@@ -143,7 +143,8 @@ pub fn is_terminal(app_id: &str) -> bool {
 /// 入参既可以是窗口的 `app_id`（如 `yl-music`），也可以是启动器条目的文件名
 /// 主干（如 `yl-calendar`）——两者对套件组件是同一套命名。
 pub fn builtin(app_id: &str) -> Option<&'static str> {
-    const TABLE: [(&str, &str); 13] = [
+    const TABLE: [(&str, &str); 14] = [
+        ("yl-launcher", "launcher"),
         ("yl-term", "terminal"),
         ("yl-files", "files"),
         ("yl-note", "note"),
@@ -360,6 +361,7 @@ mod tests {
         // 套件组件的 `.desktop` 文件名主干就是窗口的 `app_id`，两个入口都得
         // 命中同一张表，否则启动器里有图标、状态栏里还是「Y」。
         for (app_id, glyph) in [
+            ("yl-launcher", "launcher"),
             ("yl-term", "terminal"),
             ("yl-files", "files"),
             ("yl-note", "note"),

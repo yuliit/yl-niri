@@ -1,4 +1,4 @@
-//! 提示符：把「当前目录有几层」画成一行带层级分隔的彩色路径。
+//! 提示符：`用户名@主机名` + 一行带层级分隔的彩色路径。
 //!
 //! 终端本身不产生提示符——提示符是 shell 打印的字节，终端只负责画像素。
 //! 所以这里走「终端生成 rc 脚本、启动 shell 时注入」的路子：用户不需要装
@@ -51,9 +51,24 @@ if [[ $- == *i* ]]; then
     local o='\[' c='\]'
     local dim='\e[38;5;247m' sep='\e[38;5;242m' cur='\e[1;38;5;45m'
     local gitc='\e[38;5;141m' okc='\e[38;5;42m' badc='\e[38;5;203m'
-    local out='' br='' mark
+    local out='' br='' mark who wc head
 
     [[ -n $YL_PROMPT_WIDTH ]] && budget=$YL_PROMPT_WIDTH
+
+    # 开头照 bash 原生 PS1 的 `\u@\h` 显示「用户名@主机名」：用户看惯了这一
+    # 行，少了它就分不清当前是哪个账号、哪台机器。用户名与主机名都取 bash
+    # 自带的变量，依旧零 fork；主机名去掉 `.domain` 后缀，免得白占宽度。
+    who=${USER:-$LOGNAME}
+    if [[ -n $who && -n $HOSTNAME ]]; then
+      who="${who}@${HOSTNAME%%.*}"
+    fi
+    wc=$dim
+    (( EUID == 0 )) && wc=$badc
+    # 用户名占掉的宽度从路径预算里扣掉，整行才仍然一屏放得下。
+    if [[ -n $who ]]; then
+      budget=$(( budget - ${#who} - 1 ))
+      (( budget < 12 )) && budget=12
+    fi
 
     if [[ $path == "$home" ]]; then
       shown='~'
@@ -122,7 +137,9 @@ if [[ $- == *i* ]]; then
 
     mark="${o}${okc}${c}"
     (( st != 0 )) && mark="${o}${badc}${c}"
-    PS1="${out}${br} ${mark}❯ ${o}\e[0m${c}"
+    head=''
+    [[ -n $who ]] && head="${o}${wc}${c}${who} "
+    PS1="${head}${out}${br} ${mark}❯ ${o}\e[0m${c}"
   }
 
   # 保留 /etc/bash.bashrc 等已经注册的 PROMPT_COMMAND（标题上报），并让
@@ -217,6 +234,13 @@ mod tests {
         assert!(RC.contains("PROMPT_COMMAND"));
         assert!(!RC.contains("$(git"), "提示符里不能起子进程");
         assert!(!RC.contains("`git"));
+    }
+
+    #[test]
+    fn script_shows_user_and_host_like_bash_ps1() {
+        assert!(RC.contains("${USER:-$LOGNAME}"), "提示符要带用户名");
+        assert!(RC.contains("${HOSTNAME%%.*}"), "主机名要显示且去掉域名后缀");
+        assert!(RC.contains("EUID == 0"), "root 要能看出来");
     }
 
     #[test]

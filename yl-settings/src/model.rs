@@ -31,6 +31,12 @@ pub enum PageIcon {
 pub enum Kind {
     /// 布尔开关。
     Toggle,
+    /// 开关：界面上是滑块，落盘却是一个非布尔的字面量。
+    ///
+    /// 用于「一个开关控制多值键」的场景，例如 `bar.dock`：开写 `on`
+    /// （`always`），关写 `off`（`hidden`）；读的时候只要不是 `off`
+    /// 就算开，`autohide` 之类的中间态因此不会被误判成关。
+    Switch { on: &'static str, off: &'static str },
     /// 整数滑块。
     Int { min: i64, max: i64, step: i64 },
     /// 浮点滑块。
@@ -168,6 +174,7 @@ pub fn read(text: &str, row: &Row) -> Value {
     let raw = toml_patch::get_raw(text, row.section, row.key);
     match row.kind {
         Kind::Toggle => Value::Bool(raw.as_deref() == Some("true")),
+        Kind::Switch { off, .. } => Value::Bool(raw.as_deref() != Some(off)),
         Kind::Int { min, .. } => {
             let value = raw.and_then(|v| v.parse::<i64>().ok()).unwrap_or(min);
             Value::Number(value as f64)
@@ -193,6 +200,10 @@ pub fn apply(text: &str, row: &Row, value: &Value) -> String {
     match (row.kind, value) {
         (Kind::Toggle, Value::Bool(on)) => {
             toml_patch::set_bool(text, row.section, row.key, *on)
+        }
+        (Kind::Switch { on, off }, Value::Bool(enabled)) => {
+            let literal = if *enabled { on } else { off };
+            toml_patch::set_str(text, row.section, row.key, literal)
         }
         (Kind::Int { min, max, .. }, Value::Number(number)) => {
             let clamped = (*number as i64).clamp(min, max);
@@ -440,11 +451,24 @@ pub static PAGES: &[Page] = &[
                 hint: "关闭后只显示到分钟",
                 kind: Kind::Toggle,
             },
+            // 下面两行读的是同一个 `bar.dock`：开关只管「开 / 关」，
+            // 方式负责在开着的时候区分常驻与自动隐藏。改任意一行，
+            // `refresh` 都会把同一个键的最新值同步给另一行。
             Row {
                 section: "bar",
                 key: "dock",
-                label: "任务栏停靠",
-                hint: "always 常驻，autohide 自动隐藏",
+                label: "显示任务栏",
+                hint: "关闭后 Dock 立刻退出，下次登录也不再启动",
+                kind: Kind::Switch {
+                    on: "always",
+                    off: "hidden",
+                },
+            },
+            Row {
+                section: "bar",
+                key: "dock",
+                label: "停靠方式",
+                hint: "常驻会预留一条工作区，自动隐藏滑到底边才出现",
                 kind: Kind::Choice {
                     options: &["always", "autohide", "hidden"],
                     labels: &["常驻", "自动隐藏", "隐藏"],
@@ -1145,6 +1169,41 @@ clock_seconds = false
         assert_eq!(read(&text, &row), Value::Bool(true));
         assert!(text.contains("clock_seconds = true"));
         assert!(text.contains("# 手写内容"));
+    }
+
+    #[test]
+    fn switch_reads_only_off_literal_as_off() {
+        let row = row(
+            "bar",
+            "dock",
+            Kind::Switch {
+                on: "always",
+                off: "hidden",
+            },
+        );
+        // 缺省即开；只有 `hidden` 算关，`autohide` 之类的中间态仍是开。
+        assert_eq!(read("", &row), Value::Bool(true));
+        assert_eq!(read("[bar]\ndock = \"autohide\"", &row), Value::Bool(true));
+        assert_eq!(read("[bar]\ndock = \"hidden\"", &row), Value::Bool(false));
+        let off =
+            apply("[bar]\ndock = \"autohide\"", &row, &Value::Bool(false));
+        assert!(off.contains("dock = \"hidden\""));
+        assert_eq!(read(&off, &row), Value::Bool(false));
+        let on = apply(&off, &row, &toggle(&Value::Bool(false)));
+        assert!(on.contains("dock = \"always\""));
+        assert_eq!(read(&on, &row), Value::Bool(true));
+    }
+
+    #[test]
+    fn bar_page_pairs_dock_switch_with_mode_choice() {
+        let page = &PAGES[page_index("bar").expect("状态栏页必须存在")];
+        let mut rows = page.rows.iter().filter(|row| row.key == "dock");
+        let switch = rows.next().expect("要有任务栏开关");
+        assert!(matches!(switch.kind, Kind::Switch { .. }));
+        let mode = rows.next().expect("要有停靠方式");
+        assert!(matches!(mode.kind, Kind::Choice { .. }));
+        // 两行读的是同一个键，多一行就说明有重复定义。
+        assert!(rows.next().is_none(), "同一个 dock 键只应有两行");
     }
 
     #[test]

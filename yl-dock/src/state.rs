@@ -1,6 +1,6 @@
 //! Dock 的状态：应用清单、指针位置与反馈动画。
 //!
-//! 指针位置存两份：离散的图标下标（`hover`，给悬停高亮和名字标签用）与
+//! 指针位置存两份：离散的图标下标（`hover`，给悬停高亮用）与
 //! 连续的横向坐标（`pointer`，给手风琴放大用）。放大只认坐标：下标会随
 //! 图标个数变化、也会按格子离散跳变，拿它驱动放大就会抖。清单变短时顺带
 //! 把越界的下标清掉，避免悬停高亮指向一个已经不存在的槽位。
@@ -83,7 +83,10 @@ impl DockState {
         if self.press.is_some_and(|index| index >= self.apps.len()) {
             self.press = None;
         }
-        if self.launch.as_ref().is_some_and(|launch| launch.index >= self.apps.len())
+        if self
+            .launch
+            .as_ref()
+            .is_some_and(|launch| launch.index >= self.apps.len())
         {
             self.launch = None;
         }
@@ -199,12 +202,6 @@ impl DockState {
             _ => 0.0,
         }
     }
-
-    /// 悬停标签要显示的名字。
-    pub fn hovered_name(&self) -> Option<&str> {
-        let index = self.hover?;
-        self.apps.get(index).map(|app| app.name.as_str())
-    }
 }
 
 #[cfg(test)]
@@ -217,6 +214,7 @@ mod tests {
             name: app_id.to_string(),
             builtin: None,
             args: Vec::new(),
+            exec: Vec::new(),
             windows: Vec::new(),
             focused: false,
         }
@@ -238,15 +236,6 @@ mod tests {
         state.set_apps(vec![app("a")]);
         assert_eq!(state.hover, None);
         assert_eq!(state.press, None);
-        assert_eq!(state.hovered_name(), None);
-    }
-
-    #[test]
-    fn hovered_name_follows_the_pointer() {
-        let mut state = DockState::new(MotionSpec::still());
-        state.set_apps(vec![app("a"), app("b")]);
-        state.set_hover(Some(1));
-        assert_eq!(state.hovered_name(), Some("b"));
     }
 
     #[test]
@@ -302,8 +291,10 @@ mod tests {
 
     #[test]
     fn launch_lift_peaks_then_lands() {
-        let mut state =
-            DockState::new(MotionSpec { animated: true, ..MotionSpec::still() });
+        let mut state = DockState::new(MotionSpec {
+            animated: true,
+            ..MotionSpec::still()
+        });
         state.set_apps(vec![app("a"), app("b")]);
         assert!(state.launch(1));
         let mut now = Instant::now();

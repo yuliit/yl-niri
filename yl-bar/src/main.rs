@@ -34,10 +34,13 @@ use std::time::{Duration, Instant};
 use yl_core::audio;
 use yl_core::generated::BarFile;
 use yl_core::icons;
+use yl_core::keymap::{self, NamedKey};
 use yl_core::niri::{self, Window};
 use yl_ipc::transport::Listener;
 use yl_ipc::{Anchor, Component, ComponentRequest};
-use yl_ui::{load_bar, load_config, text_engine, Frame, MotionSpec, Tokens};
+use yl_ui::{
+    load_bar, load_config, text_engine, Frame, FrameUpload, MotionSpec, Tokens,
+};
 use yl_wayland::{
     App, Event, InputEvent, LayerOptions, PointerButton, SurfaceId,
     WorkspaceInfo,
@@ -57,8 +60,12 @@ const ANIM_WAIT_MS: u32 = 16;
 const ACTION_SETTLE_MS: u64 = 12;
 /// 滚轮一格调整的音量百分比。
 const VOLUME_STEP: i32 = 5;
-/// 时钟岛屿脏区向外多留的边距，盖住圆角与投影溢出。
-const CLOCK_DAMAGE_MARGIN: f32 = 6.0;
+/// 窗口列表的采样间隔。
+///
+/// 指针划过状态栏时主循环每一帧都会走一遍，若每次都去问 niri，两次 socket
+/// 往返加一次 JSON 解析就成了悬停反馈的延迟来源。窗口列表本身变得不快，
+/// 隔这么久看一眼足够。
+const WINDOW_SAMPLE_MS: u64 = 250;
 /// 单帧最长等待：系统托盘的图标随时可能变化，最多等这么久就要看一眼。
 const SAMPLE_WAIT_MS: u32 = 1000;
 /// 内置图标的采样间隔：`wpctl` 每次调用都是一次进程启动，不必每秒都问。
@@ -92,6 +99,12 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
+    // 标准路径已被另一个状态栏实例占用：直接退出。两条栏各自建 layer 会
+    // 叠在一起，点哪条都不确定，还会让「点了没反应」看起来像程序坏了。
+    let listener = Listener::spawn(Component::Bar);
+    if !listener.listening() {
+        return Ok(());
+    }
     let mut bar = load_bar();
     let mut tokens =
         Tokens::from_bar(&bar.colors, bar.bar_alpha, bar.chip_alpha);
@@ -99,7 +112,6 @@ fn run() -> Result<(), String> {
 
     let mut app = App::connect().map_err(|error| error.to_string())?;
     let mut surface = create_layer(&mut app, &bar)?;
-    let listener = Listener::spawn(Component::Bar);
     app.set_wake_fd(listener.wake_fd());
 
     let tray = Tray::spawn();
@@ -109,6 +121,12 @@ fn run() -> Result<(), String> {
     // 窗口胶囊的应用图标：按 app_id 缓存，只在窗口列表变化时查一次表。
     let mut window_icons = icons::Cache::new(paint::WINDOW_ICON as u32);
     let mut frame: Option<Frame> = None;
+    // 整条状态栏每帧都重画，但真正变的往往只有时钟或某个图标：走增量提交，
+    // 只把变化的那几行换序并写进共享内存。
+    let mut upload = FrameUpload::new();
+    // 窗口胶囊的数据源。按 `WINDOW_SAMPLE_MS` 节流，不必每帧都问 niri。
+    let mut windows_cache: Vec<Window> = niri::windows().unwrap_or_default();
+    let mut windows_sampled = Instant::now();
     // 应用托盘浮层：没展开时不存在，展开时自带一块 layer 表面与一份画布。
     let mut flyout: Option<Flyout> = None;
     // 浮层自己要不要重画。和状态栏的 `dirty` 分开：两块表面各画各的，
@@ -130,15 +148,10 @@ fn run() -> Result<(), String> {
         };
         // 托盘图标来自别的进程，等太久就会「注册了却看不见」。
         let wait = wait.min(SAMPLE_WAIT_MS);
-        // 浮层正在动（反馈动画或收起倒计时）时也要按帧醒着：否则指针离开
-        // 之后那一下要等满一秒才被处理，浮层会明显「挂」在那里。
+        // 浮层正在做反馈动画时按帧醒着，否则动画会一格一格地跳。
         let wait = match flyout.as_ref() {
             Some(open) if open.is_animating() => wait.min(ANIM_WAIT_MS),
-            Some(open) => match open.leave_remaining() {
-                Some(ms) => wait.min((ms as u32).max(1)),
-                None => wait,
-            },
-            None => wait,
+            _ => wait,
         };
         let events = app.pump(wait).map_err(|error| error.to_string())?;
 
@@ -176,6 +189,7 @@ fn run() -> Result<(), String> {
                     ));
                     layout = None;
                     painted = None;
+                    upload = FrameUpload::new();
                     dirty = true;
                     // 绑定协议时合成器已经把工作区发过来了，这里顺手补一次
                     // 快照，避免重建表面后短暂显示空的中岛。
@@ -207,13 +221,30 @@ fn run() -> Result<(), String> {
                         dirty |= state.set_tray_open(false);
                     }
                 }
-                // 浮层被点过之后，点别处会来这一条：Win11 也是这么收的。
+                // 浮层拿到键盘焦点：从这一刻起「焦点被拿走」才是用户操作。
+                Event::FocusGained { id }
+                    if flyout
+                        .as_ref()
+                        .is_some_and(|open| open.surface == *id) =>
+                {
+                    if let Some(open) = flyout.as_mut() {
+                        open.focused = true;
+                    }
+                }
+                // 用户点到别处，键盘焦点被别的窗口拿走：等价于 macOS 弹层
+                // resign key window，这时收起。还没拿到焦点时的 `FocusLost`
+                // 只是映射阶段的重分配噪声，不能当用户操作。
                 Event::FocusLost { id }
                     if flyout
                         .as_ref()
                         .is_some_and(|open| open.surface == *id) =>
                 {
-                    dirty |= close_tray(&mut app, &mut flyout, &mut state);
+                    if flyout
+                        .as_mut()
+                        .is_some_and(|open| std::mem::take(&mut open.focused))
+                    {
+                        dirty |= close_tray(&mut app, &mut flyout, &mut state);
+                    }
                 }
                 Event::Input { id, event } if *id == surface => {
                     let effect = on_input(
@@ -250,6 +281,22 @@ fn run() -> Result<(), String> {
                             - Duration::from_millis(TRAY_SAMPLE_MS);
                     }
                 }
+                // 浮层上的 Esc 收起：macOS 的弹层同样由 Esc 关闭，而浮层
+                // 独占键盘，所以这条按键确实落在它身上。
+                Event::Input {
+                    id,
+                    event:
+                        InputEvent::Key {
+                            code,
+                            pressed: true,
+                        },
+                } if flyout
+                    .as_ref()
+                    .is_some_and(|open| open.surface == *id)
+                    && keymap::named(*code) == Some(NamedKey::Escape) =>
+                {
+                    dirty |= close_tray(&mut app, &mut flyout, &mut state);
+                }
                 Event::Input { id, event } => {
                     if let Some(open) =
                         flyout.as_mut().filter(|open| open.surface == *id)
@@ -262,12 +309,6 @@ fn run() -> Result<(), String> {
         }
         if closed {
             return Ok(());
-        }
-
-        // 指针离开浮层超过宽限期就收起。浮层用 `OnDemand` 键盘，还没被点过
-        // 时根本不会有焦点变化，这条兜底路径是它「自己消失」的唯一办法。
-        if flyout.as_ref().is_some_and(Flyout::leave_expired) {
-            dirty |= close_tray(&mut app, &mut flyout, &mut state);
         }
 
         // 推进一帧反馈动画；收敛后返回 false，下一轮就不再请求帧。
@@ -285,12 +326,17 @@ fn run() -> Result<(), String> {
         let tray_items = tray_row(&builtins);
         // 唤醒后再读时间：读到的是即将显示的那一秒，而不是等待之前的那一秒。
         let now = clock::local_now();
+        if windows_sampled.elapsed() >= Duration::from_millis(WINDOW_SAMPLE_MS)
+        {
+            windows_sampled = Instant::now();
+            windows_cache = niri::windows().unwrap_or_default();
+        }
         let current = Painted {
             width: frame.canvas.width(),
             height: frame.canvas.height(),
             clock: now.format(bar.clock_seconds),
             battery: power::read(),
-            windows: niri::windows().unwrap_or_default(),
+            windows: windows_cache.clone(),
             workspaces: state.workspaces.clone(),
             tray: tray_items,
             tray_icons: state.tray_icons.clone(),
@@ -317,40 +363,19 @@ fn run() -> Result<(), String> {
             state.set_window_icons(window_icons.images(&app_ids));
         }
         state.set_tray(current.tray.clone());
-        // 只有秒数变了才值得收窄脏区：其余字段一变，整条状态栏都可能要重画。
-        let clock_only = !dirty
-            && !animating
-            && painted.as_ref().is_some_and(|old| {
-                old.width == current.width
-                    && old.height == current.height
-                    && old.clock != current.clock
-                    && old.battery == current.battery
-                    && old.windows == current.windows
-                    && old.workspaces == current.workspaces
-                    && old.tray == current.tray
-                    && old.tray_icons == current.tray_icons
-            });
-        let previous = layout.take();
         layout = Some(paint::draw(frame, &bar, &state));
-        let pixels = frame.to_argb8888();
-        let damage = match (clock_only, previous.as_ref(), layout.as_ref()) {
-            (true, Some(old), Some(new)) => {
-                let margin = CLOCK_DAMAGE_MARGIN;
-                Some(layout::union_damage(
-                    layout::clock_damage(old, margin),
-                    layout::clock_damage(new, margin),
-                ))
-            }
-            _ => None,
-        };
-        app.commit_frame_damaged(
-            surface,
-            &pixels,
-            current.width,
-            current.height,
-            damage,
-        )
-        .map_err(|error| error.to_string())?;
+        // 增量提交自己就能算出精确的变化区域，比按「只变了时钟」去猜脏区更准：
+        // 时钟跳字时提交的宽度正好是那几位数字。
+        if let Some(area) = upload.update(&frame.canvas) {
+            app.commit_frame_incremental(
+                surface,
+                upload.pixels(),
+                current.width,
+                current.height,
+                area.to_area(),
+            )
+            .map_err(|error| error.to_string())?;
+        }
 
         // 浮层单独一块表面，各画各的：状态栏重画不代表浮层要重画，反过来
         // 也一样，共用一张画布只会互相带着闪。
@@ -423,6 +448,7 @@ fn on_input(
                 ..Effect::default()
             }
         }
+        InputEvent::PointerEnter { .. } => Effect::default(),
         InputEvent::PointerLeave => {
             let hover = state.set_hover(None);
             let press = state.set_press(None);
@@ -450,6 +476,10 @@ fn on_input(
             }
             PointerButton::Left => {
                 let region = region_at(*x, *y);
+                eprintln!(
+                    "[yl-bar][trace] 左键{}：{region:?}，坐标 {x},{y}",
+                    if *pressed { "按下" } else { "松开" }
+                );
                 if *pressed {
                     return Effect {
                         dirty: state.set_press(region),
@@ -645,7 +675,7 @@ fn panel_anchor(
 
 /// 右键动作：窗口胶囊关窗，音量图标切麦克风静音。
 ///
-/// 左键点胶囊是「切到该窗口」，右键才是「关掉它」，和 Win11 任务栏的语义
+/// 左键点胶囊是「切到该窗口」，右键才是「关掉它」，与任务栏的通用语义
 /// 一致。这条路径也是没有标题栏时的兜底：客户端不画 CSD（比如只认 CSD 的
 /// 终端被要求无装饰）时，状态栏仍然能把窗口关掉，不用记快捷键。
 ///
@@ -686,9 +716,9 @@ fn app_indices(icons: &[tray::Icon], builtins: &[TrayItem]) -> Vec<usize> {
 /// 右岛这一排图标：托盘箭头打头，内置图标按模块顺序跟在后面。
 ///
 /// 第三方图标不占状态栏：右岛只放一个折叠箭头，点开才看得到图标。箭头
-/// 常驻不隐藏——Win11 的「隐藏图标」按钮也一直在，不该因为此刻还没有应用
-/// 注册就让入口凭空消失。它排在最左一格（最靠中岛的那端），之后才是
-/// 输入法、音量、网络、蓝牙，电量固定在整排最右。
+/// 常驻不隐藏——它是这个浮层的固定入口，不该因为此刻还没有应用注册就让
+/// 入口凭空消失。它排在最左一格（最靠中岛的那端），之后才是输入法、
+/// 音量、网络、蓝牙，电量固定在整排最右。
 fn tray_row(builtins: &[TrayItem]) -> Vec<TrayItem> {
     let mut items = Vec::with_capacity(builtins.len() + 1);
     items.push(TrayItem {
@@ -803,6 +833,9 @@ fn on_flyout_input(open: &mut Flyout, event: &InputEvent, tray: &Tray) -> bool {
 
 /// 拉起面板视图；带锚点时贴着被点的图标弹出。
 fn open_panel(view: &str, anchor: Option<Anchor>) {
+    // 入口这一侧也留痕：面板日志里没有「收到指令」时，要靠它判断点击到底
+    // 有没有走到这里，还是卡在了 spawn / IPC 之间。
+    eprintln!("[yl-bar][trace] 点击入口 → {view}，锚点={anchor:?}");
     let Some(binary) = sibling("yl") else {
         eprintln!("[yl-bar] 未找到 yl 命令，无法唤起 {view}");
         return;
@@ -866,7 +899,7 @@ fn spawn_quiet(binary: &std::path::Path, args: &[&str], label: &str) {
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::inherit())
         .spawn();
     match spawned {
         Ok(mut child) => {

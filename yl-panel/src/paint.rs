@@ -15,8 +15,11 @@ use yl_ui::{
 
 use crate::desktop::AppEntry;
 use crate::layout;
+use crate::net::Interface;
 use crate::quick::{Action, Quick};
-use crate::view::{AudioState, NetEdit, NetStage, Panel, View, WifiEdit};
+use crate::view::{
+    AudioState, IpMode, NetEdit, NetField, NetStage, Panel, View, WifiEdit,
+};
 
 /// 底板不透明度。面板是浮在桌面上的独立玻璃，与整窗组件用同一个透光度：
 /// 桌面壁纸要能从面板后面透出来。
@@ -115,6 +118,7 @@ pub fn draw(
             shape,
             scale,
             &panel.audio,
+            panel.audio_loading,
             rows,
             notice,
         ),
@@ -503,7 +507,8 @@ fn draw_clipboard(
         panel.caret_on,
     );
 
-    let row_rects = layout::result_rows(clipboard.hits.len(), clipboard.offset as f32);
+    let row_rects =
+        layout::result_rows(clipboard.hits.len(), clipboard.offset as f32);
     if row_rects.is_empty() {
         let (title, hint) = match &clipboard.error {
             Some(error) => ("剪贴板不可用", error.as_str()),
@@ -795,14 +800,7 @@ fn draw_start(
         }
         (_, true) => {
             let trailing = format!("共 {} 项", start.hits.len());
-            draw_start_head(
-                canvas,
-                text,
-                tokens,
-                scale,
-                "搜索结果",
-                &trailing,
-            );
+            draw_start_head(canvas, text, tokens, scale, "搜索结果", &trailing);
             draw_start_results(
                 canvas, text, tokens, shape, scale, panel, entries, rows,
             );
@@ -877,10 +875,8 @@ fn draw_start_results(
         );
         return;
     }
-    let gutter = layout::scroll_gutter_for(
-        start.hits.len(),
-        layout::START_VISIBLE_ROWS,
-    );
+    let gutter =
+        layout::scroll_gutter_for(start.hits.len(), layout::START_VISIBLE_ROWS);
     canvas.set_clip(Some(area));
     for (position, row) in row_rects.iter().enumerate() {
         let index = start.offset() + position;
@@ -995,20 +991,16 @@ fn draw_start_tile(
     let label_h = scale.line_height(label_size, false);
     let group_h = icon_side + 6.0 + label_h;
     let top = rect.y + (rect.h - group_h) * 0.5;
-    let icon_rect = Rect::new(
-        rect.center_x() - icon_side * 0.5,
-        top,
-        icon_side,
-        icon_side,
-    );
+    let icon_rect =
+        Rect::new(rect.center_x() - icon_side * 0.5, top, icon_side, icon_side);
 
     let stem = entry
         .source
         .file_stem()
         .and_then(|name| name.to_str())
         .and_then(yl_core::icons::builtin);
-    let drawn = stem
-        .is_some_and(|name| icon::builtin(canvas, icon_rect, name, fg));
+    let drawn =
+        stem.is_some_and(|name| icon::builtin(canvas, icon_rect, name, fg));
     if !drawn {
         // 没有内置图标的应用走首字母头像，与启动器里的回落完全一致。
         let seed = entry.name.chars().count();
@@ -1020,13 +1012,7 @@ fn draw_start_tile(
             .next()
             .map(|ch| ch.to_uppercase().to_string())
             .unwrap_or_default();
-        text.draw_centered(
-            canvas,
-            &initial,
-            icon_rect,
-            scale.title,
-            avatar_fg,
-        );
+        text.draw_centered(canvas, &initial, icon_rect, scale.title, avatar_fg);
     }
 
     let label_rect = Rect::new(
@@ -1073,7 +1059,13 @@ fn draw_start_footer(
         (power.x - 10.0 - name_x).max(0.0),
         footer.h,
     );
-    text.draw_ellipsized(canvas, name, name_rect, scale.title, tokens.on_surface);
+    text.draw_ellipsized(
+        canvas,
+        name,
+        name_rect,
+        scale.title,
+        tokens.on_surface,
+    );
 
     // 电源按钮：菜单展开时用主色容器标出「已经点开了」，再点一次收起。
     if power_open {
@@ -1157,6 +1149,7 @@ fn draw_audio(
     shape: Shape,
     scale: TypeScale,
     audio: &AudioState,
+    loading: bool,
     rows: &FeedbackSet,
     notice: Option<&str>,
 ) {
@@ -1213,8 +1206,13 @@ fn draw_audio(
         text.draw_ellipsized(canvas, &label, value, scale.title, color);
     }
 
-    // 说明行：动作结果优先，静默时说明这一页能做什么。
-    let hint = notice.unwrap_or("点滑块跳转 · 滚轮微调 · 点左侧图标切换静音");
+    // 说明行：动作结果优先；刚打开、状态还没采回来时说一声在读，
+    // 否则两行「—」会让人以为音频服务没起来。
+    let hint = match (loading, notice) {
+        (true, _) => "正在读取音频设备…",
+        (false, Some(notice)) => notice,
+        (false, None) => "点滑块跳转 · 滚轮微调 · 点左侧图标切换静音",
+    };
     text.draw_centered(
         canvas,
         hint,
@@ -1329,6 +1327,7 @@ fn draw_network(
                     shape,
                     scale,
                     edit,
+                    panel.net.interfaces.get(edit.iface),
                     panel.caret_on,
                     notice,
                 );
@@ -1382,7 +1381,11 @@ fn draw_network(
                 glyph,
                 tokens.on_surface_variant.with_alpha(0.6),
             );
-            let message = net.error.as_deref().unwrap_or("没有检测到网卡");
+            let message = match (panel.net_loading, net.error.as_deref()) {
+                (true, _) => "正在读取网络信息…",
+                (false, Some(error)) => error,
+                (false, None) => "没有检测到网卡",
+            };
             let text_x = glyph.right() + 16.0;
             let line_h = scale.line_height(scale.body, false);
             text.draw_ellipsized(
@@ -1753,10 +1756,11 @@ fn draw_wifi_form(
     );
 }
 
-/// 网络改地址表单：地址、前缀、网关三行输入 + 底部说明。
+/// IP 设置页：顶部网卡信息卡片、分配方式分段控件、字段行与底部说明。
 ///
-/// 选中字段用主色描边 + 淡主色底，未选中的字段退成普通表面色，一眼能看出
-/// 光标在哪一行；光标本身跟着文本末尾走，和搜索框是同一套画法。
+/// 照 Win11「编辑 IP 设置」的三段结构：先确认在改哪块网卡，再选自动还是
+/// 手动，最后才是具体的地址与 DNS。选中字段用主色描边 + 淡主色底，光标
+/// 跟着文本末尾走，和搜索框是同一套画法。
 #[allow(clippy::too_many_arguments)]
 fn draw_net_form(
     canvas: &mut Canvas,
@@ -1765,12 +1769,24 @@ fn draw_net_form(
     shape: Shape,
     scale: TypeScale,
     edit: &NetEdit,
+    iface: Option<&Interface>,
     caret_on: bool,
     notice: Option<&str>,
 ) {
-    let rows = layout::net_form_rows();
+    draw_net_form_head(canvas, text, tokens, shape, scale, iface);
+    draw_net_segment(canvas, text, tokens, shape, scale, edit);
+
+    let fields = edit.rows();
+    let rows = layout::net_form_rows(edit.mode);
     for (index, rect) in rows.iter().enumerate() {
-        let focused = index == edit.field;
+        // 第 0 行是分配方式，已经画成分段控件了，这里只画文本字段。
+        let Some(field) = fields.get(index) else {
+            break;
+        };
+        if *field == NetField::Mode {
+            continue;
+        }
+        let focused = *field == edit.field;
         let fill = match focused {
             true => tokens.primary.with_alpha(0.10),
             false => tokens.surface_container.with_alpha(0.30),
@@ -1788,19 +1804,19 @@ fn draw_net_form(
         );
 
         let label_x = rect.x + 18.0;
-        let label_w = 56.0;
+        let label_w = 96.0;
         let baseline = rect.center_y()
             + (text.ascent(scale.caption) - text.descent(scale.caption)) * 0.5;
         text.draw(
             canvas,
-            NetEdit::label(index),
+            field.label(),
             label_x,
             baseline,
             scale.caption,
             tokens.on_surface_variant.with_alpha(0.8),
         );
 
-        let value = edit.value(index);
+        let value = edit.value(*field);
         let value_x = label_x + label_w;
         let value_baseline = rect.center_y()
             + (text.ascent(scale.title) - text.descent(scale.title)) * 0.5;
@@ -1808,11 +1824,9 @@ fn draw_net_form(
             true => tokens.on_surface_variant.with_alpha(0.45),
             false => tokens.on_surface,
         };
-        let shown = match (value.is_empty(), index) {
-            (true, 0) => "例如 192.168.1.10",
-            (true, 1) => "例如 24",
-            (true, 2) => "可留空",
-            _ => value,
+        let shown = match value.is_empty() {
+            true => field.hint(),
+            false => value,
         };
         let used = text.draw(
             canvas,
@@ -1840,17 +1854,168 @@ fn draw_net_form(
         (Some(error), _) => (error.as_str(), tokens.error),
         (None, true) => ("已应用，网络已重新激活", tokens.primary),
         (None, false) => (
-            notice.unwrap_or("Enter 应用 · Esc 返回 · ↑↓ 切换字段"),
+            notice.unwrap_or("Enter 应用 · Esc 返回 · ↑↓ 切换行"),
             tokens.on_surface_variant.with_alpha(0.7),
         ),
     };
     text.draw_centered(
         canvas,
         hint,
-        layout::net_form_notice(),
+        layout::net_form_notice(edit.mode),
         scale.caption,
         color,
     );
+}
+
+/// 信息卡片：这一页改的是哪块网卡、现在是什么状态、手上是什么地址。
+///
+/// Win11 的编辑页顶部固定放这么一条，改错网卡是最常见的事故，得让它在
+/// 滚动范围之外一直可见。
+fn draw_net_form_head(
+    canvas: &mut Canvas,
+    text: &mut TextEngine,
+    tokens: &Tokens,
+    shape: Shape,
+    scale: TypeScale,
+    iface: Option<&Interface>,
+) {
+    let rect = layout::net_form_head();
+    canvas.fill_rounded_rect(
+        rect,
+        radius_all(shape.medium),
+        tokens.surface_container.with_alpha(0.45),
+    );
+    canvas.stroke_rounded_rect(
+        rect,
+        radius_all(shape.medium),
+        1.0,
+        tokens.outline.with_alpha(0.35),
+    );
+
+    let glyph = Rect::new(
+        rect.x + 18.0,
+        rect.center_y() - layout::NET_ICON * 0.5,
+        layout::NET_ICON,
+        layout::NET_ICON,
+    );
+    match iface {
+        Some(iface) => match iface.wireless {
+            true => icon::wifi(canvas, glyph, iface.level, tokens.on_surface),
+            false => icon::network(canvas, glyph, tokens.on_surface),
+        },
+        None => icon::network(canvas, glyph, tokens.outline),
+    }
+
+    let text_x = glyph.right() + 16.0;
+    let title_h = scale.line_height(scale.title, true);
+    let line_h = scale.line_height(scale.caption, false);
+    let top = rect.center_y() - (title_h + line_h + 2.0) * 0.5;
+    let right = rect.right() - 18.0;
+
+    let address = iface.and_then(|iface| iface.primary()).unwrap_or("无地址");
+    let address_w = text.measure(address, scale.body);
+    let address_rect = Rect::new(
+        (right - address_w).max(rect.center_x()),
+        top,
+        address_w.min(rect.w * 0.5),
+        title_h,
+    );
+    text.draw_ellipsized(
+        canvas,
+        address,
+        address_rect,
+        scale.body,
+        tokens.on_surface,
+    );
+
+    let left_w = (address_rect.x - text_x - 16.0).max(rect.w * 0.3);
+    let name = iface.map(|iface| iface.name.as_str()).unwrap_or("未知网卡");
+    text.draw_ellipsized(
+        canvas,
+        name,
+        Rect::new(text_x, top, left_w, title_h),
+        scale.title,
+        tokens.on_surface,
+    );
+
+    let state = match iface {
+        Some(iface) => format!(
+            "{} · {}",
+            match iface.wireless {
+                true => "无线",
+                false => "有线",
+            },
+            iface.connection.as_deref().unwrap_or("未连接"),
+        ),
+        None => String::from("连接信息不可用"),
+    };
+    text.draw_ellipsized(
+        canvas,
+        &state,
+        Rect::new(text_x, top + title_h + 2.0, left_w, line_h),
+        scale.caption,
+        tokens.on_surface_variant,
+    );
+}
+
+/// 分配方式分段控件：自动（DHCP）/ 手动，两段等宽、选中段高亮。
+///
+/// 光标停在「IP 分配」这一行时整块加主色描边，和下面字段行的选中样式
+/// 对齐；两段各自填底色，一眼能看出当前是自动还是手动。
+fn draw_net_segment(
+    canvas: &mut Canvas,
+    text: &mut TextEngine,
+    tokens: &Tokens,
+    shape: Shape,
+    scale: TypeScale,
+    edit: &NetEdit,
+) {
+    let seg = layout::net_form_segment();
+    let focused = edit.field == NetField::Mode;
+    canvas.fill_rounded_rect(
+        seg,
+        radius_all(shape.medium),
+        tokens.surface_container.with_alpha(0.30),
+    );
+    canvas.stroke_rounded_rect(
+        seg,
+        radius_all(shape.medium),
+        1.0,
+        match focused {
+            true => tokens.primary,
+            false => tokens.outline.with_alpha(0.45),
+        },
+    );
+
+    let active = edit.mode_index();
+    for (index, cell) in layout::net_segment_cells().iter().enumerate() {
+        let inset =
+            Rect::new(cell.x + 4.0, cell.y + 4.0, cell.w - 8.0, cell.h - 8.0);
+        let chosen = index == active;
+        if chosen {
+            canvas.fill_rounded_rect(
+                inset,
+                radius_all((shape.medium - 4.0).max(4.0)),
+                tokens.primary.with_alpha(0.18),
+            );
+        }
+        let (label, color) = match (index, chosen) {
+            (0, true) => (IpMode::Auto.label(), tokens.primary),
+            (1, true) => (IpMode::Manual.label(), tokens.primary),
+            (0, false) => (IpMode::Auto.label(), tokens.on_surface_variant),
+            _ => (IpMode::Manual.label(), tokens.on_surface_variant),
+        };
+        text.draw_centered(
+            canvas,
+            label,
+            inset,
+            scale.caption,
+            match chosen {
+                true => color,
+                false => color.with_alpha(0.8),
+            },
+        );
+    }
 }
 
 /// 磁贴图标：动作语义到图元的映射。
@@ -2091,7 +2256,8 @@ pub fn hit_test(panel: &Panel, shape: Shape, x: f32, y: f32) -> Click {
     match panel.view {
         View::Launcher => {
             let area = layout::empty_area();
-            let rows = layout::result_rows(panel.hits.len(), panel.launcher.scroll);
+            let rows =
+                layout::result_rows(panel.hits.len(), panel.launcher.scroll);
             for (index, row) in rows.iter().enumerate() {
                 // 半行滚动时首尾两行会露到列表区外面，和绘制一样只认区内部分。
                 if inside(row.intersect(area), shape.small) {
@@ -2164,10 +2330,16 @@ pub fn hit_test(panel: &Panel, shape: Shape, x: f32, y: f32) -> Click {
         }
         View::Network => {
             match panel.net_stage() {
-                // 地址表单：点哪一行就把光标挪到那个字段。
+                // 地址表单：点哪一行就把光标挪到那个字段。第 0 行是分配
+                // 方式分段控件，两半各算一段，由上层按横坐标再分。
                 NetStage::Address => {
+                    let mode = panel
+                        .net_edit
+                        .as_ref()
+                        .map(|edit| edit.mode)
+                        .unwrap_or(IpMode::Auto);
                     for (index, row) in
-                        layout::net_form_rows().iter().enumerate()
+                        layout::net_form_rows(mode).iter().enumerate()
                     {
                         if inside(*row, shape.small) {
                             return Click::Row(index);
@@ -2680,7 +2852,8 @@ mod tests {
     #[test]
     fn hit_test_ignores_transparent_corners() {
         let (panel, _) = panel_with_hits();
-        let first = layout::result_rows(panel.hits.len(), panel.launcher.scroll)[0];
+        let first =
+            layout::result_rows(panel.hits.len(), panel.launcher.scroll)[0];
         let radius = shape().small;
         // 左上角 1px 处在圆角外，不应命中该行
         assert_eq!(

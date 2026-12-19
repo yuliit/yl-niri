@@ -745,8 +745,14 @@ pub fn panel(
         None => ComponentRequest::Show { view: view.clone() },
     };
 
-    if transport::send_component(Component::Panel, &request).is_ok() {
-        return Ok(());
+    match transport::send_component(Component::Panel, &request) {
+        Ok(_) => {
+            eprintln!("[yl][trace] 已转交常驻 yl-panel：{request:?}");
+            return Ok(());
+        }
+        Err(error) => {
+            eprintln!("[yl][trace] 转交失败（{error}），改为拉起新进程");
+        }
     }
 
     let binary = support::sibling_binary("yl-panel").ok_or_else(|| {

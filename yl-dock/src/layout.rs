@@ -5,8 +5,8 @@
 //! 两侧邻居一起长高，撑出底板顶边，像 macOS 的 Dock。
 //!
 //! 横向不重排：每一格绕自己的中心长大，格子中心一动不动，所以指针扫过
-//! 整行时不会有任何一格左右滑。表面两侧留的透明宽度只为了边缘图标的悬
-//! 停标签不被裁掉，多出来的部分靠输入区域裁掉（见 `App::set_input_region`），
+//! 整行时不会有任何一格左右滑。表面两侧留的透明宽度只为了边缘图标放大
+//! 后的外扩不被裁掉，多出来的部分靠输入区域裁掉（见 `App::set_input_region`），
 //! 不抢底下窗口的点击。
 
 use std::f32::consts::PI;
@@ -14,48 +14,41 @@ use std::f32::consts::PI;
 use yl_ui::geom::Rect;
 
 /// 一个图标格的边长（未放大时）。
-pub const ICON_CELL: f32 = 36.0;
+pub const ICON_CELL: f32 = 48.0;
 /// 相邻图标格之间的间隙。
-pub const GAP: f32 = 6.0;
+pub const GAP: f32 = 8.0;
 /// 底板左右留白。
-pub const PAD_X: f32 = 10.0;
+pub const PAD_X: f32 = 12.0;
 /// 底板上下留白。
-pub const PAD_Y: f32 = 5.0;
+pub const PAD_Y: f32 = 7.0;
 /// 悬停图标的最大放大比例。
 ///
-/// 格距是 `ICON_CELL + GAP`，比图标本身只多出 6 像素，横向又不重排，所以
+/// 格距是 `ICON_CELL + GAP`，比图标本身只多出 8 像素，横向又不重排，所以
 /// 这个比例不能大过 1.33 太多：再大，相邻两格同时长到最大时就会叠在一起。
 pub const MAX_GROW: f32 = 0.28;
 /// 按下时图标缩小的比例。
 pub const PRESS_SHRINK: f32 = 0.08;
-/// 悬停标签条的高度。
-pub const LABEL_H: f32 = 14.0;
-/// 标签条与图标之间的间隙。
-pub const LABEL_GAP: f32 = 3.0;
 /// 玻璃底板高度：上下留白 + 一格图标。
-pub const BAR_HEIGHT: u32 = 46;
+pub const BAR_HEIGHT: u32 = 62;
 /// 玻璃底板的圆角半径。
-pub const RADIUS: f32 = 14.0;
+pub const RADIUS: f32 = 18.0;
 /// 同上的浮点版本，绘制时用。
 pub const BAR_H: f32 = BAR_HEIGHT as f32;
 /// 放大后图标顶出底板的高度。
 pub const LIFT: f32 = ICON_CELL * MAX_GROW;
 /// 启动弹跳的最高点：点下去之后图标离地跳起这么多像素。
-pub const BOUNCE_H: f32 = 12.0;
+pub const BOUNCE_H: f32 = 14.0;
 /// 启动弹跳的时长。两下弹完就落地，和 macOS 的 Dock 差不多。
 pub const BOUNCE_MS: u32 = 560;
-/// 表面左右各多留的透明宽度：边缘图标的悬停标签靠它不被裁掉。
-pub const OVERFLOW: f32 = 24.0;
-/// 表面高度：底板 + 放大顶出的高度 + 启动弹跳的高度 + 悬停标签 + 间隙。
+/// 表面左右各多留的透明宽度：边缘图标放大后的横向外扩靠它不被裁掉。
+pub const OVERFLOW: f32 = 16.0;
+/// 表面高度：底板 + 放大顶出的高度 + 启动弹跳的高度。
 /// 取整向上，留白宁可多半个像素也不把长高的图标顶边裁掉。
 ///
 /// `f32::ceil` 在 const 里从 1.90 才稳定，而这里声明的 MSRV 是 1.75；
 /// 本项目用 stable 工具链构建，缺了这个就只剩截断，会少留半个像素。
 #[allow(clippy::incompatible_msrv)]
-pub const HEIGHT: u32 = BAR_HEIGHT
-    + (LIFT + BOUNCE_H).ceil() as u32
-    + LABEL_H.ceil() as u32
-    + LABEL_GAP.ceil() as u32;
+pub const HEIGHT: u32 = BAR_HEIGHT + (LIFT + BOUNCE_H).ceil() as u32;
 
 /// 一帧 Dock 的布局结果。
 #[derive(Clone, Debug, PartialEq)]
@@ -187,17 +180,6 @@ pub fn magnified(base: &DockLayout, scales: &[f32]) -> Vec<Rect> {
             )
         })
         .collect()
-}
-
-/// 悬停标签的位置：浮在被悬停图标的正上方。
-pub fn label(cell: Rect, text_width: f32) -> Rect {
-    let width = (text_width + LABEL_H).min(cell.w.max(LABEL_H * 3.0) * 2.0);
-    Rect::new(
-        cell.center_x() - width * 0.5,
-        cell.y - LABEL_GAP - LABEL_H,
-        width,
-        LABEL_H,
-    )
 }
 
 /// 命中测试：返回指针下的图标下标。
@@ -333,7 +315,8 @@ mod tests {
             for (index, cell) in cells.iter().enumerate() {
                 // 格子中心永远不动，只有图标自身在长高/变矮。
                 assert!(
-                    (cell.center_x() - base.cells[index].center_x()).abs() < 0.01,
+                    (cell.center_x() - base.cells[index].center_x()).abs()
+                        < 0.01,
                     "第 {step} 步第 {index} 格的横向中心跑了"
                 );
                 if let Some(previous) = previous.as_ref() {
@@ -453,26 +436,17 @@ mod tests {
     }
 
     #[test]
-    fn label_floats_above_the_cell() {
-        let base = compute(surface(3), 3);
-        let cell = base.cells[1];
-        let label = label(cell, 60.0);
-        assert!(label.bottom() <= cell.y);
-        assert!((label.center_x() - cell.center_x()).abs() < 0.01);
-    }
-
-    #[test]
-    fn the_band_above_the_bar_fits_the_magnified_icon_and_label() {
+    fn the_band_above_the_bar_fits_the_magnified_icon() {
         let base = compute(surface(5), 5);
-        // 底板以上那段透明留白够放下「长高的高度 + 起跳的高度 + 标签 +
-        // 间隙」，取整只会多出不到一像素。
-        let needed = LIFT + BOUNCE_H + LABEL_H + LABEL_GAP;
+        // 底板以上那段透明留白够放下「长高的高度 + 起跳的高度」，
+        // 取整只会多出不到一像素。
+        let needed = LIFT + BOUNCE_H;
         let band = base.glass.y;
         assert!(band >= needed);
         assert!(band < needed + 1.0);
+        // 最大放大的那一格顶边也不能被表面顶边裁掉。
         let cells = magnified(&base, &scales_over(&base, 2));
-        let label = label(cells[2], 40.0);
-        assert!(label.y >= surface(5).y);
+        assert!(cells[2].y >= surface(5).y);
     }
 
     #[test]

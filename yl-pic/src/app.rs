@@ -611,12 +611,11 @@ fn main_loop() -> Result<(), String> {
         }
 
         let feedback_animating = state.sync_feedback(Instant::now());
-        let wait =
-            match (dirty && frame.is_some(), feedback_animating) {
-                (true, _) => 0,
-                (false, true) => ANIM_WAIT_MS,
-                (false, false) => IDLE_WAIT_MS,
-            };
+        let wait = match (dirty && frame.is_some(), feedback_animating) {
+            (true, _) => 0,
+            (false, true) => ANIM_WAIT_MS,
+            (false, false) => IDLE_WAIT_MS,
+        };
         let events = app.pump(wait).map_err(|error| error.to_string())?;
 
         for request in listener.poll() {

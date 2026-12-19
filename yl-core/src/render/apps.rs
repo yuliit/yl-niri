@@ -53,6 +53,16 @@ struct Component {
 /// 面板类在后」方便阅读。
 const COMPONENTS: &[Component] = &[
     Component {
+        file: "yl-launcher.desktop",
+        name: "YL-启动器",
+        comment: "搜索并打开所有已安装应用",
+        // 和 Dock 上的启动器槽位是同一份视图：两个入口都落到 `panel launcher`，
+        // 用户从哪个入口进来看到的都是同一块搜索框。
+        args: &["panel", "launcher"],
+        icon: "system-search",
+        categories: "System;",
+    },
+    Component {
         file: "yl-term.desktop",
         name: "YL-终端",
         comment: "命令行终端",
@@ -191,6 +201,13 @@ fn body(component: &Component) -> String {
         .iter()
         .map(|arg| format!(" {arg}"))
         .collect::<String>();
+    // 关键词留三份：`yl` 便于一次列全套件；文件名主干（`term`、`launcher`）
+    // 让英文输入也能命中；中文名供母语输入。主干本身已是小写，中文不受
+    // 大小写规则影响。
+    let stem = component
+        .file
+        .trim_end_matches(".desktop")
+        .trim_start_matches("yl-");
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
@@ -200,7 +217,7 @@ fn body(component: &Component) -> String {
          Icon={}\n\
          Terminal=false\n\
          Categories={}\n\
-         Keywords=yl;{}\n\
+         Keywords=yl;{stem};{}\n\
          StartupNotify=false\n",
         component.name,
         component.comment,

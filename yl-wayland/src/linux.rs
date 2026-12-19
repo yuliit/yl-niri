@@ -449,6 +449,28 @@ impl State {
         });
     }
 
+    /// 键盘焦点换到新表面。
+    ///
+    /// 焦点一换，上一个表面的重复序列就再没人能把键抬起来，必须立刻清掉：
+    /// 否则补发出来的按键会被塞进刚拿到焦点的新表面，表现就是「浮层刚呼出
+    /// 就被一个没人按过的 Esc 收起」。合成器在焦点迁移时丢「松开」事件是常态，
+    /// 不能指望它一定送到。
+    fn focus_keyboard(&mut self, id: Option<SurfaceId>) {
+        if self.keyboard_focus != id {
+            self.repeat = None;
+        }
+        self.keyboard_focus = id;
+    }
+
+    /// 表面被销毁：它若正是键盘焦点，焦点与重复一起清掉，避免往已销毁的
+    /// 表面继续补发按键。
+    fn drop_keyboard_focus(&mut self, id: SurfaceId) {
+        if self.keyboard_focus == Some(id) {
+            self.keyboard_focus = None;
+            self.repeat = None;
+        }
+    }
+
     /// 抬起停止重复；抬起的是别的键时不动当前重复。
     fn stop_repeat(&mut self, code: u32) {
         if self.repeat.is_some_and(|repeat| repeat.code == code) {
@@ -825,19 +847,41 @@ impl App {
     }
 
     /// 销毁表面。
+    ///
+    /// 销毁一个正握着键盘的表面时，先把 keyboard interactivity 降成 `None`
+    /// 再销毁：直接 destroy 只保证「这个表面没了」，合成器要不要立刻把键盘
+    /// 焦点还给下层取决于它的实现。焦点还挂在已销毁表面上的那段时间里，
+    /// 之后新建的 Exclusive 表面拿不到键盘（或被反复抢走），表现就是状态栏
+    /// 上点哪个组件都没反应。显式交还键盘是客户端能做的最强保证。
     pub fn destroy_surface(&mut self, id: SurfaceId) {
+        let focused = self.state.keyboard_focus == Some(id);
         if let Some(entry) = self.state.surfaces.remove(&id) {
             self.state.surface_ids.remove(&entry.surface.id());
             match &entry.role {
-                SurfaceRole::Layer(layer) => layer.destroy(),
+                SurfaceRole::Layer(layer) => {
+                    if focused {
+                        layer.set_keyboard_interactivity(
+                            zwlr_layer_surface_v1::KeyboardInteractivity::None,
+                        );
+                    }
+                    layer.destroy();
+                }
                 SurfaceRole::Lock(lock) => lock.destroy(),
                 SurfaceRole::Window { xdg, toplevel } => {
-                    // 顺序固定：先销毁角色，再销毁角色容器，最后销毁表面。
+                    // 顺序固定：先销毁角色，再销毁角色容器，最后表面。
                     toplevel.destroy();
                     xdg.destroy();
                 }
             }
             entry.surface.destroy();
+        }
+        // 被销毁的表面若正握着键盘焦点，焦点和重复序列一起作废：
+        // 继续往它补发按键既无人接收，又会在下次呼出时串到新表面。
+        self.state.drop_keyboard_focus(id);
+        if focused {
+            // 交还键盘与销毁一起刷出去，别拖到下一轮 pump：中间那一小段
+            // 时间足够合成器把按键继续送给这个已经不存在的表面。
+            let _ = self.queue.flush();
         }
         if let Some(lock) = self.state.lock.as_mut() {
             lock.surfaces.retain(|(_, surface)| *surface != id);
@@ -1920,7 +1964,13 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
     ) {
         match event {
             wl_keyboard::Event::Enter { surface, .. } => {
-                state.keyboard_focus = state.surface_of(&surface);
+                let id = state.surface_of(&surface);
+                state.focus_keyboard(id);
+                // 通知上层「焦点到手了」：浮层据此把随后的焦点丢失当用户
+                // 操作，而不是表面映射阶段的重分配噪声。
+                if let Some(id) = id {
+                    state.push(Event::FocusGained { id });
+                }
             }
             wl_keyboard::Event::Leave { .. } => {
                 // 焦点被别的表面拿走：除了清掉记录，还要通知上层，
@@ -2412,5 +2462,50 @@ mod tests {
         state.start_repeat(108);
         assert!(state.repeat.is_none());
         assert!(state.repeat_wait_ms(Instant::now()).is_none());
+    }
+
+    #[test]
+    fn focus_change_drops_the_previous_repeat() {
+        let mut state = State::default();
+        state.repeat_info = Some((25, 1));
+        state.keyboard_focus = Some(1);
+        // 按下 Esc 后焦点被新表面拿走：松开事件不会再来，重复必须作废。
+        state.start_repeat(1);
+        state.focus_keyboard(Some(2));
+
+        let now = Instant::now();
+        state.emit_repeats(now + Duration::from_secs(2));
+        assert!(
+            state.take_events().is_empty(),
+            "旧表面的重复不该串到新表面"
+        );
+        assert_eq!(state.keyboard_focus, Some(2));
+    }
+
+    #[test]
+    fn same_focus_keeps_the_repeat() {
+        let mut state = State::default();
+        state.repeat_info = Some((25, 1));
+        state.keyboard_focus = Some(1);
+        state.start_repeat(108);
+        state.focus_keyboard(Some(1));
+
+        let now = Instant::now();
+        state.emit_repeats(now + Duration::from_millis(200));
+        assert!(!state.take_events().is_empty());
+    }
+
+    #[test]
+    fn destroying_the_focused_surface_drops_focus_and_repeat() {
+        let mut state = State::default();
+        state.repeat_info = Some((25, 1));
+        state.keyboard_focus = Some(4);
+        state.start_repeat(1);
+        state.drop_keyboard_focus(4);
+
+        assert_eq!(state.keyboard_focus, None);
+        assert!(state.repeat.is_none());
+        state.emit_repeats(Instant::now() + Duration::from_secs(2));
+        assert!(state.take_events().is_empty());
     }
 }

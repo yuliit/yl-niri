@@ -11,6 +11,7 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use yl_core::audio;
 use yl_core::generated::BarModules;
@@ -121,9 +122,17 @@ pub fn toggle_ime() -> bool {
         || stdout("ibus", &["engine"]).is_some()
 }
 
-/// 跑一个命令并拿 stdout；命令不存在或失败都返回 `None`。
+/// 问输入法状态的上限。
+///
+/// `fcitx5-remote` / `ibus` 都要走 D-Bus，输入法进程卡住时它们会一直等。
+/// 状态栏每几秒采样一次，卡一次就是整条栏冻住，点击自然也没反应。
+const IME_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// 跑一个命令并拿 stdout；命令不存在、失败或超时都返回 `None`。
 fn stdout(program: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new(program).args(args).output().ok()?;
+    let mut command = Command::new(program);
+    command.args(args);
+    let output = yl_core::proc::output(&mut command, IME_TIMEOUT)?;
     output
         .status
         .success()

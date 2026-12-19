@@ -1283,54 +1283,26 @@ pub fn changed_rect(
     }
     let mut first_row: Option<usize> = None;
     let mut last_row = 0usize;
+    let mut min_x = cols;
+    let mut max_x = 0usize;
     for row in 0..height as usize {
         let start = row * stride;
-        if previous[start..start + stride] != current[start..start + stride] {
-            if first_row.is_none() {
-                first_row = Some(row);
-            }
-            last_row = row;
+        let old = &previous[start..start + stride];
+        let new = &current[start..start + stride];
+        if old == new {
+            continue;
         }
+        if first_row.is_none() {
+            first_row = Some(row);
+        }
+        last_row = row;
+        let (lo, hi) = row_diff_bounds(old, new, cols);
+        min_x = min_x.min(lo);
+        max_x = max_x.max(hi);
     }
     let Some(first_row) = first_row else {
         return Some(Rect::new(0.0, 0.0, 0.0, 0.0));
     };
-    let mut min_x = cols;
-    let mut max_x = 0usize;
-    for row in first_row..=last_row {
-        let start = row * stride;
-        let mut lo = 0usize;
-        while lo + 4 <= cols
-            && previous[start + lo * 4..start + lo * 4 + 16]
-                == current[start + lo * 4..start + lo * 4 + 16]
-        {
-            lo += 4;
-        }
-        while lo < cols
-            && previous[start + lo * 4..start + lo * 4 + 4]
-                == current[start + lo * 4..start + lo * 4 + 4]
-        {
-            lo += 1;
-        }
-        if lo == cols {
-            continue;
-        }
-        let mut hi = cols;
-        while hi >= lo + 4
-            && previous[start + (hi - 4) * 4..start + hi * 4]
-                == current[start + (hi - 4) * 4..start + hi * 4]
-        {
-            hi -= 4;
-        }
-        while hi > lo
-            && previous[start + (hi - 1) * 4..start + hi * 4]
-                == current[start + (hi - 1) * 4..start + hi * 4]
-        {
-            hi -= 1;
-        }
-        min_x = min_x.min(lo);
-        max_x = max_x.max(hi);
-    }
     if max_x <= min_x {
         return Some(Rect::new(0.0, 0.0, 0.0, 0.0));
     }
@@ -1340,6 +1312,30 @@ pub fn changed_rect(
         (max_x - min_x) as f32,
         (last_row - first_row + 1) as f32,
     ))
+}
+
+/// 一行内第一个与最后一个不同的像素列（左闭右开）。
+///
+/// 先按 4 像素一档粗扫，再从两端逐像素收紧：宽行里没动的那一大片每 16
+/// 字节只比一次，不必逐像素走一遍。
+fn row_diff_bounds(old: &[u8], new: &[u8], cols: usize) -> (usize, usize) {
+    let mut lo = 0usize;
+    while lo + 4 <= cols && old[lo * 4..lo * 4 + 16] == new[lo * 4..lo * 4 + 16]
+    {
+        lo += 4;
+    }
+    while lo < cols && old[lo * 4..lo * 4 + 4] == new[lo * 4..lo * 4 + 4] {
+        lo += 1;
+    }
+    let mut hi = cols;
+    while hi >= lo + 4 && old[(hi - 4) * 4..hi * 4] == new[(hi - 4) * 4..hi * 4]
+    {
+        hi -= 4;
+    }
+    while hi > lo && old[(hi - 1) * 4..hi * 4] == new[(hi - 1) * 4..hi * 4] {
+        hi -= 1;
+    }
+    (lo, hi)
 }
 
 /// 逐帧增量上传缓冲。
@@ -1928,5 +1924,52 @@ mod tests {
         canvas.fill_rect(Rect::new(0.0, 2.0, 8.0, 1.0), Color::rgb(200, 0, 0));
         let second = upload.update(&canvas).expect("变化行应提交");
         assert_eq!(second, Rect::new(0.0, 2.0, 8.0, 1.0));
+    }
+
+    #[test]
+    fn changed_rect_narrows_to_the_columns_that_moved() {
+        let width = 32u32;
+        let height = 4u32;
+        let previous = vec![0u8; (width * height * 4) as usize];
+        let mut current = previous.clone();
+        // 只在第 1 行的 20..24 列落笔：横向范围应正好收在这 4 列。
+        for x in 20..24 {
+            let offset = ((width + x) * 4) as usize;
+            current[offset..offset + 4].copy_from_slice(&[9, 9, 9, 9]);
+        }
+        assert_eq!(
+            changed_rect(&previous, &current, width, height),
+            Some(Rect::new(20.0, 1.0, 4.0, 1.0))
+        );
+    }
+
+    #[test]
+    fn incremental_mirror_matches_full_conversion() {
+        let mut canvas = Canvas::new(12, 9);
+        let mut upload = FrameUpload::new();
+        let mut seed = 0x1234_5678u32;
+        for step in 0..24 {
+            // 每一步换一处落笔，覆盖同一行反复变、跨行变、以及整帧没变的情况。
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let x = (seed % 8) as f32;
+            let y = ((seed >> 8) % 6) as f32;
+            let color = Color::rgba(
+                (seed >> 16) as u8,
+                (seed >> 24) as u8,
+                (seed & 0xff) as u8,
+                ((seed >> 12) & 0xff) as u8,
+            );
+            canvas.fill_rect(Rect::new(x, y, 3.0, 2.0), color);
+            let area = upload.update(&canvas);
+            if step == 0 {
+                assert!(area.is_some(), "首帧必须整块提交");
+            }
+            // 增量镜像必须始终等于整帧转换，否则共享内存里会留下旧像素。
+            assert_eq!(
+                upload.pixels(),
+                canvas.to_argb8888_premultiplied().as_slice(),
+                "第 {step} 步增量镜像与整帧转换不一致"
+            );
+        }
     }
 }

@@ -1,4 +1,4 @@
-//! 应用托盘浮层：Win11 那种点一下折叠箭头才弹出来的「隐藏图标」面板。
+//! 应用托盘浮层：点一下状态栏上的折叠箭头才弹出来的「隐藏图标」面板。
 //!
 //! 浮层是状态栏进程自己的第二个 layer 表面，而不是复用 `yl-panel` 的浮层：
 //! 托盘图标本来就在本进程的 `tray` 模块里，交给面板就得再开一条数据通道、
@@ -7,9 +7,10 @@
 //! 尺寸与格子位置都是纯计算，可以脱离 Wayland 单测：一格放一个图标，
 //! 一行最多 [`COLS`] 个，超出的往下换行，最后一行不满时居中。
 //!
-//! 收起有三条路，合起来才是完整的「点到别处就收起」：点状态栏上的箭头切回、
-//! 点浮层以外的窗口（`FocusLost`）、指针离开浮层超过 [`LEAVE_GRACE_MS`]。
-//! 最后一条是兜底——浮层用 `OnDemand` 键盘，还没被点过时根本不会有焦点变化。
+//! 收起按 macOS 的 transient 弹层来：浮层一出现就独占键盘，于是收起只有
+//! 三条确定的路径——点状态栏上的箭头切回、点浮层以外的窗口（`FocusLost`）、
+//! 按 Esc。指针挪开不收起，也没有任何倒计时：macOS 的菜单栏弹层就是这样，
+//! 鼠标飘走照旧留着，否则「想去点浮层里另一个图标」的人会被误伤。
 
 use std::time::Instant;
 
@@ -35,15 +36,9 @@ pub const EMPTY_TEXT: &str = "暂无托盘应用";
 
 /// 一个图标都没有时的浮层尺寸：留出一行字的高度。
 ///
-/// 折叠箭头是常驻的（Win11 的「隐藏图标」按钮也一直在），所以总会有
+/// 折叠箭头是常驻的，所以总会有
 /// 「点开了但还没有应用注册」的时候；这时给一句话，而不是一个空玻璃框。
 pub const EMPTY_SIZE: (u32, u32) = (PAD as u32 * 2 + 116, PAD as u32 * 2 + 24);
-
-/// 指针离开浮层后等这么久再收起。
-///
-/// 不能一离开就收：从浮层往上够状态栏上的箭头，途中必然先离开浮层，
-/// 立刻收起的话，那一下点击会把刚关掉的浮层又打开，看起来像点不动。
-const LEAVE_GRACE_MS: u64 = 400;
 
 /// 浮层尺寸（像素），由图标个数算出。
 pub fn size(count: usize) -> (u32, u32) {
@@ -112,8 +107,12 @@ pub struct Flyout {
     pub hover: Option<usize>,
     /// 按在哪个格子上；松开时与悬停一致才算一次点击。
     pub press: Option<usize>,
-    /// 指针离开的时刻；`None` 表示指针还在浮层上或从没进来过。
-    pub left_at: Option<Instant>,
+    /// 浮层当前是否握着键盘焦点。
+    ///
+    /// 与 `yl-panel` 同一套状态机：浮层一出现就独占键盘，于是「焦点被拿走」
+    /// 等价于 macOS 的 resign key window，只可能是用户点了别的窗口；而还没
+    /// 拿到焦点时收到的 `FocusLost` 只是合成器在映射阶段的重分配噪声。
+    pub focused: bool,
     feedback: FeedbackSet,
 }
 
@@ -124,11 +123,6 @@ impl Flyout {
             return false;
         }
         self.hover = hover;
-        // 指针回到浮层上就撤销收起倒计时；离开时由 `on_leave` 自己计时，
-        // 这里不能顺手清掉，否则「离开」这一步会把自己刚记下的时刻抹掉。
-        if hover.is_some() {
-            self.left_at = None;
-        }
         true
     }
 
@@ -141,19 +135,19 @@ impl Flyout {
         true
     }
 
-    /// 指针在浮层里移动：撤销收起倒计时，再更新悬停的格子。
+    /// 指针在浮层里移动：只更新悬停的格子，不收起。
     ///
-    /// 必须和 [`set_hover`](Self::set_hover) 分开：指针停在格子之间的缝隙或
-    /// 内边距上时命中不到任何格子，只看「悬停变了没有」会把倒计时留着，
-    /// 结果指针明明在浮层上，浮层却按点收起来。
+    /// 指针停在格子之间的缝隙或内边距上时命中不到任何格子，那也只是悬停
+    /// 变成 `None`，浮层照旧留着。
     pub fn on_motion(&mut self, cell: Option<usize>) -> bool {
-        self.left_at = None;
         self.set_hover(cell)
     }
 
-    /// 指针离开浮层，开始算收起倒计时。
+    /// 指针离开浮层：清掉悬停与按下，不收起。
+    ///
+    /// 与 `yl-panel` 一样，指针挪开不是收起理由：用户可能只是从图标挪到
+    /// 内边距上，或者去够状态栏上的箭头准备再点一次。
     pub fn on_leave(&mut self) -> bool {
-        self.left_at = Some(Instant::now());
         let hover = self.set_hover(None);
         let press = self.set_press(None);
         hover | press
@@ -174,22 +168,6 @@ impl Flyout {
     pub fn feedback(&self, index: usize) -> yl_ui::Feedback {
         self.feedback.get(index)
     }
-
-    /// 指针离开多久了；没离开过就是 `None`。
-    pub fn leave_elapsed(&self) -> Option<u64> {
-        self.left_at.map(|at| at.elapsed().as_millis() as u64)
-    }
-
-    /// 离开是否已经超过宽限期。
-    pub fn leave_expired(&self) -> bool {
-        self.leave_elapsed().is_some_and(|ms| ms >= LEAVE_GRACE_MS)
-    }
-
-    /// 离宽限期结束还有多久，用来把主循环的等待掐短。
-    pub fn leave_remaining(&self) -> Option<u64> {
-        self.leave_elapsed()
-            .map(|ms| LEAVE_GRACE_MS.saturating_sub(ms))
-    }
 }
 
 impl Flyout {
@@ -204,7 +182,7 @@ impl Flyout {
             frame: None,
             hover: None,
             press: None,
-            left_at: None,
+            focused: false,
             feedback: FeedbackSet::new(spec),
         }
     }
@@ -306,16 +284,22 @@ mod tests {
     }
 
     #[test]
-    fn leaving_starts_the_grace_timer() {
+    fn pointer_leave_only_clears_hover() {
         let mut flyout = Flyout::state(vec![0, 1], MotionSpec::still());
-        assert!(flyout.leave_remaining().is_none());
         flyout.set_hover(Some(1));
         assert!(flyout.on_leave());
         assert_eq!(flyout.hover, None);
-        assert!(flyout.leave_remaining().is_some());
-        // 指针回来就撤销收起。
-        flyout.set_hover(Some(1));
-        assert!(flyout.leave_remaining().is_none());
+        // 指针回来照常高亮，浮层本身一直留着。
+        assert!(flyout.set_hover(Some(1)));
+        assert_eq!(flyout.hover, Some(1));
+    }
+
+    #[test]
+    fn focus_arrives_only_after_the_surface_is_mapped() {
+        let mut flyout = Flyout::state(vec![0, 1], MotionSpec::still());
+        assert!(!flyout.focused, "刚建好的浮层还没拿到键盘焦点");
+        flyout.focused = true;
+        assert!(flyout.focused);
     }
 
     #[test]
@@ -361,13 +345,13 @@ mod tests {
     }
 
     #[test]
-    fn moving_inside_the_padding_cancels_the_countdown() {
+    fn moving_inside_the_padding_keeps_the_flyout_open() {
         let mut flyout = Flyout::state(vec![0, 1], MotionSpec::still());
         flyout.on_motion(Some(0));
         assert!(flyout.on_leave());
         // 回到内边距上：命中不到格子，但仍然在浮层表面里。
         assert!(!flyout.on_motion(None));
-        assert!(flyout.leave_remaining().is_none());
+        assert_eq!(flyout.hover, None);
     }
 
     #[test]

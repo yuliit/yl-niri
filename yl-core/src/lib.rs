@@ -24,6 +24,7 @@ pub mod palette;
 pub mod paths;
 pub mod png;
 pub mod power;
+pub mod proc;
 pub mod raster;
 pub mod render;
 pub mod theme;

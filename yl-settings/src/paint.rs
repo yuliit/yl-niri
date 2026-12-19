@@ -734,7 +734,7 @@ fn draw_control(
     let switch_t = scene.switches.get(index).copied().unwrap_or(0.0);
     let open = scene.menu.is_some_and(|menu| menu.row == index);
     match (kind, value) {
-        (Kind::Toggle, Value::Bool(_)) => {
+        (Kind::Toggle | Kind::Switch { .. }, Value::Bool(_)) => {
             let side = rect.h.min(rect.w * 0.5);
             let switch_rect = Rect::new(
                 rect.right() - side,

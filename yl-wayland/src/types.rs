@@ -326,8 +326,8 @@ impl LayerOptions {
     /// 贴边弹出的浮层：右上角锚定，由调用方给出距顶、距右的距离。
     ///
     /// 锚点取右上角而不是左上角，是因为状态栏的图标都排在右边；浮层右边缘
-    /// 对齐被点击的图标，点哪个就从哪个下面掉出来，与 Windows 11 的托盘
-    /// 面板行为一致。
+    /// 对齐被点击的图标，点哪个就从哪个下面掉出来，与 macOS 菜单栏弹层的
+    /// 定位方式一致。
     pub fn panel_at(
         width: u32,
         height: u32,
@@ -374,9 +374,11 @@ impl LayerOptions {
 
     /// 应用托盘浮层：右上角、固定尺寸、挂在状态栏下方。
     ///
-    /// 与 [`panel_at`](Self::panel_at) 的差别在键盘级别：托盘浮层用
-    /// `OnDemand`，点它才拿焦点，不点就不抢正在输入的窗口的键盘；而被点过
-    /// 之后，用户再点别处就会来一条 [`Event::FocusLost`]，浮层据此收起。
+    /// 键盘级别与 [`panel_at`](Self::panel_at) 一致，都是 `Exclusive`：
+    /// macOS 的 transient 弹层一出现就拿走键盘焦点，于是「焦点被拿走」
+    /// 只可能是用户点了别的窗口，浮层据此收起；按需抓取做不到这一点——
+    /// 合成器会在映射阶段自行重分配焦点，浮层刚出现就收到一条 `FocusLost`，
+    /// 看起来就是闪一下没了。
     pub fn tray_flyout(
         width: u32,
         height: u32,
@@ -390,7 +392,7 @@ impl LayerOptions {
             height,
             margin: Margin::new(margin_top, margin_right, 0, 0),
             exclusive: false,
-            keyboard: Keyboard::OnDemand,
+            keyboard: Keyboard::Exclusive,
             namespace: String::from("yl-bar-tray"),
             reserved: 0,
             output: None,
@@ -619,6 +621,12 @@ pub enum Event {
     LockFinished,
     /// 某个表面上的输入。
     Input { id: SurfaceId, event: InputEvent },
+    /// 键盘焦点交给某个表面了。
+    ///
+    /// 浮层类界面靠它确认「我现在真的握着键盘」：只有握过焦点，随后的
+    /// [`Event::FocusLost`] 才是用户点了别处；表面映射阶段合成器重分配
+    /// 焦点产生的那条 `FocusLost` 与用户操作无关。
+    FocusGained { id: SurfaceId },
     /// 键盘焦点被别的表面抢走了。
     ///
     /// 浮层类界面（面板、快捷设置）靠这条事件实现「点到别处就收起」：

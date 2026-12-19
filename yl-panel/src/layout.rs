@@ -8,7 +8,7 @@ use yl_core::civil::{YearMonth, WEEKDAYS};
 use yl_ui::geom::Rect;
 use yl_ui::Spacing;
 
-use crate::view::{NetEdit, NetStage, Panel, View};
+use crate::view::{IpMode, NetEdit, NetStage, Panel, View};
 
 /// 面板宽度。
 pub const WIDTH: u32 = 620;
@@ -78,7 +78,14 @@ pub const NET_MAX_ROWS: usize = 4;
 /// 网络行左侧网卡图标的边长。
 pub const NET_ICON: f32 = 22.0;
 /// 网络表单里每个字段行的高度。
-pub const NET_FIELD_H: f32 = 56.0;
+pub const NET_FIELD_H: f32 = 52.0;
+/// IP 设置页顶部网卡信息卡片的高度：图标 + 网卡名 + 连接名 + 实时地址。
+pub const NET_HEAD_H: f32 = 68.0;
+/// 分配方式分段控件的高度。
+///
+/// 40 是 Win11 分段控件的标准高度：再矮点击目标就不到 44 的可触面积，
+/// 再高会把下面四行字段挤到需要滚动。
+pub const NET_SEG_H: f32 = 40.0;
 /// WiFi 行高度：热点名 + 状态两行，比网卡行矮一点，一屏能看更多热点。
 pub const WIFI_ROW_H: f32 = 60.0;
 /// WiFi 列表最多显示几个热点。真源在 [`crate::view::WIFI_ROWS`]：滚动窗口
@@ -146,7 +153,13 @@ pub fn height(panel: &Panel) -> u32 {
         },
         View::Audio => audio_height(),
         View::Network => match panel.net_stage() {
-            NetStage::Address => net_form_height(),
+            NetStage::Address => net_form_height(
+                panel
+                    .net_edit
+                    .as_ref()
+                    .map(|edit| edit.mode)
+                    .unwrap_or(IpMode::Auto),
+            ),
             NetStage::Password => wifi_form_height(),
             NetStage::Wifi => wifi_height(panel.wifi.len()),
             NetStage::Interfaces => net_height(panel.net.interfaces.len()),
@@ -270,31 +283,67 @@ pub fn net_notice(count: usize) -> Rect {
     Rect::new(ORIGIN, last.bottom() + GAP, INNER, QUICK_NOTICE_H)
 }
 
-/// 网络表单高度：三个字段行 + 说明行。
+/// IP 设置页高度：信息卡片 + 分配方式分段 + 字段行 + 说明行。
 ///
-/// 和网卡列表的高度不同，切进表单时表面会变高，上层会按新高度重建 layer。
-fn net_form_height() -> f32 {
-    let rows = NetEdit::FIELDS as f32;
-    rows * NET_FIELD_H + (rows - 1.0) * GAP + GAP + QUICK_NOTICE_H
+/// 行数与 [`NetEdit::rows_for`] 一致（第一行是分配方式，占分段控件的位置），
+/// 自动模式只有 DNS 两行，切分段时表面会变高，上层按新高度重建 layer。
+fn net_form_height(mode: IpMode) -> f32 {
+    let fields = (NetEdit::rows_for(mode).len() - 1) as f32;
+    NET_HEAD_H
+        + GAP
+        + NET_SEG_H
+        + GAP
+        + fields * NET_FIELD_H
+        + (fields - 1.0) * GAP
+        + GAP
+        + QUICK_NOTICE_H
 }
 
-/// 网络表单三个字段行的矩形。
-pub fn net_form_rows() -> Vec<Rect> {
-    (0..NetEdit::FIELDS)
-        .map(|index| {
-            Rect::new(
+/// IP 设置页顶部的网卡信息卡片。
+pub fn net_form_head() -> Rect {
+    Rect::new(ORIGIN, ORIGIN, INNER, NET_HEAD_H)
+}
+
+/// 分配方式分段控件的整块矩形。
+pub fn net_form_segment() -> Rect {
+    Rect::new(ORIGIN, ORIGIN + NET_HEAD_H + GAP, INNER, NET_SEG_H)
+}
+
+/// 分段控件里两段的矩形，左「自动」右「手动」。
+pub fn net_segment_cells() -> [Rect; 2] {
+    let seg = net_form_segment();
+    let half = seg.w / 2.0;
+    [
+        Rect::new(seg.x, seg.y, half, seg.h),
+        Rect::new(seg.x + half, seg.y, half, seg.h),
+    ]
+}
+
+/// IP 设置页每一行的矩形，下标与 [`NetEdit::rows`] 一一对应。
+///
+/// 第 0 行是分配方式，矩形就是分段控件本身；其余行是字段输入行。行号能
+/// 直接对上，键盘上下切行与指针点选才能共用同一套下标。
+pub fn net_form_rows(mode: IpMode) -> Vec<Rect> {
+    let seg = net_form_segment();
+    let first = seg.bottom() + GAP;
+    NetEdit::rows_for(mode)
+        .iter()
+        .enumerate()
+        .map(|(index, _)| match index {
+            0 => seg,
+            _ => Rect::new(
                 ORIGIN,
-                ORIGIN + index as f32 * (NET_FIELD_H + GAP),
+                first + (index - 1) as f32 * (NET_FIELD_H + GAP),
                 INNER,
                 NET_FIELD_H,
-            )
+            ),
         })
         .collect()
 }
 
-/// 网络表单底部的说明行。
-pub fn net_form_notice() -> Rect {
-    let rows = net_form_rows();
+/// IP 设置页底部的说明行。
+pub fn net_form_notice(mode: IpMode) -> Rect {
+    let rows = net_form_rows(mode);
     let last = rows[rows.len() - 1];
     Rect::new(ORIGIN, last.bottom() + GAP, INNER, QUICK_NOTICE_H)
 }
@@ -913,6 +962,22 @@ mod tests {
     }
 
     #[test]
+    fn net_form_rows_line_up_with_the_edit_rows() {
+        // 指针点选直接拿行号去 `NetEdit::select`，两边行数或顺序错位就会
+        // 点第 3 行却把光标挪到别的字段上。
+        for mode in [IpMode::Auto, IpMode::Manual] {
+            let rows = net_form_rows(mode);
+            assert_eq!(rows.len(), NetEdit::rows_for(mode).len());
+            // 第 0 行就是分段控件本身，两者必须重合。
+            assert_eq!(rows[0], net_form_segment());
+            let head = net_form_head();
+            assert!(rows[0].y >= head.bottom());
+            let notice = net_form_notice(mode);
+            assert!(notice.y >= rows[rows.len() - 1].bottom());
+        }
+    }
+
+    #[test]
     fn network_stages_have_distinct_heights() {
         let mut panel = Panel::new(0);
         panel.show(View::Network);
@@ -921,11 +986,35 @@ mod tests {
         let wifi = height(&panel);
         panel.wifi_edit = Some(crate::view::WifiEdit::new(0, "home"));
         let password = height(&panel);
-        panel.net_edit = Some(NetEdit::new(0, None));
+        panel.net_edit = Some(NetEdit::new(
+            0,
+            &crate::net::IpSettings::default(),
+            None,
+            None,
+        ));
         let address = height(&panel);
         // 三层视图的内容不同，高度必须跟着变，否则上层不会重建 layer。
         assert_ne!(list, wifi);
         assert_ne!(wifi, password);
         assert_ne!(password, address);
+    }
+
+    #[test]
+    fn manual_mode_makes_the_form_taller_than_auto() {
+        let mut panel = Panel::new(0);
+        panel.show(View::Network);
+        panel.net_edit = Some(NetEdit::new(
+            0,
+            &crate::net::IpSettings::default(),
+            None,
+            None,
+        ));
+        let auto = height(&panel);
+        if let Some(edit) = panel.net_edit.as_mut() {
+            edit.set_mode(IpMode::Manual);
+        }
+        let manual = height(&panel);
+        // 手动模式多出地址、前缀、网关三行，切分段时表面必须变高。
+        assert!(manual > auto, "手动 {manual} 应高于自动 {auto}");
     }
 }

@@ -27,6 +27,17 @@ mod unix_impl {
         IpcError, Request, Response,
     };
 
+    /// 写请求的上限：只是把一个 JSON 行塞进 socket，5 秒足够。
+    const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+    /// 等应答的上限。
+    ///
+    /// 对端进程可能活着、但主循环卡在一条外部命令上（读剪贴板、等
+    /// NetworkManager）。没有上限时客户端会陪着它一起卡死——面板和状态栏
+    /// 都是在自己的主循环里发请求的，卡在这里等于整个界面冻住。宁可超时报
+    /// 「守护不可达」，也不要无限等待。
+    const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
     /// 单行传输的客户端句柄。
     ///
     /// 读端用 `BufReader` 持有，避免每次调用都新建缓冲而丢失预读数据。
@@ -119,6 +130,10 @@ mod unix_impl {
         /// 阻塞等待一个连接。
         pub fn accept(&self) -> Result<Client, IpcError> {
             let (stream, _) = self.listener.accept()?;
+            // 客户端连上却不发数据，监听线程会钉在读端上，此后所有指令都进
+            // 不来——那正是「组件再也叫不出来」的样子。给它一个上限。
+            let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+            let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
             Client::new(stream)
         }
 
@@ -193,6 +208,14 @@ mod unix_impl {
         pub fn wake_fd(&self) -> Option<i32> {
             self.wake.as_ref().map(|wake| wake.as_raw_fd())
         }
+
+        /// 是否真的拿到了标准路径的监听权。
+        ///
+        /// 同一条路径上已有实例时绑定会失败，这时本进程只是「第二个窗口」，
+        /// 该把指令转交给常驻的那个再退出，而不是再开一层浮层。
+        pub fn listening(&self) -> bool {
+            self.wake.is_some()
+        }
     }
 
     /// 监听线程主体：一次连接处理一条指令。
@@ -251,6 +274,8 @@ mod unix_impl {
         let mut stream = UnixStream::connect(path).map_err(|e| {
             IpcError::NotRunning(format!("{}: {e}", path.display()))
         })?;
+        stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+        stream.set_read_timeout(Some(READ_TIMEOUT))?;
         stream.write_all(line.as_bytes())?;
         stream.write_all(b"\n")?;
         stream.flush()?;
@@ -351,6 +376,10 @@ mod stub_impl {
     impl Listener {
         pub fn wake_fd(&self) -> Option<i32> {
             None
+        }
+
+        pub fn listening(&self) -> bool {
+            false
         }
 
         /// 桩实现不监听，组件照常显示，只是没有热重载。

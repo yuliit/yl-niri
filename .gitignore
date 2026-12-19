@@ -16,6 +16,11 @@ target
 # rustc will dump stack traces when hitting an internal compiler error to PWD
 rustc-ice-*.txt
 
+# 本地排查用的临时目录与虚拟输入注入工具，不进仓库
+tmp/
+tmp-inject/
+.marscode/
+
 # RustRover
 #  JetBrains specific template is maintained in a separate JetBrains.gitignore that can
 #  be found at https://github.com/github/gitignore/blob/main/Global/JetBrains.gitignore

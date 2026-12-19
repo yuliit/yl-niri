@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use yl_core::clipboard::{self, Entry, History};
 use yl_core::paths;
@@ -134,14 +134,24 @@ fn read_entries(dir: &Path) -> Vec<Entry> {
         .collect()
 }
 
-/// 读取系统剪贴板；没有 `wl-clipboard` 时返回 `None`。
+/// 读一次剪贴板的上限。
+///
+/// `wl-paste` 要等剪贴板的持有者把数据送过来：持有者卡住或已经不在时它可
+/// 以一直等下去。守护进程是串行处理请求的，一次卡死就是所有组件跟着卡死，
+/// 所以这里必须有上限。
+const PASTE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// 写一次剪贴板的上限。
+///
+/// 老版本 `wl-clipboard` 的 `wl-copy` 会驻留前台当提供者、不退出，等它退出
+/// 就等于永久挂起。给个上限，超时就当写入失败。
+const COPY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 读取系统剪贴板；没有 `wl-clipboard` 或超时都返回 `None`。
 fn paste_system() -> Option<String> {
-    let output = Command::new("wl-paste")
-        .arg("--no-newline")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+    let mut command = Command::new("wl-paste");
+    command.arg("--no-newline").stderr(Stdio::null());
+    let output = yl_core::proc::output(&mut command, PASTE_TIMEOUT)?;
     if !output.status.success() {
         return None;
     }
@@ -150,8 +160,9 @@ fn paste_system() -> Option<String> {
 
 /// 把文本放进系统剪贴板。
 ///
-/// 用 `wl-copy` 的默认行为（读完 stdin 后驻留提供内容），因此必须等子进程
-/// 退出再返回，否则调用方以为失败时它还在后台跑。
+/// 用 `wl-copy` 的默认行为（读完 stdin 后驻留提供内容），所以要等它退出再
+/// 返回；新版会 fork 后立刻退出，老版驻留前台，这时靠 [`COPY_TIMEOUT`] 兜住，
+/// 免得整个守护被一个子进程拖住。
 fn copy_system(text: &str) -> bool {
     if text.is_empty() {
         return false;
@@ -170,7 +181,26 @@ fn copy_system(text: &str) -> bool {
         Some(mut stdin) => stdin.write_all(text.as_bytes()).is_ok(),
         None => false,
     };
-    written && child.wait().map(|status| status.success()).unwrap_or(false)
+    if !written {
+        let _ = child.kill();
+        let _ = child.wait();
+        return false;
+    }
+    let deadline = Instant::now() + COPY_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if Instant::now() >= deadline => {
+                // 驻留前台的老版 `wl-copy`：内容已经交给它了，杀掉会丢，
+                // 但让它一直挂着会拖住整个守护，只能按失败处理。
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Err(_) => return false,
+        }
+    }
 }
 
 /// 当前时间，毫秒精度。取不到系统时间时退回 0：排序会退化，但不会崩。

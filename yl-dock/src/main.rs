@@ -38,7 +38,8 @@ use crate::state::DockState;
 const ANIM_WAIT_MS: u32 = 16;
 /// 运行中窗口的采样周期。窗口开关不是高频事件，一秒一次足够跟手。
 const SAMPLE_WAIT_MS: u64 = 1000;
-/// 图标位图缓存尺寸：悬停时图标最大放大到 48，按 64 解码仍清晰。
+/// 图标位图缓存尺寸：位图图标本身只有 27 像素见方，悬停放大到最大也就
+/// 35 像素，按 64 解码既够锐也不浪费内存。
 const IMAGE_CACHE: u32 = 64;
 /// layer 外边距：底板直接贴屏幕底边，这里保持 0，让整块表面正好压到底。
 const MARGIN_BOTTOM: i32 = 0;
@@ -56,13 +57,19 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
+    // 同一条 socket 路径只能有一个 Dock：再起一份就退出，避免两块 Dock
+    // 叠在一起、点击落到谁身上全看合成器心情。
+    let listener = Listener::spawn(Component::Dock);
+    if !listener.listening() {
+        return Ok(());
+    }
     let mut bar = load_bar();
     // 配置成 `hidden` 时不该被拉起；万一被会话脚本带起来，立刻退出而不是
     // 留一块没人要的表面。
     if bar.dock == "hidden" {
         return Ok(());
     }
-    let mode = Mode::parse(&bar.dock);
+    let mut mode = Mode::parse(&bar.dock);
     let mut tokens =
         Tokens::from_bar(&bar.colors, bar.bar_alpha, bar.chip_alpha);
     let spec = MotionSpec::from_config(&load_config().motion);
@@ -84,7 +91,6 @@ fn run() -> Result<(), String> {
         false => None,
     };
 
-    let listener = Listener::spawn(Component::Dock);
     app.set_wake_fd(listener.wake_fd());
 
     let mut cache = icons::Cache::new(IMAGE_CACHE);
@@ -98,6 +104,11 @@ fn run() -> Result<(), String> {
     let mut layout: Option<DockLayout> = None;
     let mut dirty = true;
     let mut sampled = Instant::now();
+    // 调试埋点开关只在启动时读一次，主循环里不再碰环境变量。
+    let trace = std::env::var_os("YL_DOCK_TRACE").is_some();
+    // 上一帧的提交时刻：合成器在表面更新后会重发指针事件，事件洪流能让
+    // 主循环一秒画几百帧。绘制按 ANIM_WAIT_MS 封顶，事件照常即时处理。
+    let mut drawn_at: Option<Instant> = None;
 
     loop {
         let mut wait = match state.is_animating() {
@@ -116,17 +127,27 @@ fn run() -> Result<(), String> {
                 yl_ipc::ComponentRequest::Quit => return Ok(()),
                 yl_ipc::ComponentRequest::Reload => {
                     bar = load_bar();
+                    // 设置里把任务栏关掉后要真的走人：表面留着等于「关了还在」。
+                    if bar.dock == "hidden" {
+                        return Ok(());
+                    }
+                    let next = Mode::parse(&bar.dock);
                     tokens = Tokens::from_bar(
                         &bar.colors,
                         bar.bar_alpha,
                         bar.chip_alpha,
                     );
-                    // 字号也可能变，文本引擎跟着重建：直接换一套表面最省事。
+                    // 字号与停靠方式都可能变，文本引擎跟着重建：直接换一套表面最省事。
                     if let Some(id) = surface.take() {
                         app.destroy_surface(id);
                     }
                     if let Some(id) = hot.take() {
                         app.destroy_surface(id);
+                    }
+                    if next != mode {
+                        // 常驻与自动隐藏的初始可见性不同，策略要跟着重置。
+                        reveal = Reveal::new(next);
+                        mode = next;
                     }
                     if mode == Mode::Autohide {
                         hot = Some(create_hot(&mut app)?);
@@ -278,11 +299,29 @@ fn run() -> Result<(), String> {
         if !dirty && !animating {
             continue;
         }
+        if drawn_at.is_some_and(|last| {
+            last.elapsed() < Duration::from_millis(ANIM_WAIT_MS as u64)
+        }) {
+            continue;
+        }
         let Some(base) = layout.as_ref() else {
             continue;
         };
+        if trace {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static N: AtomicU64 = AtomicU64::new(0);
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            if n % 60 == 0 {
+                eprintln!(
+                    "[trace] frame={n} dirty={dirty} animating={animating} hover={:?} events={}",
+                    state.hover,
+                    events.len()
+                );
+            }
+        }
         paint::draw(frame, &bar, &state, &mut cache, base);
         let (width, height) = (frame.canvas.width(), frame.canvas.height());
+        drawn_at = Some(Instant::now());
         if let Some(area) = upload.update(&frame.canvas) {
             app.commit_frame_incremental(
                 surface_id,
@@ -385,10 +424,8 @@ fn on_input(
             if let (Some(pressed), Some(released)) = (pressed_slot, slot) {
                 if pressed == released {
                     // 冷启动才播弹跳：只是把已有窗口提到前面时不弹。
-                    let launched = state
-                        .apps
-                        .get(released)
-                        .is_some_and(apps::activate);
+                    let launched =
+                        state.apps.get(released).is_some_and(apps::activate);
                     if launched {
                         state.launch(released);
                     }

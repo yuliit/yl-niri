@@ -358,9 +358,16 @@ fn render_startup(out: &mut String, input: &RenderInput<'_>) {
     if cfg.notify.backend == NotifyBackend::YlNotify {
         binaries.push("yl-notify");
     }
+    // stderr 落到 `~/.local/state/yl-niri/logs/`：组件的诊断输出必须活过
+    // 重启，否则一重启就丢掉现场，只剩「又闪了一下」这种无法定位的描述。
+    // 由状态栏拉起的子进程继承同一份 stderr，因此面板的日志也汇到同一个
+    // 文件里。
+    let log_dir = "$HOME/.local/state/yl-niri/logs";
     for name in binaries {
-        let _ =
-            writeln!(out, "spawn-at-startup \"sh\" \"-lc\" \"exec {}\"", name);
+        let _ = writeln!(
+            out,
+            "spawn-at-startup \"sh\" \"-lc\" \"mkdir -p {log_dir} && exec {name} 2>>{log_dir}/{name}.log\""
+        );
     }
     out.push('\n');
 }
@@ -649,14 +656,13 @@ mod tests {
     #[test]
     fn spawns_daemons_at_startup() {
         let kdl = render_default();
-        assert!(kdl.contains("spawn-at-startup \"sh\" \"-lc\" \"exec yld\""));
-        assert!(kdl.contains("spawn-at-startup \"sh\" \"-lc\" \"exec yl-bar\""));
-        assert!(
-            kdl.contains("spawn-at-startup \"sh\" \"-lc\" \"exec yl-dock\"")
-        );
-        assert!(
-            kdl.contains("spawn-at-startup \"sh\" \"-lc\" \"exec yl-notify\"")
-        );
+        assert!(kdl.contains("exec yld 2>>"));
+        assert!(kdl.contains("exec yl-bar 2>>"));
+        assert!(kdl.contains("exec yl-dock 2>>"));
+        assert!(kdl.contains("yld.log"));
+        assert!(kdl.contains("yl-bar.log"));
+        assert!(kdl.contains("spawn-at-startup \"sh\" \"-lc\" \"mkdir -p"));
+        assert!(kdl.contains("exec yl-notify 2>>"));
     }
 
     #[test]
@@ -691,9 +697,9 @@ mod tests {
             config: &config,
             palette: &palette,
         });
-        assert!(kdl.contains("exec yld\""));
-        assert!(!kdl.contains("exec yl-bar\""));
-        assert!(!kdl.contains("exec yl-notify\""));
+        assert!(kdl.contains("exec yld 2>>"));
+        assert!(!kdl.contains("exec yl-bar 2>>"));
+        assert!(!kdl.contains("exec yl-notify 2>>"));
     }
 
     #[test]

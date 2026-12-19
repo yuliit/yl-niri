@@ -261,32 +261,6 @@ pub fn hit(layout: &BarLayout, pad: f32, x: f32, y: f32) -> Option<Region> {
     }
 }
 
-/// 时钟岛屿的脏区，`(x, y, 宽, 高)`。
-///
-/// 秒级时钟每秒只改时钟文字，其它像素完全不变；把脏区收窄到这块岛屿，
-/// 合成器就只需要重合成一小条，而不是整条状态栏。`margin` 用来盖住岛屿
-/// 圆角与投影的溢出。
-pub fn clock_damage(layout: &BarLayout, margin: f32) -> (i32, i32, i32, i32) {
-    let rect = island_rect(layout.center, ISLAND_PAD);
-    let x = (rect.x - margin).floor().max(0.0) as i32;
-    let y = (rect.y - margin).floor().max(0.0) as i32;
-    let right = (rect.right() + margin).ceil().max(0.0) as i32;
-    let bottom = (rect.bottom() + margin).ceil().max(0.0) as i32;
-    (x, y, (right - x).max(1), (bottom - y).max(1))
-}
-
-/// 两块脏区的并集，用来同时覆盖新旧两帧的时钟岛屿。
-pub fn union_damage(
-    a: (i32, i32, i32, i32),
-    b: (i32, i32, i32, i32),
-) -> (i32, i32, i32, i32) {
-    let x = a.0.min(b.0);
-    let y = a.1.min(b.1);
-    let right = (a.0 + a.2).max(b.0 + b.2);
-    let bottom = (a.1 + a.3).max(b.1 + b.3);
-    (x, y, (right - x).max(1), (bottom - y).max(1))
-}
-
 /// 内容矩形向左右各扩出一份内边距，得到岛屿背景。
 pub fn island_rect(content: Rect, pad: f32) -> Rect {
     Rect::new(content.x - pad, content.y, content.w + pad * 2.0, content.h)

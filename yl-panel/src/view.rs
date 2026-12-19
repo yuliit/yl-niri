@@ -9,7 +9,7 @@ use yl_core::civil::YearMonth;
 
 use crate::desktop::AppEntry;
 use crate::fuzzy;
-use crate::net::{Network, Wifi};
+use crate::net::{IpSettings, Network, Wifi};
 
 /// 列表类视图一次能显示多少条结果。
 ///
@@ -40,9 +40,14 @@ pub const START_PINNED_MAX: usize = START_COLS * START_ROWS;
 
 /// 开始菜单默认固定的应用，按 `.desktop` 文件名（不含后缀）匹配。
 ///
-/// 只决定谁排在最前面，空位由其余应用按名字补齐：开始菜单因此始终是
-/// 「所有应用」的入口，而不是一份要手工维护的收藏夹。
+/// 前一半是套件自己的组件，后一半是常见的第三方应用；空位由其余应用按
+/// 名字补齐，所以开始菜单始终是「所有应用」的入口，而不是一份要手工维护
+/// 的收藏夹。
+///
+/// 套件组件必须逐个列全：一屏十八格被第三方占满时，没列出的组件就只能
+/// 靠搜索找到，用户会以为「开始菜单里根本没有它」。
 pub const START_PINNED: &[&str] = &[
+    "yl-launcher",
     "yl-term",
     "yl-files",
     "yl-note",
@@ -51,16 +56,15 @@ pub const START_PINNED: &[&str] = &[
     "yl-video",
     "yl-settings",
     "yl-monitor",
-    "yl-panel",
+    "yl-calendar",
+    "yl-clipboard",
+    "yl-quick",
+    "yl-lock",
+    "yl-record",
     "firefox",
     "chromium",
     "code",
-    "org.wezfurlong.wezterm",
-    "Alacritty",
-    "org.gnome.Nautilus",
-    "org.gnome.Calculator",
     "mpv",
-    "org.kde.kate",
 ];
 
 /// 把可见窗口的起点挪到能看见 `selected` 的位置。
@@ -594,19 +598,78 @@ impl AudioState {
     }
 }
 
-/// 网络视图里的「改地址」表单。
+/// IP 分配方式，对应 Win11「编辑 IP 设置」里的自动（DHCP）与手动。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IpMode {
+    Auto,
+    Manual,
+}
+
+impl IpMode {
+    /// 分段控件里的段名。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "自动 (DHCP)",
+            Self::Manual => "手动",
+        }
+    }
+}
+
+/// 「IP 设置」页里的一行。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetField {
+    Mode,
+    Address,
+    Prefix,
+    Gateway,
+    Dns1,
+    Dns2,
+}
+
+impl NetField {
+    /// 行首的字段名。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mode => "IP 分配",
+            Self::Address => "IP 地址",
+            Self::Prefix => "子网前缀",
+            Self::Gateway => "网关",
+            Self::Dns1 => "首选 DNS",
+            Self::Dns2 => "备用 DNS",
+        }
+    }
+
+    /// 空值时输入框里的示例文字。
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Mode => "",
+            Self::Address => "例如 192.168.1.10",
+            Self::Prefix => "例如 24",
+            Self::Gateway => "可留空",
+            Self::Dns1 => "留空则用 DHCP 下发的",
+            Self::Dns2 => "可留空",
+        }
+    }
+}
+
+/// 网络视图里的「IP 设置」页，照 Win11 的编辑对话框分三段：分配方式、
+/// 手动分配时的地址三项、以及两个 DNS。
 ///
-/// 面板只负责收集三个字段，真正的写入交给 [`crate::net::apply`]：走
+/// 面板只负责收集字段，真正的写入交给 [`crate::net::apply`]：走
 /// NetworkManager 的连接配置，由 polkit 授权，不需要用户自己开终端敲命令。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetEdit {
     /// 正在编辑的网卡在 `Panel::net.interfaces` 里的下标。
     pub iface: usize,
-    /// 光标所在字段：0 地址、1 前缀、2 网关。
-    pub field: usize,
+    /// 自动分配还是手动。
+    pub mode: IpMode,
+    /// 光标所在行。
+    pub field: NetField,
     pub ip: String,
     pub prefix: String,
     pub gateway: String,
+    pub dns1: String,
+    pub dns2: String,
     /// 提交失败的原因，显示在提示行。
     pub error: Option<String>,
     /// 提交成功过，提示行改为「已应用」。
@@ -614,53 +677,132 @@ pub struct NetEdit {
 }
 
 impl NetEdit {
-    /// 表单里一共三个字段。
-    pub const FIELDS: usize = 3;
+    /// 自动分配时只留分配方式与两个 DNS：地址三项由 DHCP 决定，摆出来只会
+    /// 让人以为改了有用。
+    const AUTO_ROWS: [NetField; 3] =
+        [NetField::Mode, NetField::Dns1, NetField::Dns2];
+    const MANUAL_ROWS: [NetField; 6] = [
+        NetField::Mode,
+        NetField::Address,
+        NetField::Prefix,
+        NetField::Gateway,
+        NetField::Dns1,
+        NetField::Dns2,
+    ];
 
-    /// 用网卡当前的地址预填表单：用户多半只想改其中一位，不该从空白开始。
-    pub fn new(iface: usize, current: Option<&str>) -> Self {
+    /// 用 NetworkManager 里的现有配置预填；读不到时退回网卡上的实时地址
+    /// 与路由表里的网关，切到手动就有值可改，不必从空白开始。
+    pub fn new(
+        iface: usize,
+        settings: &IpSettings,
+        live_address: Option<&str>,
+        live_gateway: Option<&str>,
+    ) -> Self {
         let mut edit = Self {
             iface,
-            field: 0,
+            mode: match settings.automatic {
+                true => IpMode::Auto,
+                false => IpMode::Manual,
+            },
+            field: NetField::Mode,
             ip: String::new(),
             prefix: String::from("24"),
-            gateway: String::new(),
+            gateway: match settings.gateway.is_empty() {
+                true => live_gateway.unwrap_or_default().to_string(),
+                false => settings.gateway.clone(),
+            },
+            dns1: settings.dns.first().cloned().unwrap_or_default(),
+            dns2: settings.dns.get(1).cloned().unwrap_or_default(),
             error: None,
             done: false,
         };
-        if let Some(current) = current {
-            if let Some((addr, prefix)) = current.split_once('/') {
-                edit.ip = addr.to_string();
-                edit.prefix = prefix.to_string();
-            }
+        let address = settings.address.as_deref().or(live_address);
+        if let Some((addr, prefix)) =
+            address.and_then(|text| text.split_once('/'))
+        {
+            edit.ip = addr.to_string();
+            edit.prefix = prefix.to_string();
         }
         edit
     }
 
-    /// 字段名，画在输入框左边。
-    pub fn label(field: usize) -> &'static str {
-        match field {
-            0 => "地址",
-            1 => "前缀",
-            _ => "网关",
+    /// 当前模式下要画的字段行。
+    pub fn rows(&self) -> &'static [NetField] {
+        Self::rows_for(self.mode)
+    }
+
+    /// 某个模式下的字段行，布局层算高度时不用先造出一个表单。
+    pub fn rows_for(mode: IpMode) -> &'static [NetField] {
+        match mode {
+            IpMode::Auto => &Self::AUTO_ROWS,
+            IpMode::Manual => &Self::MANUAL_ROWS,
         }
     }
 
-    /// 字段当前的值。
-    pub fn value(&self, field: usize) -> &str {
-        match field {
-            0 => &self.ip,
-            1 => &self.prefix,
-            _ => &self.gateway,
+    /// 光标所在行在 [`NetEdit::rows`] 里的位置；字段被模式隐藏时退回第一行。
+    pub fn row(&self) -> usize {
+        self.rows()
+            .iter()
+            .position(|field| *field == self.field)
+            .unwrap_or(0)
+    }
+
+    /// 点第 `row` 行：把光标挪到那一行的字段。
+    pub fn select(&mut self, row: usize) {
+        if let Some(field) = self.rows().get(row) {
+            self.field = *field;
         }
     }
 
-    /// 字段的可变引用，输入与退格都改这里。
-    pub fn value_mut(&mut self, field: usize) -> &mut String {
+    /// 分配方式的分段下标：0 自动、1 手动。
+    pub fn mode_index(&self) -> usize {
+        match self.mode {
+            IpMode::Auto => 0,
+            IpMode::Manual => 1,
+        }
+    }
+
+    /// 切换分配方式，光标回到第一行。
+    ///
+    /// 字段行会随模式增减，光标留在原来的位置就可能指到一个已经藏起来的
+    /// 字段上，所以一律回到「IP 分配」这一行。
+    pub fn set_mode(&mut self, mode: IpMode) {
+        self.mode = mode;
+        self.field = NetField::Mode;
+        self.error = None;
+        self.done = false;
+    }
+
+    /// 在自动与手动之间来回切。
+    pub fn toggle_mode(&mut self) {
+        let next = match self.mode {
+            IpMode::Auto => IpMode::Manual,
+            IpMode::Manual => IpMode::Auto,
+        };
+        self.set_mode(next);
+    }
+
+    /// 字段当前的值；分配方式不是文本，返回空串。
+    pub fn value(&self, field: NetField) -> &str {
         match field {
-            0 => &mut self.ip,
-            1 => &mut self.prefix,
-            _ => &mut self.gateway,
+            NetField::Address => &self.ip,
+            NetField::Prefix => &self.prefix,
+            NetField::Gateway => &self.gateway,
+            NetField::Dns1 => &self.dns1,
+            NetField::Dns2 => &self.dns2,
+            NetField::Mode => "",
+        }
+    }
+
+    /// 字段的可变引用；分配方式没有文本可改。
+    pub fn value_mut(&mut self, field: NetField) -> Option<&mut String> {
+        match field {
+            NetField::Address => Some(&mut self.ip),
+            NetField::Prefix => Some(&mut self.prefix),
+            NetField::Gateway => Some(&mut self.gateway),
+            NetField::Dns1 => Some(&mut self.dns1),
+            NetField::Dns2 => Some(&mut self.dns2),
+            NetField::Mode => None,
         }
     }
 
@@ -672,7 +814,9 @@ impl NetEdit {
             return false;
         }
         let field = self.field;
-        let value = self.value_mut(field);
+        let Some(value) = self.value_mut(field) else {
+            return false;
+        };
         if value.len() >= 24 {
             return false;
         }
@@ -685,7 +829,10 @@ impl NetEdit {
     /// 退格。
     pub fn backspace(&mut self) -> bool {
         let field = self.field;
-        if self.value_mut(field).pop().is_some() {
+        let Some(value) = self.value_mut(field) else {
+            return false;
+        };
+        if value.pop().is_some() {
             self.error = None;
             self.done = false;
             return true;
@@ -695,26 +842,62 @@ impl NetEdit {
 
     /// 上下切字段，到头就停住，不环绕——表单里绕回第一行会让人以为没动。
     pub fn shift_field(&mut self, down: bool) {
-        let next = if down {
-            (self.field + 1).min(Self::FIELDS - 1)
-        } else {
-            self.field.saturating_sub(1)
+        let rows = self.rows();
+        let current = self.row();
+        let next = match down {
+            true => (current + 1).min(rows.len() - 1),
+            false => current.saturating_sub(1),
         };
-        self.field = next;
+        self.field = rows[next];
     }
 
-    /// 校验三个字段；`Err` 里是给用户看的一句话。
+    /// Tab 切到下一行并绕回第一行：Tab 是「走到下一个该填的」，不像方向键
+    /// 那样在边界停住，绕回去才符合表单的习惯。
+    pub fn cycle_field(&mut self) {
+        let rows = self.rows();
+        let next = (self.row() + 1) % rows.len();
+        self.field = rows[next];
+    }
+
+    /// 提交给 NetworkManager 的地址，已带前缀。
+    pub fn address(&self) -> String {
+        format!("{}/{}", self.ip, self.prefix)
+    }
+
+    /// 要写进去的 DNS；空表表示沿用 DHCP 下发的。
+    pub fn dns(&self) -> Vec<String> {
+        [self.dns1.trim(), self.dns2.trim()]
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// 校验字段；`Err` 里是给用户看的一句话。
+    ///
+    /// 自动分配时地址三项由 DHCP 给，不校验；DNS 两种模式都能自己填。
     pub fn check(&self) -> Result<(), String> {
-        if !is_ipv4(&self.ip) {
-            return Err(String::from("地址格式应为 192.168.1.10"));
+        if self.mode == IpMode::Manual {
+            if !is_ipv4(&self.ip) {
+                return Err(String::from("IP 地址格式应为 192.168.1.10"));
+            }
+            let prefix = self.prefix.parse::<u8>().ok();
+            match prefix {
+                Some(0..=32) => {}
+                _ => return Err(String::from("子网前缀应为 0-32，例如 24")),
+            }
+            if !self.gateway.is_empty() && !is_ipv4(&self.gateway) {
+                return Err(String::from("网关格式应为 192.168.1.1"));
+            }
         }
-        let prefix = self.prefix.parse::<u8>().ok();
-        match prefix {
-            Some(0..=32) => {}
-            _ => return Err(String::from("前缀应为 0-32，例如 24")),
+        if self.dns1.is_empty() && !self.dns2.is_empty() {
+            return Err(String::from("填了备用 DNS 就要先填首选 DNS"));
         }
-        if !self.gateway.is_empty() && !is_ipv4(&self.gateway) {
-            return Err(String::from("网关格式应为 192.168.1.1"));
+        if !self.dns1.is_empty() && !is_ipv4(&self.dns1) {
+            return Err(String::from("首选 DNS 格式应为 8.8.8.8"));
+        }
+        if !self.dns2.is_empty() && !is_ipv4(&self.dns2) {
+            return Err(String::from("备用 DNS 格式应为 1.1.1.1"));
         }
         Ok(())
     }
@@ -822,6 +1005,13 @@ pub struct Panel {
     pub audio: AudioState,
     /// 网络视图的网卡与地址快照。
     pub net: Network,
+    /// 是否正在后台采集网络快照。
+    ///
+    /// 采集要跑 `ip` 与 `nmcli`，不能卡在主循环里等；这期间画「正在读取」，
+    /// 而不是把空快照当成「这台机器没有网卡」。
+    pub net_loading: bool,
+    /// 是否正在后台采集音量状态。
+    pub audio_loading: bool,
     /// 网络视图的改地址表单；`None` 表示正处在网卡列表。
     pub net_edit: Option<NetEdit>,
     /// 正在浏览哪块无线网卡的热点；`None` 表示不在 WiFi 列表。
@@ -884,6 +1074,8 @@ impl Panel {
             hits: Vec::new(),
             audio: AudioState::default(),
             net: Network::default(),
+            net_loading: false,
+            audio_loading: false,
             net_edit: None,
             wifi_iface: None,
             wifi: Vec::new(),
@@ -1058,7 +1250,8 @@ impl Panel {
                 .filter(|index| !pinned.contains(index))
                 .collect();
             rest.sort_by(|a, b| entries[*a].name.cmp(&entries[*b].name));
-            pinned.extend(rest.into_iter().take(START_PINNED_MAX - pinned.len()));
+            pinned
+                .extend(rest.into_iter().take(START_PINNED_MAX - pinned.len()));
         }
         self.pinned = pinned;
         self.start.clamp_grid(self.pinned.len());
@@ -1313,13 +1506,46 @@ mod tests {
         });
         let mut panel = Panel::new(0);
         panel.repin(&list);
-        assert_eq!(panel.pinned.first(), Some(&3), "默认清单里的 firefox 排最前");
+        assert_eq!(
+            panel.pinned.first(),
+            Some(&3),
+            "默认清单里的 firefox 排最前"
+        );
         assert_eq!(panel.pinned.len(), list.len(), "空位由其余应用补齐");
         // 同一个应用不会被固定两次。
         let mut unique = panel.pinned.clone();
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), panel.pinned.len());
+    }
+
+    #[test]
+    fn launcher_entry_is_pinned_and_searchable() {
+        // 开始菜单曾经只固定了一份不存在的 `yl-panel` 条目，结果整套组件
+        // 里唯独「启动器」既不在网格里、也搜不到。这里用渲染出来的那份
+        // 条目核对两件事：固定区能固定它，中英文查询都能命中。
+        let entries = vec![AppEntry {
+            name: "YL-启动器".into(),
+            comment: "搜索并打开所有已安装应用".into(),
+            exec: "yl panel launcher".into(),
+            icon: "system-search".into(),
+            terminal: false,
+            keywords: vec!["yl".into(), "launcher".into(), "启动器".into()],
+            source: PathBuf::from("/tmp/yl-launcher.desktop"),
+        }];
+        let mut panel = Panel::new(0);
+        panel.repin(&entries);
+        assert_eq!(panel.pinned, vec![0], "开始菜单必须固定启动器");
+
+        for query in ["launcher", "启动", "yl"] {
+            panel.start.query = query.into();
+            panel.refilter_start(&entries);
+            assert_eq!(
+                panel.start.hits.len(),
+                1,
+                "查询 {query} 应该命中启动器"
+            );
+        }
     }
 
     #[test]
@@ -1369,24 +1595,81 @@ mod tests {
 
     #[test]
     fn net_edit_prefills_the_current_address() {
-        let edit = NetEdit::new(0, Some("10.0.2.15/24"));
+        let settings = IpSettings {
+            automatic: false,
+            address: Some("10.0.2.15/24".into()),
+            gateway: "10.0.2.2".into(),
+            dns: vec!["8.8.8.8".into()],
+        };
+        let edit = NetEdit::new(0, &settings, None, None);
+        assert_eq!(edit.mode, IpMode::Manual);
         assert_eq!(edit.ip, "10.0.2.15");
         assert_eq!(edit.prefix, "24");
-        assert!(edit.gateway.is_empty());
+        assert_eq!(edit.gateway, "10.0.2.2");
+        assert_eq!(edit.dns1, "8.8.8.8");
         assert!(edit.check().is_ok());
     }
 
     #[test]
-    fn net_edit_without_an_address_keeps_a_sane_prefix() {
-        let edit = NetEdit::new(1, None);
+    fn net_edit_falls_back_to_the_live_address_and_gateway() {
+        let settings = IpSettings::default();
+        let edit = NetEdit::new(
+            1,
+            &settings,
+            Some("192.168.1.7/16"),
+            Some("192.168.1.1"),
+        );
+        assert_eq!(edit.mode, IpMode::Auto);
+        assert_eq!(edit.ip, "192.168.1.7");
+        assert_eq!(edit.prefix, "16");
+        assert_eq!(edit.gateway, "192.168.1.1");
+    }
+
+    #[test]
+    fn net_edit_manual_without_an_address_fails_the_check() {
+        let settings = IpSettings {
+            automatic: false,
+            ..IpSettings::default()
+        };
+        let edit = NetEdit::new(1, &settings, None, None);
         assert!(edit.ip.is_empty());
         assert_eq!(edit.prefix, "24");
         assert!(edit.check().is_err());
     }
 
     #[test]
+    fn net_edit_auto_skips_the_address_check() {
+        let edit = NetEdit::new(0, &IpSettings::default(), None, None);
+        assert_eq!(edit.mode, IpMode::Auto);
+        assert!(edit.check().is_ok());
+        // 自动模式下地址三项被藏起来，只剩分配方式与两个 DNS。
+        assert_eq!(edit.rows().len(), 3);
+        assert!(!edit.rows().contains(&NetField::Address));
+    }
+
+    #[test]
+    fn net_edit_switching_mode_resets_the_cursor_to_the_segment() {
+        let mut edit = NetEdit::new(0, &IpSettings::default(), None, None);
+        edit.field = NetField::Dns2;
+        edit.toggle_mode();
+        assert_eq!(edit.mode, IpMode::Manual);
+        // 手动模式行数变多，光标留在 DNS 上会跳过刚出现的地址行。
+        assert_eq!(edit.field, NetField::Mode);
+        edit.toggle_mode();
+        assert_eq!(edit.mode, IpMode::Auto);
+    }
+
+    #[test]
     fn net_edit_rejects_bad_addresses() {
-        let mut edit = NetEdit::new(0, None);
+        let mut edit = NetEdit::new(
+            0,
+            &IpSettings {
+                automatic: false,
+                ..IpSettings::default()
+            },
+            None,
+            None,
+        );
         edit.ip = "192.168.1.300".into();
         assert!(edit.check().is_err());
         edit.ip = "192.168.1".into();
@@ -1402,8 +1685,21 @@ mod tests {
     }
 
     #[test]
+    fn net_edit_rejects_a_dns_without_a_preferred_one() {
+        let mut edit = NetEdit::new(0, &IpSettings::default(), None, None);
+        edit.dns2 = "1.1.1.1".into();
+        assert!(edit.check().is_err());
+        edit.dns1 = "8.8.8".into();
+        assert!(edit.check().is_err());
+        edit.dns1 = "8.8.8.8".into();
+        assert!(edit.check().is_ok());
+        assert_eq!(edit.dns(), vec!["8.8.8.8", "1.1.1.1"]);
+    }
+
+    #[test]
     fn net_edit_only_accepts_numeric_input() {
-        let mut edit = NetEdit::new(0, None);
+        let mut edit = NetEdit::new(0, &IpSettings::default(), None, None);
+        edit.field = NetField::Address;
         assert!(!edit.push('a'));
         assert!(edit.push('1'));
         assert!(edit.push('.'));
@@ -1416,20 +1712,38 @@ mod tests {
     }
 
     #[test]
+    fn net_edit_segment_row_is_not_text_input() {
+        let mut edit = NetEdit::new(0, &IpSettings::default(), None, None);
+        assert_eq!(edit.field, NetField::Mode);
+        assert!(!edit.push('1'));
+        assert!(!edit.backspace());
+    }
+
+    #[test]
     fn net_edit_moves_between_fields_without_wrapping_up() {
-        let mut edit = NetEdit::new(0, None);
+        let mut edit = NetEdit::new(0, &IpSettings::default(), None, None);
         edit.shift_field(false);
-        assert_eq!(edit.field, 0);
-        for _ in 0..5 {
+        assert_eq!(edit.field, NetField::Mode);
+        for _ in 0..8 {
             edit.shift_field(true);
         }
-        assert_eq!(edit.field, NetEdit::FIELDS - 1);
+        assert_eq!(edit.field, *edit.rows().last().expect("至少一行"));
+    }
+
+    #[test]
+    fn net_edit_tab_cycles_back_to_the_first_row() {
+        let mut edit = NetEdit::new(0, &IpSettings::default(), None, None);
+        for _ in 0..3 {
+            edit.cycle_field();
+        }
+        assert_eq!(edit.field, NetField::Mode);
     }
 
     #[test]
     fn leaving_network_closes_the_form() {
         let mut panel = Panel::new(0);
-        panel.net_edit = Some(NetEdit::new(0, None));
+        panel.net_edit =
+            Some(NetEdit::new(0, &IpSettings::default(), None, None));
         panel.show(View::Calendar);
         assert!(panel.net_edit.is_none());
     }
@@ -1443,7 +1757,8 @@ mod tests {
         panel.wifi_edit = Some(WifiEdit::new(0, "home"));
         assert_eq!(panel.net_stage(), NetStage::Password);
         // 改地址表单压在最上层，即使热点列表还开着也算 Address。
-        panel.net_edit = Some(NetEdit::new(0, None));
+        panel.net_edit =
+            Some(NetEdit::new(0, &IpSettings::default(), None, None));
         assert_eq!(panel.net_stage(), NetStage::Address);
         panel.net_edit = None;
         assert_eq!(panel.net_stage(), NetStage::Password);

@@ -4,9 +4,10 @@
 //! 因此设置窗口不需要维护自己的配置副本，也不会出现界面与文件不一致。
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
 
+use yl_core::config::DockMode;
 use yl_core::desktop::AppEntry;
 use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
@@ -412,6 +413,12 @@ impl SettingsApp {
             self.prompt_for_file_if_needed();
         }
         notify_daemon();
+        // Dock 的开关要立刻生效：关掉时进程退出，打开时进程补起来。
+        if def.section == "bar" && def.key == "dock" {
+            if let Some(message) = sync_dock() {
+                self.status = message;
+            }
+        }
         true
     }
 
@@ -597,7 +604,7 @@ impl SettingsApp {
         }
         let value = self.values[row].clone();
         let next = match def.kind {
-            Kind::Toggle => model::toggle(&value),
+            Kind::Toggle | Kind::Switch { .. } => model::toggle(&value),
             Kind::Choice { .. } => model::cycle(&value, def.kind),
             _ => model::nudge(def.kind, &value, direction),
         };
@@ -619,7 +626,7 @@ impl SettingsApp {
         }
         let value = self.values[row].clone();
         let next = match def.kind {
-            Kind::Toggle => model::toggle(&value),
+            Kind::Toggle | Kind::Switch { .. } => model::toggle(&value),
             Kind::Action => {
                 self.open_picker();
                 return true;
@@ -814,7 +821,9 @@ impl SettingsApp {
         let mut targets = Vec::with_capacity(page.rows.len());
         for (index, row) in page.rows.iter().enumerate() {
             let on = match (row.kind, self.values.get(index)) {
-                (Kind::Toggle, Some(Value::Bool(on))) => *on,
+                (Kind::Toggle | Kind::Switch { .. }, Some(Value::Bool(on))) => {
+                    *on
+                }
                 _ => false,
             };
             targets.push(if on { 1.0 } else { 0.0 });
@@ -938,7 +947,7 @@ impl SettingsApp {
         }
         let value = self.values[row].clone();
         let next = match def.kind {
-            Kind::Toggle => model::toggle(&value),
+            Kind::Toggle | Kind::Switch { .. } => model::toggle(&value),
             Kind::Choice { .. } => model::cycle(&value, def.kind),
             _ => {
                 let ratio =
@@ -1739,6 +1748,41 @@ fn spawn_reaped(command: &mut std::process::Command) -> bool {
             true
         }
         Err(_) => false,
+    }
+}
+
+/// 让运行中的 Dock 立刻跟上 `bar.dock`。
+///
+/// 关掉时 `yld` 的重载广播本身会让 Dock 自己退出，这里再补一次 `Quit`，
+/// 是为了 `yld` 没在跑的时候也能马上收走；打开时若 Dock 不在就拉起来，
+/// 不必等下一次登录。
+fn sync_dock() -> Option<String> {
+    if matches!(load_config().bar.dock, DockMode::Hidden) {
+        let _ =
+            transport::send_component(Component::Dock, &ComponentRequest::Quit);
+        return None;
+    }
+    if transport::send_component(Component::Dock, &ComponentRequest::Ping)
+        .is_ok()
+    {
+        return None;
+    }
+    // 组件都装在同一个目录里，优先按自身路径找同级的 `yl-dock`。
+    let program = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("yl-dock")))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("yl-dock"));
+    let mut command = Command::new(program);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    match spawn_reaped(&mut command) {
+        true => None,
+        false => {
+            Some("Dock 启动失败，请检查 yl-dock 是否在 PATH 里".to_string())
+        }
     }
 }
 

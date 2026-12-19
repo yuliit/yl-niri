@@ -8,6 +8,15 @@
 //! 启动（约 3ms），调用方按需限流，别每秒都问。
 
 use std::process::Command;
+use std::time::Duration;
+
+use crate::proc;
+
+/// 一次 `wpctl` 调用的上限。
+///
+/// 正常只要几毫秒，但音频服务卡住时 `wpctl` 会一直等 socket 回应。状态栏与
+/// 面板都在自己的主循环里读它，卡一次就等于整个界面卡死，所以必须限时。
+const TIMEOUT: Duration = Duration::from_secs(2);
 
 /// 默认输出设备。
 pub const SINK: &str = "@DEFAULT_AUDIO_SINK@";
@@ -41,11 +50,12 @@ impl Device {
 
 /// 读某个设备的音量与静音状态；读不到返回 [`Device::MISSING`]。
 pub fn read(target: &str) -> Device {
-    let output =
-        match Command::new("wpctl").args(["get-volume", target]).output() {
-            Ok(output) if output.status.success() => output,
-            _ => return Device::MISSING,
-        };
+    let mut command = Command::new("wpctl");
+    command.args(["get-volume", target]);
+    let output = match proc::output(&mut command, TIMEOUT) {
+        Some(output) if output.status.success() => output,
+        _ => return Device::MISSING,
+    };
     match parse(&String::from_utf8_lossy(&output.stdout)) {
         Some((percent, muted)) => Device {
             available: true,
@@ -64,9 +74,9 @@ pub fn adjust(target: &str, delta: i32) -> bool {
         true => format!("{delta}%+"),
         false => format!("{}%-", -delta),
     };
-    Command::new("wpctl")
-        .args(["set-volume", target, &step])
-        .output()
+    let mut command = Command::new("wpctl");
+    command.args(["set-volume", target, &step]);
+    proc::output(&mut command, TIMEOUT)
         .map(|output| output.status.success())
         .unwrap_or(false)
 }
@@ -74,18 +84,18 @@ pub fn adjust(target: &str, delta: i32) -> bool {
 /// 把音量设为指定百分比：点击滑块轨道时用绝对位置，而不是相对加减。
 pub fn set(target: &str, percent: u8) -> bool {
     let value = format!("{:.2}", f32::from(percent.min(100)) / 100.0);
-    Command::new("wpctl")
-        .args(["set-volume", target, &value])
-        .output()
+    let mut command = Command::new("wpctl");
+    command.args(["set-volume", target, &value]);
+    proc::output(&mut command, TIMEOUT)
         .map(|output| output.status.success())
         .unwrap_or(false)
 }
 
 /// 切换静音。
 pub fn toggle_mute(target: &str) -> bool {
-    Command::new("wpctl")
-        .args(["set-mute", target, "toggle"])
-        .output()
+    let mut command = Command::new("wpctl");
+    command.args(["set-mute", target, "toggle"]);
+    proc::output(&mut command, TIMEOUT)
         .map(|output| output.status.success())
         .unwrap_or(false)
 }

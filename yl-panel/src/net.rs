@@ -6,7 +6,43 @@
 //! 网卡列表照常显示。
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
+use std::time::Duration;
+
+use yl_core::proc;
+
+/// 本地 `ip` 查询的上限：只读一次 netlink，正常都是毫秒级。
+const IP_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// `nmcli` 查询的上限。
+///
+/// NetworkManager 忙的时候 `nmcli` 会一直等 D-Bus 回应，没有上限的话面板
+/// 的主循环就陪着它一起卡住——用户看到的是「点哪个组件都没反应」。
+const NMCLI_READ_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// 写入连接配置的上限：modify 只是写一份 profile，很快。
+const NMCLI_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 激活连接的上限：要等关联与 DHCP，比查询慢得多。
+const NMCLI_UP_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// 扫描热点的上限：`--rescan yes` 要把每个信道扫一遍。
+const NMCLI_SCAN_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// 连接热点的上限：关联、四次握手、DHCP 全在里面。
+const NMCLI_CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// 跑一条命令并收下输出，超时按「没拿到结果」处理。
+fn output(command: &mut Command, timeout: Duration) -> Option<Output> {
+    proc::output(command, timeout)
+}
+
+/// 只要 stdout 文本；失败或超时返回空串。
+fn stdout_text(command: &mut Command, timeout: Duration) -> String {
+    output(command, timeout)
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+        .unwrap_or_default()
+}
 
 /// 地址族。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +68,8 @@ pub struct Interface {
     pub level: u8,
     /// NetworkManager 里对应的连接名，改配置时按它定位。
     pub connection: Option<String>,
+    /// 内核路由表里的默认网关；没有路由（未连接）时为空。
+    pub gateway: Option<String>,
     pub addrs: Vec<Addr>,
 }
 
@@ -98,21 +136,20 @@ impl Wifi {
 /// 强制重扫（`--rescan yes`）：用户打开面板就是想看「现在有什么网」，
 /// 拿缓存列表等于让他对着几分钟前的状态做决定。
 pub fn scan_wifi(device: &str) -> Vec<Wifi> {
-    let output = Command::new("nmcli")
-        .args([
-            "-t",
-            "-f",
-            "SSID,SIGNAL,SECURITY,ACTIVE",
-            "device",
-            "wifi",
-            "list",
-            "ifname",
-            device,
-            "--rescan",
-            "yes",
-        ])
-        .output();
-    let Ok(output) = output else {
+    let mut command = Command::new("nmcli");
+    command.args([
+        "-t",
+        "-f",
+        "SSID,SIGNAL,SECURITY,ACTIVE",
+        "device",
+        "wifi",
+        "list",
+        "ifname",
+        device,
+        "--rescan",
+        "yes",
+    ]);
+    let Some(output) = output(&mut command, NMCLI_SCAN_TIMEOUT) else {
         return Vec::new();
     };
     if !output.status.success() {
@@ -136,9 +173,8 @@ pub fn connect_wifi(
     }
     connect.args(["ifname", device]);
 
-    let out = connect
-        .output()
-        .map_err(|error| format!("无法执行 nmcli：{error}"))?;
+    let out = output(&mut connect, NMCLI_CONNECT_TIMEOUT)
+        .ok_or_else(|| String::from("nmcli 连接超时"))?;
     if !out.status.success() {
         return Err(first_line(&out.stderr, "连接失败"));
     }
@@ -225,12 +261,14 @@ fn percent_level(percent: f32) -> u8 {
 
 /// 采集一帧快照。
 pub fn read() -> Network {
-    let text = Command::new("ip")
-        .args(["-o", "addr", "show"])
-        .output()
-        .ok()
-        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-        .unwrap_or_default();
+    let text = stdout_text(
+        Command::new("ip").args(["-o", "addr", "show"]),
+        IP_TIMEOUT,
+    );
+    let routes = stdout_text(
+        Command::new("ip").args(["route", "show", "default"]),
+        IP_TIMEOUT,
+    );
     let wireless =
         std::fs::read_to_string("/proc/net/wireless").unwrap_or_default();
     let mut net = snapshot(
@@ -238,6 +276,14 @@ pub fn read() -> Network {
         &text,
         parse_wireless(&wireless),
     );
+    // 默认网关只在路由表里有，`ip addr` 看不到，单独补一遍。
+    let gateways = parse_gateways(&routes);
+    for iface in &mut net.interfaces {
+        iface.gateway = gateways
+            .iter()
+            .find(|(device, _)| *device == iface.name)
+            .map(|(_, gateway)| gateway.clone());
+    }
     // 连接名只能从 NetworkManager 拿，sysfs 里没有，单独补一遍。
     let links = nmcli_links();
     for iface in &mut net.interfaces {
@@ -254,10 +300,9 @@ pub fn read() -> Network {
 /// 没装 NetworkManager 或查询失败时返回空表，面板照样显示地址，只是改配置
 /// 那一步会提示不可用。
 fn nmcli_links() -> Vec<(String, String)> {
-    let output = Command::new("nmcli")
-        .args(["-t", "-f", "DEVICE,CONNECTION", "device", "status"])
-        .output();
-    let Ok(output) = output else {
+    let mut command = Command::new("nmcli");
+    command.args(["-t", "-f", "DEVICE,CONNECTION", "device", "status"]);
+    let Some(output) = output(&mut command, NMCLI_READ_TIMEOUT) else {
         return Vec::new();
     };
     if !output.status.success() {
@@ -281,39 +326,182 @@ fn parse_links(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// 应用静态 IPv4 配置：改 NetworkManager 连接，再重新激活它。
+/// 解析 `ip route show default`：`default via 10.0.2.2 dev enp0s3 ...`。
+///
+/// 一块网卡可能有多条默认路由（策略路由），取第一条，和 `ip addr` 只报
+/// 主地址的口径一致。
+fn parse_gateways(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        if fields.next() != Some("default") {
+            continue;
+        }
+        let mut gateway = None;
+        let mut device = None;
+        while let Some(field) = fields.next() {
+            match field {
+                "via" => gateway = fields.next(),
+                "dev" => device = fields.next(),
+                _ => {}
+            }
+        }
+        let (Some(gateway), Some(device)) = (gateway, device) else {
+            continue;
+        };
+        if out.iter().any(|(name, _)| name == device) {
+            continue;
+        }
+        out.push((device.to_string(), gateway.to_string()));
+    }
+    out
+}
+
+/// 应用一份 IPv4 配置：改 NetworkManager 连接，再重新激活它。
 ///
 /// 走 `nmcli` 而不是直接 `ip addr`：前者由 polkit 授权，普通用户点一下就
-/// 生效，后者要 root。`ip`/`prefix`/`gateway` 由调用方校验过格式。
-pub fn apply(
-    connection: &str,
-    ip: &str,
-    prefix: &str,
-    gateway: &str,
-) -> Result<(), String> {
+/// 生效，后者要 root。字段格式由调用方校验过。
+pub fn apply(connection: &str, change: &IpChange<'_>) -> Result<(), String> {
     let mut modify = Command::new("nmcli");
     modify.args(["connection", "modify", connection]);
-    modify.args(["ipv4.method", "manual"]);
-    modify.arg("ipv4.addresses").arg(format!("{ip}/{prefix}"));
-    // 网关留空要显式清掉，否则旧网关会留着，路由就还是老样子。
-    modify.arg("ipv4.gateway").arg(gateway);
+    match change.automatic {
+        true => {
+            // 自动分配要显式清掉静态地址与网关，否则 nmcli 会留着上一份，
+            // 下次切回自动仍然是老地址。
+            modify.args(["ipv4.method", "auto"]);
+            modify.args(["ipv4.addresses", ""]);
+            modify.args(["ipv4.gateway", ""]);
+        }
+        false => {
+            modify.args(["ipv4.method", "manual"]);
+            modify.arg("ipv4.addresses").arg(change.address);
+            // 网关留空要显式清掉，否则旧网关会留着，路由就还是老样子。
+            modify.arg("ipv4.gateway").arg(change.gateway);
+        }
+    }
+    // DNS 留空表示沿用 DHCP 下发的那两个；一旦自己填了就必须
+    // `ignore-auto-dns yes`，否则 DHCP 的 DNS 会盖在上面。
+    let dns = change.dns.join(" ");
+    modify.args(["ipv4.dns", &dns]);
+    modify.args([
+        "ipv4.ignore-auto-dns",
+        match dns.is_empty() {
+            true => "no",
+            false => "yes",
+        },
+    ]);
 
-    let out = modify
-        .output()
-        .map_err(|error| format!("无法执行 nmcli：{error}"))?;
+    let out = output(&mut modify, NMCLI_WRITE_TIMEOUT)
+        .ok_or_else(|| String::from("nmcli 修改超时"))?;
     if !out.status.success() {
         return Err(first_line(&out.stderr, "nmcli 修改失败"));
     }
 
     // 改完立刻重新激活，新地址才会真正落到网卡上。
-    let up = Command::new("nmcli")
-        .args(["connection", "up", connection])
-        .output()
-        .map_err(|error| format!("无法执行 nmcli：{error}"))?;
-    if !up.status.success() {
-        return Err(first_line(&up.stderr, "nmcli 激活失败"));
+    let mut up = Command::new("nmcli");
+    up.args(["connection", "up", connection]);
+    let out = output(&mut up, NMCLI_UP_TIMEOUT)
+        .ok_or_else(|| String::from("nmcli 激活超时"))?;
+    if !out.status.success() {
+        return Err(first_line(&out.stderr, "nmcli 激活失败"));
     }
     Ok(())
+}
+
+/// 一次要写进 NetworkManager 的 IPv4 配置。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IpChange<'a> {
+    /// `true` 表示自动（DHCP），地址三项会被清空。
+    pub automatic: bool,
+    /// 已带前缀的地址，形如 `192.168.1.10/24`。
+    pub address: &'a str,
+    pub gateway: &'a str,
+    /// 空的表表示沿用 DHCP 下发的 DNS。
+    pub dns: &'a [String],
+}
+
+/// 一条连接在 NetworkManager 里现有的 IPv4 配置，用来预填编辑页。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IpSettings {
+    /// `ipv4.method` 是 auto（DHCP）还是 manual。
+    pub automatic: bool,
+    /// 静态地址，形如 `192.168.1.10/24`。
+    pub address: Option<String>,
+    pub gateway: String,
+    /// 首选、备用 DNS；空的表示沿用 DHCP 下发的那两个。
+    pub dns: Vec<String>,
+}
+
+impl Default for IpSettings {
+    /// 读不到配置时按「自动」起步：绝大多数机器靠 DHCP 拿地址，从手动起步
+    /// 会让人对着一个空地址框，一提交就把网卡写成没地址。
+    fn default() -> Self {
+        Self {
+            automatic: true,
+            address: None,
+            gateway: String::new(),
+            dns: Vec::new(),
+        }
+    }
+}
+
+/// 读一条连接的现有 IPv4 配置。
+///
+/// 编辑页要从这里预填，用户才看得到「现在是自动还是手动、地址网关 DNS 各是
+/// 什么」，而不是对着一张空表猜。查询失败返回 `None`，调用方退回用网卡上
+/// 的实时地址预填。
+pub fn settings(connection: &str) -> Option<IpSettings> {
+    let mut command = Command::new("nmcli");
+    command.args([
+        "-t",
+        "-f",
+        "ipv4.method,ipv4.addresses,ipv4.gateway,ipv4.dns",
+        "connection",
+        "show",
+        connection,
+    ]);
+    let output = output(&mut command, NMCLI_READ_TIMEOUT)?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(parse_settings(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// 解析 `nmcli -t ... connection show` 的 `键:值` 行。
+fn parse_settings(text: &str) -> IpSettings {
+    let mut settings = IpSettings {
+        automatic: true,
+        ..IpSettings::default()
+    };
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "ipv4.method" => settings.automatic = value == "auto",
+            "ipv4.addresses" => {
+                // 多个地址用逗号分隔，编辑页只认第一个，和 `ip addr` 取主
+                // 地址是同一口径。
+                settings.address = value
+                    .split(',')
+                    .map(str::trim)
+                    .find(|part| !part.is_empty())
+                    .map(str::to_string);
+            }
+            "ipv4.gateway" => settings.gateway = value.to_string(),
+            "ipv4.dns" => {
+                settings.dns = value
+                    .split([',', ' '])
+                    .map(str::trim)
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+            _ => {}
+        }
+    }
+    settings
 }
 
 /// 取 stderr 的第一行非空内容，作为给用户看的失败原因。
@@ -366,6 +554,7 @@ pub fn snapshot(
             up,
             level,
             connection: None,
+            gateway: None,
             addrs,
         });
     }
@@ -481,6 +670,7 @@ mod tests {
             up: true,
             level: 3,
             connection: Some("home".into()),
+            gateway: Some("192.168.1.1".into()),
             addrs: vec![
                 Addr {
                     family: Family::V6,
@@ -526,6 +716,47 @@ mod tests {
     fn links_keep_colons_inside_the_connection_name() {
         let found = parse_links("enp0s3:Office: LAN\n");
         assert_eq!(found[0].1, "Office: LAN");
+    }
+
+    #[test]
+    fn gateways_come_from_the_default_route() {
+        let text = "default via 10.0.2.2 dev enp0s3 proto dhcp src 10.0.2.15 metric 100
+default via 10.0.2.2 dev enp0s3 metric 200
+default via 192.168.1.1 dev wlp2s0 proto dhcp metric 600
+";
+        let found = parse_gateways(text);
+        // 同一块网卡的多条默认路由只留第一条。
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0], ("enp0s3".to_string(), "10.0.2.2".to_string()));
+        assert_eq!(found[1], ("wlp2s0".to_string(), "192.168.1.1".to_string()));
+    }
+
+    #[test]
+    fn settings_read_the_current_method_and_fields() {
+        let text = "ipv4.method:manual
+ipv4.addresses:192.168.1.10/24,192.168.1.11/24
+ipv4.gateway:192.168.1.1
+ipv4.dns:8.8.8.8,1.1.1.1
+";
+        let found = parse_settings(text);
+        assert!(!found.automatic);
+        assert_eq!(found.address.as_deref(), Some("192.168.1.10/24"));
+        assert_eq!(found.gateway, "192.168.1.1");
+        assert_eq!(found.dns, vec!["8.8.8.8", "1.1.1.1"]);
+    }
+
+    #[test]
+    fn settings_default_to_automatic_without_dns() {
+        let text = "ipv4.method:auto
+ipv4.addresses:
+ipv4.gateway:
+ipv4.dns:
+";
+        let found = parse_settings(text);
+        assert!(found.automatic);
+        assert!(found.address.is_none());
+        assert!(found.gateway.is_empty());
+        assert!(found.dns.is_empty());
     }
 
     #[test]

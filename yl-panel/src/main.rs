@@ -17,7 +17,7 @@ mod quick;
 mod view;
 
 use std::process::{Command, ExitCode};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use yl_core::audio;
 use yl_core::generated::BarFile;
@@ -35,7 +35,10 @@ use yl_wayland::{
 use crate::desktop::AppEntry;
 use crate::paint::Click;
 use crate::quick::{Action, Quick};
-use crate::view::{AudioState, NetEdit, NetStage, Panel, View, WifiEdit, START_COLS};
+use crate::view::{
+    AudioState, IpMode, NetEdit, NetField, NetStage, Panel, View, WifiEdit,
+    START_COLS,
+};
 
 /// 可见时的唤醒间隔：键盘事件会主动唤醒，这个值只用来兜底。
 const TICK_VISIBLE_MS: u32 = 200;
@@ -66,11 +69,6 @@ const AXIS_NOTCH: f64 = 15.0;
 /// 触控板快速划一下的原始值可以到几十，不设上限的话一滑就到底，正是原来
 /// 「滚一下直接到底」的原因。
 const MAX_WHEEL_ROWS: f64 = 4.0;
-/// 指针离开纯鼠标浮层后，等多久再收起。
-///
-/// 给一小段宽限：鼠标只是路过或抖动一下不该把浮层关掉，真要移动光标去
-/// 别的窗口时，这点延迟也远小于人的操作间隔，看不出滞后。
-const LEAVE_HIDE_MS: u64 = 400;
 
 fn main() -> ExitCode {
     match run() {
@@ -94,6 +92,17 @@ struct PanelApp {
     shift: bool,
     /// 最近一次呼出的时刻，用来驱动光标闪烁相位。
     shown_at: Instant,
+    /// 浮层当前是否握着键盘焦点。
+    ///
+    /// 收起规则照搬 macOS 的 transient 弹层（popover / NSPanel）：弹层一出现
+    /// 就主动拿走键盘焦点，于是「焦点被拿走」等价于弹层不再是键盘窗口
+    /// （resign key window），只可能是用户点了别的窗口，据此收起；而还没
+    /// 拿到焦点时收到的 `FocusLost` 只是合成器在表面映射阶段的重分配噪声，
+    /// 不能当用户操作。
+    ///
+    /// 这比按时间算稳定期可靠：冷启动建层要几百毫秒，时间窗该开多久纯凭
+    /// 经验，而焦点归属是合成器给出的确定状态。
+    focused: bool,
     /// 指针当前悬停的结果行，`None` 表示不在任何行上。
     hover_row: Option<usize>,
     /// 指针当前悬停的快捷磁贴。
@@ -112,14 +121,16 @@ struct PanelApp {
     tile_targets: Vec<f32>,
     /// 磁贴动作的结果，短暂显示在快捷视图的说明行上。
     notice: Option<(String, Instant)>,
-    /// 指针离开浮层后延迟收起的截止时刻；回到浮层上会被撤销。
-    leave_deadline: Option<Instant>,
     /// 浮层贴靠点；`None` 表示交给合成器居中。
     anchor: Option<Anchor>,
     /// 正在后台执行的 WiFi 连接；`None` 表示没有连接在跑。
     wifi_task: Option<WifiTask>,
     /// 正在后台扫描热点；`None` 表示没有扫描在跑。
     wifi_scan: Option<WifiScan>,
+    /// 正在后台采集网络快照；`None` 表示没有采集在跑。
+    net_task: Option<NetTask>,
+    /// 正在后台采集音量状态；`None` 表示没有采集在跑。
+    audio_task: Option<AudioTask>,
 }
 
 /// 一次后台执行的 WiFi 连接。
@@ -145,6 +156,23 @@ struct WifiScan {
     result: std::sync::mpsc::Receiver<Vec<net::Wifi>>,
 }
 
+/// 一次后台网络快照采集。
+///
+/// 采集要跑 `ip` 与 `nmcli`：NetworkManager 忙的时候 `nmcli` 会等上好几秒，
+/// 同步跑就等于把面板冻住，而这正是「点了几次以后再也点不开」的成因——
+/// 主循环卡在命令上，后面排队的显示指令一条都处理不了。
+struct NetTask {
+    result: std::sync::mpsc::Receiver<net::Network>,
+}
+
+/// 一次后台音量状态采集。
+///
+/// `wpctl` 走 PipeWire 的 socket，音频服务卡住时同样会一直等；放到线程里
+/// 跑，打开音量视图的那一下永远不会被它拖住。
+struct AudioTask {
+    result: std::sync::mpsc::Receiver<AudioState>,
+}
+
 impl PanelApp {
     fn new(bar: BarFile) -> Self {
         let tokens = Tokens::from_bar(
@@ -166,6 +194,7 @@ impl PanelApp {
             visible: false,
             shift: false,
             shown_at: Instant::now(),
+            focused: false,
             hover_row: None,
             hover_tile: None,
             press_row: None,
@@ -175,10 +204,11 @@ impl PanelApp {
             tile_active: ValueSet::new(motion),
             tile_targets: Vec::new(),
             notice: None,
-            leave_deadline: None,
             anchor: None,
             wifi_task: None,
             wifi_scan: None,
+            net_task: None,
+            audio_task: None,
         }
     }
 
@@ -241,22 +271,37 @@ impl PanelApp {
         }
         self.visible = true;
         self.shown_at = Instant::now();
+        // 新表面还没拿到键盘焦点，等合成器把焦点交过来再置位。
+        self.focused = false;
         // 呼出瞬间光标先亮着，让人一眼看出搜索框可输入。
         self.panel.caret_on = true;
         // 上次收起前的动作结果不该带回来，每次呼出都从说明状态开始。
         self.notice = None;
-        self.leave_deadline = None;
         self.hover_row = None;
         self.hover_tile = None;
         self.press_row = None;
         self.press_tile = None;
         self.rows.clear();
         self.tiles.clear();
+        trace(format!("呼出 {} 视图", self.panel.view.name()));
     }
 
     /// 收起面板：直接隐藏表面，窗口的淡入淡出交给 niri 自己的动画。
+    ///
+    /// `track_caller` 让日志能写出「到底是谁调用了收起」：只看到收起、
+    /// 看不到触发原因时，这一行就是唯一的线索。
+    #[track_caller]
     fn hide(&mut self) {
+        if self.visible {
+            let caller = std::panic::Location::caller();
+            trace(format!(
+                "收起面板，调用点 {}:{}",
+                caller.file(),
+                caller.line()
+            ));
+        }
         self.visible = false;
+        self.focused = false;
         self.hover_row = None;
         self.hover_tile = None;
         self.press_row = None;
@@ -264,35 +309,15 @@ impl PanelApp {
         self.rows.clear();
         self.tiles.clear();
         self.notice = None;
-        self.leave_deadline = None;
     }
 
-    /// 指针离开浮层：清掉悬停，并给纯鼠标视图安排一次延迟收起。
+    /// 指针离开浮层：只清掉悬停，不收起。
     ///
-    /// 为什么需要这条：`FocusLost` 只在浮层已经拿到键盘焦点时才会来，
-    /// 而刚呼出的浮层还没被点过，用户直接去点别的窗口就不会有焦点变化。
-    /// 指针离开能覆盖这种「没点过就走」的情况，二者合起来才是完整的
-    /// 「点到别处就收起」。
+    /// macOS 的 transient 弹层就是这样：鼠标挪开弹层照旧留着，要用户点了
+    /// 别处（或再点一次同一个入口）才收起。鼠标一飘就走，反而会误伤
+    /// 「想去点面板里另一个位置」的人。
     fn on_leave(&mut self) -> bool {
-        let dirty =
-            self.hover_row.take().is_some() | self.hover_tile.take().is_some();
-        if keyboard_for(&self.panel) == Keyboard::OnDemand {
-            self.leave_deadline =
-                Some(Instant::now() + Duration::from_millis(LEAVE_HIDE_MS));
-        }
-        dirty
-    }
-
-    /// 延迟收起到点：返回是否因此标脏。
-    fn expire_leave_hide(&mut self, now: Instant) -> bool {
-        match self.leave_deadline {
-            Some(deadline) if now >= deadline => {
-                self.leave_deadline = None;
-                self.hide();
-                true
-            }
-            _ => false,
-        }
+        self.hover_row.take().is_some() | self.hover_tile.take().is_some()
     }
 
     /// 按时间翻转搜索框光标，返回是否发生了变化。
@@ -314,10 +339,11 @@ impl PanelApp {
     /// 当前视图可悬停的结果行数，与绘制层的行数保持一致。
     fn row_count(&self) -> usize {
         match self.panel.view {
-            View::Launcher => {
-                layout::result_rows(self.panel.hits.len(), self.panel.launcher.scroll)
-                    .len()
-            }
+            View::Launcher => layout::result_rows(
+                self.panel.hits.len(),
+                self.panel.launcher.scroll,
+            )
+            .len(),
             View::Clipboard => layout::result_rows(
                 self.panel.clipboard.hits.len(),
                 self.panel.clipboard.offset as f32,
@@ -342,7 +368,13 @@ impl PanelApp {
             )
             .len(),
             View::Network => match self.panel.net_stage() {
-                NetStage::Address => NetEdit::FIELDS,
+                // 行数与表单当前的分配方式绑定：自动只有三行，手动六行。
+                NetStage::Address => self
+                    .panel
+                    .net_edit
+                    .as_ref()
+                    .map(|edit| edit.rows().len())
+                    .unwrap_or(0),
                 NetStage::Password => 1,
                 NetStage::Wifi => {
                     layout::wifi_rows(self.panel.wifi.len()).len()
@@ -357,8 +389,6 @@ impl PanelApp {
 
     /// 指针移动到 `(x, y)`：更新悬停目标，返回是否变化。
     fn on_move(&mut self, x: f32, y: f32) -> bool {
-        // 指针回到浮层上，撤销刚才安排的延迟收起。
-        let resumed = self.leave_deadline.take().is_some();
         let shape =
             Shape::from_bar(self.bar.island_radius, self.bar.chip_radius);
         let (row, tile) = match paint::hit_test(&self.panel, shape, x, y) {
@@ -371,7 +401,7 @@ impl PanelApp {
             _ => (None, None),
         };
         if row == self.hover_row && tile == self.hover_tile {
-            return resumed;
+            return false;
         }
         self.hover_row = row;
         self.hover_tile = tile;
@@ -485,19 +515,90 @@ impl PanelApp {
         }
     }
 
-    /// 读一次输出与麦克风的音量状态。
+    /// 起一个后台线程读音量状态。
+    ///
+    /// `wpctl` 正常只要几毫秒，但音频服务卡住时会一直等 socket；主循环不能
+    /// 陪它一起等，否则界面与 IPC 全停。
     fn refresh_audio(&mut self) {
+        let (sender, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let audio = AudioState {
+                sink: audio::read(audio::SINK),
+                source: audio::read(audio::SOURCE),
+            };
+            let _ = sender.send(audio);
+        });
+        self.audio_task = Some(AudioTask { result });
+        self.panel.audio_loading = true;
+    }
+
+    /// 同步读一次音量状态。
+    ///
+    /// 只给「改音量」这类要立刻把结果写进说明行的动作使用：那里必须拿到改
+    /// 完之后的真实值，异步结果回来时说明行早就写完了。
+    fn sync_audio(&mut self) {
+        // 丢掉还没回来的后台采集：它带的是改之前的值，盖上来就会让滑块
+        // 跳回去，看起来像「刚才那一下没生效」。
+        self.audio_task = None;
         self.panel.audio = AudioState {
             sink: audio::read(audio::SINK),
             source: audio::read(audio::SOURCE),
         };
+        self.panel.audio_loading = false;
     }
 
-    /// 读一次网卡与地址快照。
+    /// 收后台采集的音量状态；返回是否处理了结果。
+    fn poll_audio(&mut self) -> bool {
+        let audio = match self.audio_task.as_ref() {
+            None => return false,
+            Some(task) => match task.result.try_recv() {
+                Ok(audio) => audio,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.audio_task = None;
+                    self.panel.audio_loading = false;
+                    return true;
+                }
+            },
+        };
+        self.audio_task = None;
+        self.panel.audio = audio;
+        self.panel.audio_loading = false;
+        true
+    }
+
+    /// 起一个后台线程读网卡与地址快照。
     ///
     /// 只在打开网络视图时取一次：地址会随 DHCP 续租变，面板不该拿着旧快照。
+    /// 采集期间先把标记立起来，视图画「正在读取」，而不是把上一次的快照当
+    /// 成当前状态。
     fn refresh_network(&mut self) {
-        self.panel.net = net::read();
+        let (sender, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(net::read());
+        });
+        self.net_task = Some(NetTask { result });
+        self.panel.net_loading = true;
+    }
+
+    /// 收后台采集的网络快照；返回是否处理了结果。
+    fn poll_net(&mut self) -> bool {
+        let net = match self.net_task.as_ref() {
+            None => return false,
+            Some(task) => match task.result.try_recv() {
+                Ok(net) => net,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.net_task = None;
+                    self.panel.net_loading = false;
+                    return true;
+                }
+            },
+        };
+        self.net_task = None;
+        self.panel.net = net;
+        self.panel.net_loading = false;
+        true
     }
 
     /// 改音量：按行号取设备，改完立刻回读并写说明行。
@@ -511,7 +612,7 @@ impl PanelApp {
             Some(value) => audio::set(target, value),
             None => audio::adjust(target, delta),
         };
-        self.refresh_audio();
+        self.sync_audio();
         let device = self.panel.audio.device(row);
         let message = match (ok, device.available) {
             (false, _) => format!("{label}：没有可用的音频服务"),
@@ -526,7 +627,7 @@ impl PanelApp {
         let target = AudioState::target(row);
         let label = AudioState::label(row);
         let ok = audio::toggle_mute(target);
-        self.refresh_audio();
+        self.sync_audio();
         let device = self.panel.audio.device(row);
         let message = match (ok, device.muted) {
             (false, _) => format!("{label}：没有可用的音频服务"),
@@ -563,7 +664,8 @@ impl PanelApp {
         // 连续的小数值，统一换算后两种设备的手感才对得上。启动器用浮点行数
         // 直接喂给滚动偏移，触控板能停在两行之间；整数列表取整后至少要挪
         // 一行，免得细碎事件看起来像「滚了没反应」。
-        let rows = (value / AXIS_NOTCH * WHEEL_ROWS).clamp(-MAX_WHEEL_ROWS, MAX_WHEEL_ROWS);
+        let rows = (value / AXIS_NOTCH * WHEEL_ROWS)
+            .clamp(-MAX_WHEEL_ROWS, MAX_WHEEL_ROWS);
         let whole = match rows {
             r if r.abs() < 0.5 => match r > 0.0 {
                 true => 1,
@@ -805,7 +907,23 @@ impl PanelApp {
                     }
                     if self.panel.view == View::Network {
                         match self.panel.net_stage() {
-                            NetStage::Address => apply_net_edit(self),
+                            // 光标停在分段控件上时，回车只是切换分配方式；
+                            // 停在字段行才是「应用」。Win11 的编辑页也是这个
+                            // 分工，不会在选自动/手动时顺手把配置写下去。
+                            NetStage::Address => {
+                                match self.panel.net_edit.as_ref() {
+                                    Some(edit)
+                                        if edit.field == NetField::Mode =>
+                                    {
+                                        if let Some(edit) =
+                                            self.panel.net_edit.as_mut()
+                                        {
+                                            edit.toggle_mode();
+                                        }
+                                    }
+                                    _ => apply_net_edit(self),
+                                }
+                            }
                             NetStage::Password => apply_wifi_edit(self),
                             NetStage::Wifi => connect_selected_wifi(self),
                             NetStage::Interfaces => self.activate(),
@@ -888,6 +1006,30 @@ impl PanelApp {
                     }
                     true
                 }
+                // 分段控件上左右键就是选段：左自动、右手动。字段行里的左右
+                // 键没有意义，直接吞掉，免得切到别的视图上去。
+                Some(NamedKey::Left)
+                    if self.panel.view == View::Network
+                        && self.panel.net_edit.is_some() =>
+                {
+                    if let Some(edit) = self.panel.net_edit.as_mut() {
+                        if edit.field == NetField::Mode {
+                            edit.set_mode(IpMode::Auto);
+                        }
+                    }
+                    true
+                }
+                Some(NamedKey::Right)
+                    if self.panel.view == View::Network
+                        && self.panel.net_edit.is_some() =>
+                {
+                    if let Some(edit) = self.panel.net_edit.as_mut() {
+                        if edit.field == NetField::Mode {
+                            edit.set_mode(IpMode::Manual);
+                        }
+                    }
+                    true
+                }
                 Some(NamedKey::Down) if self.panel.view == View::Launcher => {
                     let total = self.panel.hits.len();
                     self.panel.launcher.move_down(total);
@@ -909,7 +1051,10 @@ impl PanelApp {
                 // 开始菜单：搜索时上下挪结果行，网格里四方向移动选中格；
                 // 电源菜单与左右键在网格里才有意义，其余情况直接吞掉。
                 Some(NamedKey::Down) if self.panel.view == View::Start => {
-                    match (self.panel.start.searching(), self.panel.start.power_menu) {
+                    match (
+                        self.panel.start.searching(),
+                        self.panel.start.power_menu,
+                    ) {
                         (true, false) => {
                             let total = self.panel.start.hits.len();
                             self.panel.start.move_down(total);
@@ -923,7 +1068,10 @@ impl PanelApp {
                     true
                 }
                 Some(NamedKey::Up) if self.panel.view == View::Start => {
-                    match (self.panel.start.searching(), self.panel.start.power_menu) {
+                    match (
+                        self.panel.start.searching(),
+                        self.panel.start.power_menu,
+                    ) {
                         (true, false) => {
                             let total = self.panel.start.hits.len();
                             self.panel.start.move_up(total);
@@ -986,7 +1134,7 @@ impl PanelApp {
                         && self.panel.net_edit.is_some() =>
                 {
                     if let Some(edit) = self.panel.net_edit.as_mut() {
-                        edit.field = (edit.field + 1) % NetEdit::FIELDS;
+                        edit.cycle_field();
                     }
                     true
                 }
@@ -1095,9 +1243,21 @@ impl PanelApp {
                     // 点某块网卡 = 无线展开热点、有线进改地址表单；表单里
                     // 点行 = 挪光标；热点列表里点行 = 选中并尝试连接。
                     View::Network => match self.panel.net_stage() {
+                        // 表单里点行 = 挪光标；点在分段控件上则按左右半区
+                        // 直接选中自动或手动，和 Win11 的分段控件一致。
                         NetStage::Address => {
                             if let Some(edit) = self.panel.net_edit.as_mut() {
-                                edit.field = position.min(NetEdit::FIELDS - 1);
+                                if position == 0 {
+                                    let seg = layout::net_form_segment();
+                                    let mode = match (x as f32) < seg.center_x()
+                                    {
+                                        true => IpMode::Auto,
+                                        false => IpMode::Manual,
+                                    };
+                                    edit.set_mode(mode);
+                                } else {
+                                    edit.select(position);
+                                }
                             }
                         }
                         NetStage::Password => {}
@@ -1160,8 +1320,7 @@ impl PanelApp {
                     && !self.panel.start.power_menu
                 {
                     let first_row = self.panel.start.page.floor() as usize;
-                    let index =
-                        first_row * START_COLS as usize + position;
+                    let index = first_row * START_COLS as usize + position;
                     if let Some(entry) = self.panel.pinned.get(index).copied() {
                         launch(&self.entries[entry]);
                         self.hide();
@@ -1468,17 +1627,66 @@ impl PanelApp {
     }
 }
 
+/// 按键门控：把「自动重复」挡在面板外面。
+///
+/// 按住一个键时，合成器会以约 25Hz 连续重发「按下」直到收到「松开」。
+/// 这类重复对文字键、退格、方向键正是用户要的（连续输入、连续删除、连续
+/// 移动），但 Esc / 回车 / Tab 是一次性命令：按住不放只会变成「一秒关掉
+/// 二十次面板」或「一秒打开二十个应用」。所以只对这三个键做去重。
+///
+/// 跨表面记录没有意义：面板收起时表面随即销毁，之后那次「松开」根本不会
+/// 送到我们这里，按住的键会永远留在记录里，Esc 从此失效。所以每次拿到
+/// 键盘焦点都清空一次，一个表面之内只记一个会话的按键。
+#[derive(Default)]
+struct KeyGate {
+    /// 已经按下、还没松开的命令键。
+    held: Vec<u32>,
+}
+
+impl KeyGate {
+    /// 新表面拿到键盘焦点：上一个表面的按键状态作废。
+    fn reset(&mut self) {
+        self.held.clear();
+    }
+
+    /// 这个按键事件是否该交给面板处理。
+    fn accept(&mut self, code: u32, pressed: bool) -> bool {
+        let named = keymap::named(code);
+        if !pressed {
+            self.held.retain(|held| *held != code);
+            return true;
+        }
+        if !matches!(
+            named,
+            Some(NamedKey::Escape | NamedKey::Enter | NamedKey::Tab)
+        ) {
+            return true;
+        }
+        if self.held.contains(&code) {
+            return false;
+        }
+        self.held.push(code);
+        true
+    }
+}
+
 fn run() -> Result<(), String> {
-    let mut state = PanelApp::new(load_bar());
     // `yl panel <view>` 在组件未常驻时直接拉起本进程并透传视图名与锚点，
     // 因此首个位置参数就是初始视图，`--right/--top/--screen` 是贴靠点。
     let (view, anchor) = parse_args(std::env::args().skip(1).collect());
-    if let Some(name) = view {
-        state.show(View::from_name(&name));
+    let listener = Listener::spawn(Component::Panel);
+    // 标准路径上已经有实例在监听：这次只是「又开了一个进程」，把视图转交
+    // 过去然后退出。两层浮层同时存在时各自抓着键盘，焦点会在两者之间来回
+    // 跳，表现就是「点一下闪一下」或干脆点不开。
+    if !listener.listening() && forward_to_resident(&view, anchor) {
+        return Ok(());
+    }
+    let mut state = PanelApp::new(load_bar());
+    if let Some(name) = &view {
+        state.show(View::from_name(name));
     }
     state.anchor = anchor;
     let mut app = App::connect().map_err(|error| error.to_string())?;
-    let listener = Listener::spawn(Component::Panel);
     app.set_wake_fd(listener.wake_fd());
 
     let mut surface: Option<SurfaceId> = None;
@@ -1489,6 +1697,8 @@ fn run() -> Result<(), String> {
     let mut built_anchor: Option<Anchor> = None;
     // 键盘交互级别同样在创建时定死，视图换了就得重建。
     let mut built_keyboard: Option<Keyboard> = None;
+    // 按键去重门控跨表面存活：按住的那个键在换表面后仍然是按住的。
+    let mut keys = KeyGate::default();
     let mut dirty = true;
 
     loop {
@@ -1498,29 +1708,24 @@ fn run() -> Result<(), String> {
         // 后台热点扫描与连接的结果：200ms 兜底唤醒足够及时收下，不必单开唤醒。
         dirty |= state.poll_wifi_scan();
         dirty |= state.poll_wifi();
-        // 指针离开的宽限到点就收起浮层。
-        dirty |= state.expire_leave_hide(now);
+        dirty |= state.poll_net();
+        dirty |= state.poll_audio();
         // 可见时顺手推进光标相位，灭掉的那一下要重绘才看得见。
         if state.visible {
             dirty |= state.sync_caret(now);
         }
         let feedback_animating = state.sync_feedback(now);
         let animating = feedback_animating;
-        let mut timeout = match (animating, state.visible) {
+        let timeout = match (animating, state.visible) {
             (true, _) => TICK_ANIM_MS,
             (false, true) => TICK_VISIBLE_MS,
             (false, false) => TICK_HIDDEN_MS,
         };
-        // 有待执行的延迟收起时，必须在截止时刻醒来，不能等常规兜底唤醒。
-        if let Some(deadline) = state.leave_deadline {
-            let wait = deadline.saturating_duration_since(now);
-            let wait_ms = wait.as_millis().max(1) as u32;
-            timeout = timeout.min(wait_ms);
-        }
         // 长按重复的时刻由 `App::pump` 自己压短等待，这里不用再管。
         let events = app.pump(timeout).map_err(|error| error.to_string())?;
 
         for request in listener.poll() {
+            trace(format!("收到指令 {request:?}"));
             match request {
                 ComponentRequest::Reload => {
                     state.reload();
@@ -1532,6 +1737,14 @@ fn run() -> Result<(), String> {
                 }
                 ComponentRequest::Show { view } => {
                     let target = View::from_name(&view);
+                    // 与贴靠入口同一条规矩：再点一次就收起。macOS 上点同一个
+                    // 菜单栏图标第二次也是关掉弹层，不必再去点别处。
+                    if state.visible && state.panel.view == target {
+                        trace("同一入口再点一次，按 transient 语义收起");
+                        state.hide();
+                        dirty = true;
+                        continue;
+                    }
                     eprintln!("[yl-panel] 显示 {} 视图", target.name());
                     state.anchor = None;
                     state.show(target);
@@ -1539,6 +1752,14 @@ fn run() -> Result<(), String> {
                 }
                 ComponentRequest::ShowAnchored { view, anchor } => {
                     let target = View::from_name(&view);
+                    // 同一个入口再点一次就是收起：macOS 的 transient 弹层
+                    // 由发起它的控件负责开关，用户不必为了关掉它去点别的窗口。
+                    if state.visible && state.panel.view == target {
+                        trace("同一入口再点一次，按 transient 语义收起");
+                        state.hide();
+                        dirty = true;
+                        continue;
+                    }
                     // 左缘对齐（开始菜单）没有「右侧距离」的概念，日志里
                     // 分开写，否则排查贴边问题时会被一个无意义的数字误导。
                     let edge = match anchor.left {
@@ -1556,6 +1777,7 @@ fn run() -> Result<(), String> {
                     dirty = true;
                 }
                 ComponentRequest::Hide => {
+                    trace("收到 Hide 指令");
                     // 走退场动画，不直接销毁表面。
                     state.hide();
                     dirty = true;
@@ -1566,10 +1788,12 @@ fn run() -> Result<(), String> {
         }
 
         for event in &events {
+            trace(format!("事件 {event:?}"));
             match event {
                 Event::Configured { id, width, height }
                     if Some(*id) == surface =>
                 {
+                    trace(format!("表面配置为 {width}x{height}"));
                     frame = Some(yl_ui::reuse_frame(
                         frame.take(),
                         *width,
@@ -1584,20 +1808,50 @@ fn run() -> Result<(), String> {
                     dirty = true;
                 }
                 Event::Closed { id } if Some(*id) == surface => {
+                    trace("表面被合成器关闭");
                     surface = None;
                     park_engine(&mut engine, &mut frame);
-                }
-                // 用户点到别处，键盘焦点被别的窗口拿走：像 Win11 的浮出层
-                // 一样收起，而不是留在屏幕上等 Esc。
-                Event::FocusLost { id } if Some(*id) == surface => {
+                    // 表面没了就必须同步收起状态。否则 `visible` 还留着 true，
+                    // 下一次点同一入口会命中「再点一次就收起」分支：用户点一下
+                    // 什么都没出现（因为表面本来就不存在），看起来就是点不开。
                     state.hide();
                     dirty = true;
+                }
+                // 键盘焦点交过来了：从这一刻起「焦点被拿走」才是用户操作。
+                Event::FocusGained { id } if Some(*id) == surface => {
+                    trace("拿到键盘焦点");
+                    state.focused = true;
+                    // 上一个表面的按键状态到这里作废：它收起时表面已销毁，
+                    // 那次「松开」不会再来，留着会让 Esc 永久失效。
+                    keys.reset();
+                }
+                // 用户点到别处，键盘焦点被别的窗口拿走：等价于 macOS 弹层
+                // resign key window，这时收起，而不是留在屏幕上等 Esc。
+                Event::FocusLost { id } if Some(*id) == surface => {
+                    // 没握过焦点时的 `FocusLost` 是表面映射阶段的重分配
+                    // 噪声：面板还没出现就收到一条，不能当成用户操作，
+                    // 否则一点图标就闪一下没了。
+                    let had = std::mem::take(&mut state.focused);
+                    trace(format!(
+                        "焦点被拿走，此前握有焦点={had}，距呼出 {:.1}ms",
+                        state.shown_at.elapsed().as_secs_f64() * 1000.0
+                    ));
+                    if had {
+                        state.hide();
+                        dirty = true;
+                    }
                 }
                 Event::Input {
                     id,
                     event: InputEvent::Key { code, pressed },
                 } if Some(*id) == surface => {
-                    dirty |= state.on_key(*code, *pressed);
+                    if keys.accept(*code, *pressed) {
+                        dirty |= state.on_key(*code, *pressed);
+                    } else {
+                        trace(format!(
+                            "忽略按键：code={code}，按下={pressed}，自动重复或卡键"
+                        ));
+                    }
                 }
                 Event::Input {
                     id,
@@ -1627,6 +1881,10 @@ fn run() -> Result<(), String> {
                             y,
                         },
                 } if Some(*id) == surface => {
+                    trace(format!(
+                        "指针{}：按键={button:?} 坐标={x},{y}",
+                        if *pressed { "按下" } else { "松开" }
+                    ));
                     dirty |= if *pressed {
                         state.on_press(*button, *x as f32, *y as f32);
                         state.on_click(*button, *x, *y)
@@ -1640,6 +1898,7 @@ fn run() -> Result<(), String> {
 
         if !state.visible {
             if let Some(id) = surface.take() {
+                trace("面板已收起，销毁表面");
                 app.destroy_surface(id);
                 park_engine(&mut engine, &mut frame);
                 // 表面销毁后上一帧快照失效，重建时从整帧开始提交。
@@ -1662,8 +1921,18 @@ fn run() -> Result<(), String> {
                 park_engine(&mut engine, &mut frame);
                 upload = FrameUpload::new();
             }
-            surface =
-                Some(create_layer(&mut app, wanted, state.anchor, keyboard)?);
+            trace(format!(
+                "重建表面：{}x{}，锚点={:?}，键盘={keyboard:?}",
+                layout::surface_width(),
+                wanted,
+                state.anchor
+            ));
+            let created =
+                create_layer(&mut app, wanted, state.anchor, keyboard)?;
+            trace(format!("表面已建好：{created}"));
+            surface = Some(created);
+            // 新表面要重新等合成器把键盘焦点交过来。
+            state.focused = false;
             built_anchor = state.anchor;
             built_keyboard = Some(keyboard);
             dirty = true;
@@ -1692,6 +1961,7 @@ fn run() -> Result<(), String> {
         };
         let width = frame.canvas.width();
         let height = frame.canvas.height();
+        // 脏区为空说明这一帧与上一帧完全一致：不提交，合成器那边什么都不做。
         if let Some(area) = upload.update(&frame.canvas) {
             app.commit_frame_incremental(
                 id,
@@ -1739,25 +2009,13 @@ fn create_layer(
 
 /// 视图该用哪种键盘交互。
 ///
-/// 启动器与剪贴板是「打开就要打字」的，必须独占键盘，否则首字会落到底下
-/// 的窗口里；日历、快捷设置、音量只靠鼠标，改成按需抓取：用户点到别处时
-/// 键盘焦点回到窗口，浮层收到 `Leave` 自己收起，与 Win11 的浮出层一致。
-/// 若这三者也独占键盘，合成器会把所有按键都留在浮层上，点别的窗口也抢
-/// 不走焦点，浮层就只能靠 Esc 关。
-fn keyboard_for(panel: &Panel) -> Keyboard {
-    match panel.view {
-        // 开始菜单有自己的搜索框，和启动器一样要能直接敲字。
-        View::Launcher | View::Clipboard | View::Start => Keyboard::Exclusive,
-        // 网络表单要连续敲数字，同样独占键盘：点图标呼出后直接就能输入，
-        // 不必再点一下面板才拿到焦点。密码表单更是必须独占，否则字母键会
-        // 落到底下的窗口里。
-        View::Network
-            if panel.net_edit.is_some() || panel.wifi_edit.is_some() =>
-        {
-            Keyboard::Exclusive
-        }
-        _ => Keyboard::OnDemand,
-    }
+/// 一律独占键盘：macOS 的 transient 弹层弹出时直接接管键盘，Esc 立刻生效，
+/// Tab 能走遍弹层里的控件。更关键的是，只有独占键盘，
+/// 「焦点被拿走」才是确定的用户动作——点别的窗口才会拿走焦点，指针划过
+/// 状态栏不会。按需抓取（`OnDemand`）做不到这一点：合成器会在映射阶段
+/// 自行重分配焦点，面板刚出现就收到一条 `FocusLost`，看起来就是闪一下。
+fn keyboard_for(_panel: &Panel) -> Keyboard {
+    Keyboard::Exclusive
 }
 
 /// 把「距屏幕右缘的距离」夹进屏幕：面板比屏幕还宽或图标太靠左时，
@@ -1797,16 +2055,57 @@ fn parse_args(args: Vec<String>) -> (Option<String>, Option<Anchor>) {
             _ => {}
         }
     }
-    let anchor = right
-        .zip(top)
-        .zip(screen)
-        .map(|((right, top), screen)| Anchor {
-            right,
-            top,
-            screen,
-            left,
-        });
+    let anchor =
+        right
+            .zip(top)
+            .zip(screen)
+            .map(|((right, top), screen)| Anchor {
+                right,
+                top,
+                screen,
+                left,
+            });
     (view, anchor)
+}
+
+/// 诊断埋点：给每一次状态切换打上「距进程启动」的毫秒数。
+///
+/// 「点一下闪一下」有三个互斥的可能：点击根本没到面板、面板被收起、表面被
+/// 重建。三件事都在这里留痕，复现一次就能从时间轴读出是哪一条，而不是再
+/// 改一次代码去赌。
+fn trace(message: impl std::fmt::Display) {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let elapsed = START.get_or_init(Instant::now).elapsed();
+    eprintln!(
+        "[yl-panel][trace {:>7.1}ms] {message}",
+        elapsed.as_secs_f64() * 1000.0
+    );
+}
+
+/// 把这次启动的视图转交给已经在跑的实例；返回是否交接成功。
+///
+/// 只有带着视图参数的启动才有意义：不带参数的那份是 `spawn-at-startup`
+/// 拉起的常驻实例，重复启动时直接退出，不能再让屏幕上冒出一块面板。
+fn forward_to_resident(view: &Option<String>, anchor: Option<Anchor>) -> bool {
+    let Some(name) = view else {
+        return true;
+    };
+    let request = match anchor {
+        Some(anchor) => ComponentRequest::ShowAnchored {
+            view: name.clone(),
+            anchor,
+        },
+        None => ComponentRequest::Show { view: name.clone() },
+    };
+    // 转交失败说明对端其实连不上（例如 socket 权限不对），这时不能什么都不
+    // 显示，还是自己开一层浮层，至少点得开。
+    match yl_ipc::transport::send_component(Component::Panel, &request) {
+        Ok(_) => true,
+        Err(error) => {
+            eprintln!("[yl-panel] 转交失败：{error}");
+            false
+        }
+    }
 }
 
 /// 现有表面尺寸与目标高度是否不符。
@@ -1938,20 +2237,35 @@ fn reap(mut child: std::process::Child) {
     });
 }
 
-/// 进入某块网卡的改地址表单，用现有 IPv4 地址预填。
+/// 进入某块网卡的 IP 设置页。
+///
+/// 先问 NetworkManager 这条连接的现有配置（自动还是手动、地址网关 DNS），
+/// 读不到才退回网卡上的实时地址与路由表里的网关：预填出来的表才是「现在
+/// 是什么」，而不是一张让人猜的空表。
 fn begin_net_edit(app: &mut PanelApp, index: usize) {
     let Some(iface) = app.panel.net.interfaces.get(index) else {
         app.set_notice(String::from("没有可配置的网卡"));
         return;
     };
-    let current = iface
+    let live = iface
         .addrs
         .iter()
         .find(|addr| addr.family == net::Family::V4)
         .map(|addr| addr.text.clone());
-    let iface = iface.name.clone();
-    app.panel.net_edit = Some(NetEdit::new(index, current.as_deref()));
-    app.set_notice(format!("正在配置 {iface}"));
+    let live_gateway = iface.gateway.clone();
+    let connection = iface.connection.clone();
+    let name = iface.name.clone();
+    let settings = connection
+        .as_deref()
+        .and_then(net::settings)
+        .unwrap_or_default();
+    app.panel.net_edit = Some(NetEdit::new(
+        index,
+        &settings,
+        live.as_deref(),
+        live_gateway.as_deref(),
+    ));
+    app.set_notice(format!("正在配置 {name}"));
 }
 
 /// 提交表单：先校验，再交给 NetworkManager 执行。
@@ -1980,7 +2294,17 @@ fn apply_net_edit(app: &mut PanelApp) {
         }
         return;
     };
-    let result = net::apply(&connection, &edit.ip, &edit.prefix, &edit.gateway);
+    let result = {
+        let address = edit.address();
+        let dns = edit.dns();
+        let change = net::IpChange {
+            automatic: edit.mode == IpMode::Auto,
+            address: &address,
+            gateway: &edit.gateway,
+            dns: &dns,
+        };
+        net::apply(&connection, &change)
+    };
     match result {
         Ok(()) => {
             if let Some(current) = app.panel.net_edit.as_mut() {
@@ -2237,6 +2561,46 @@ mod tests {
     }
 
     #[test]
+    fn held_escape_does_not_fire_twice() {
+        let mut gate = KeyGate::default();
+        // 正常按下立刻生效，之后按住产生的自动重复全部挡掉。
+        assert!(gate.accept(1, true));
+        for _ in 0..100 {
+            assert!(!gate.accept(1, true));
+        }
+        assert!(gate.accept(1, false));
+        assert!(gate.accept(1, true));
+    }
+
+    #[test]
+    fn new_focus_clears_held_keys() {
+        let mut gate = KeyGate::default();
+        assert!(gate.accept(1, true));
+        assert!(!gate.accept(1, true));
+        // 面板收起后表面销毁，那次「松开」永远不会送到；新表面拿到焦点
+        // 时必须忘掉旧记录，否则 Esc 从此再也关不掉面板。
+        gate.reset();
+        assert!(gate.accept(1, true));
+    }
+
+    #[test]
+    fn held_enter_does_not_fire_twice() {
+        let mut gate = KeyGate::default();
+        assert!(gate.accept(28, true));
+        assert!(!gate.accept(28, true));
+        assert!(gate.accept(28, false));
+        assert!(gate.accept(28, true));
+    }
+
+    #[test]
+    fn typing_keeps_auto_repeat() {
+        let mut gate = KeyGate::default();
+        assert!(gate.accept(30, true));
+        // 按住字母键要连续输入，自动重复不能吞。
+        assert!(gate.accept(30, true));
+    }
+
+    #[test]
     fn show_after_hide_is_visible_again() {
         let mut state = state();
         state.visible = true;
@@ -2326,7 +2690,10 @@ mod tests {
     fn clicking_a_row_selects_and_activates() {
         let mut state = state();
         state.visible = true;
-        let rows = layout::result_rows(state.panel.hits.len(), state.panel.launcher.scroll);
+        let rows = layout::result_rows(
+            state.panel.hits.len(),
+            state.panel.launcher.scroll,
+        );
         if rows.is_empty() {
             return;
         }
@@ -2359,7 +2726,10 @@ mod tests {
     #[test]
     fn hover_moves_across_rows() {
         let mut state = state();
-        let rows = layout::result_rows(state.panel.hits.len(), state.panel.launcher.scroll);
+        let rows = layout::result_rows(
+            state.panel.hits.len(),
+            state.panel.launcher.scroll,
+        );
         if rows.len() < 2 {
             return;
         }
@@ -2378,7 +2748,10 @@ mod tests {
     #[test]
     fn pointer_leave_clears_hover() {
         let mut state = state();
-        let rows = layout::result_rows(state.panel.hits.len(), state.panel.launcher.scroll);
+        let rows = layout::result_rows(
+            state.panel.hits.len(),
+            state.panel.launcher.scroll,
+        );
         if rows.is_empty() {
             return;
         }
@@ -2395,7 +2768,11 @@ mod tests {
         let mut state = state();
         assert_eq!(
             state.row_count(),
-            layout::result_rows(state.panel.hits.len(), state.panel.launcher.scroll).len()
+            layout::result_rows(
+                state.panel.hits.len(),
+                state.panel.launcher.scroll
+            )
+            .len()
         );
         state.panel.show(View::Calendar);
         assert_eq!(state.row_count(), 0, "日历没有可悬停的行");
@@ -2408,7 +2785,10 @@ mod tests {
     #[test]
     fn show_resets_hover_state() {
         let mut state = state();
-        let rows = layout::result_rows(state.panel.hits.len(), state.panel.launcher.scroll);
+        let rows = layout::result_rows(
+            state.panel.hits.len(),
+            state.panel.launcher.scroll,
+        );
         if rows.is_empty() {
             return;
         }
@@ -2426,7 +2806,10 @@ mod tests {
     #[test]
     fn press_and_release_track_pointer_target() {
         let mut state = state();
-        let rows = layout::result_rows(state.panel.hits.len(), state.panel.launcher.scroll);
+        let rows = layout::result_rows(
+            state.panel.hits.len(),
+            state.panel.launcher.scroll,
+        );
         if rows.is_empty() {
             return;
         }
@@ -2441,7 +2824,10 @@ mod tests {
     #[test]
     fn right_press_does_not_mark_pressed() {
         let mut state = state();
-        let rows = layout::result_rows(state.panel.hits.len(), state.panel.launcher.scroll);
+        let rows = layout::result_rows(
+            state.panel.hits.len(),
+            state.panel.launcher.scroll,
+        );
         if rows.is_empty() {
             return;
         }
@@ -2467,7 +2853,10 @@ mod tests {
     #[test]
     fn feedback_settles_and_stops_requesting_frames() {
         let mut state = state();
-        let rows = layout::result_rows(state.panel.hits.len(), state.panel.launcher.scroll);
+        let rows = layout::result_rows(
+            state.panel.hits.len(),
+            state.panel.launcher.scroll,
+        );
         if rows.is_empty() {
             return;
         }
@@ -2633,68 +3022,56 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_follows_view() {
-        // 打开就要打字的视图必须独占键盘，首字不能落到底下的窗口。
+    fn keyboard_always_exclusive() {
+        // 浮层弹出即接管键盘：Esc 立刻生效，焦点归属也由合成器确定下来，
+        // 「焦点被拿走」才只可能意味着用户点了别的窗口。
         let mut panel = Panel::new(0);
-        panel.show(View::Launcher);
-        assert_eq!(keyboard_for(&panel), Keyboard::Exclusive);
-        panel.show(View::Clipboard);
-        assert_eq!(keyboard_for(&panel), Keyboard::Exclusive);
-        // 纯鼠标操作的视图按需抓取：点到别处键盘焦点能回到窗口。
-        for view in [View::Quick, View::Audio, View::Calendar, View::Network] {
+        for view in [
+            View::Launcher,
+            View::Clipboard,
+            View::Start,
+            View::Quick,
+            View::Audio,
+            View::Calendar,
+            View::Network,
+        ] {
             panel.show(view);
-            assert_eq!(keyboard_for(&panel), Keyboard::OnDemand);
-        }
-        // 网络表单展开后改成独占：点图标就能直接敲地址。
-        panel.show(View::Network);
-        panel.net_edit = Some(NetEdit::new(0, None));
-        assert_eq!(keyboard_for(&panel), Keyboard::Exclusive);
-    }
-
-    #[test]
-    fn leave_arms_delayed_hide_for_mouse_views() {
-        let mut state = state();
-        state.panel.show(View::Quick);
-        // 这里只验收起时机，不走 `PanelApp::show`（那会去问 `yld` 拿状态）。
-        state.visible = true;
-        state.on_leave();
-        let deadline = state
-            .leave_deadline
-            .expect("纯鼠标视图的指针离开应安排收起");
-        // 宽限期内不收起：鼠标只是路过不该把浮层关掉。
-        assert!(!state.expire_leave_hide(deadline - Duration::from_millis(1)));
-        assert!(state.visible, "宽限期内浮层应仍然可见");
-        // 到点才收起。
-        assert!(state.expire_leave_hide(deadline));
-        assert!(!state.visible, "到点应直接收起浮层");
-    }
-
-    #[test]
-    fn leave_keeps_typing_views_open() {
-        // 启动器与剪贴板要能边打字边移开鼠标，指针离开不收起。
-        for view in [View::Launcher, View::Clipboard] {
-            let mut state = state();
-            state.panel.show(view);
-            state.on_leave();
             assert_eq!(
-                state.leave_deadline,
-                None,
-                "{} 不该因指针离开收起",
+                keyboard_for(&panel),
+                Keyboard::Exclusive,
+                "{}",
                 view.name()
             );
         }
+        panel.show(View::Network);
+        panel.net_edit = Some(NetEdit::new(
+            0,
+            &crate::net::IpSettings::default(),
+            None,
+            None,
+        ));
+        assert_eq!(keyboard_for(&panel), Keyboard::Exclusive);
     }
 
     #[test]
-    fn pointer_return_cancels_delayed_hide() {
+    fn focus_state_follows_show_and_hide() {
+        let mut state = state();
+        state.focused = true;
+        state.hide();
+        assert!(!state.focused, "收起后不该还认为握着焦点");
+        state.visible = true;
+        state.show(View::Quick);
+        assert!(!state.focused, "新表面要等合成器交回焦点");
+    }
+
+    #[test]
+    fn pointer_leave_does_not_hide() {
+        // 鼠标挪开弹层照旧留着，与 macOS 的 transient 弹层一致。
         let mut state = state();
         state.panel.show(View::Quick);
         state.visible = true;
-        state.on_leave();
-        assert!(state.leave_deadline.is_some());
-        // 指针回到浮层上，撤销这次收起；即使悬停目标没变也要标脏。
-        assert!(state.on_move(1.0, 1.0), "撤销延迟收起应触发重绘");
-        assert_eq!(state.leave_deadline, None);
-        assert!(state.visible);
+        state.hover_row = Some(0);
+        assert!(state.on_leave(), "清掉悬停要重绘");
+        assert!(state.visible, "指针离开不该收起浮层");
     }
 }
