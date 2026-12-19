@@ -16,7 +16,7 @@ mod reveal;
 mod state;
 
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use yl_core::icons;
 use yl_core::niri;
@@ -36,8 +36,9 @@ use crate::state::DockState;
 
 /// 动画期间的单帧等待上限：约 60fps，收敛后立刻回到阻塞。
 const ANIM_WAIT_MS: u32 = 16;
-/// 运行中窗口的采样周期。窗口开关不是高频事件，一秒一次足够跟手。
-const SAMPLE_WAIT_MS: u64 = 1000;
+/// 静止时的兜底等待。窗口开关、配置重载都会把唤醒 fd 打醒，这个值只是
+/// 「万一没人叫醒」的安全网，不必再靠它去轮询 niri。
+const IDLE_WAIT_MS: u32 = 1000;
 /// 图标位图缓存尺寸：位图图标本身只有 27 像素见方，悬停放大到最大也就
 /// 35 像素，按 64 解码既够锐也不浪费内存。
 const IMAGE_CACHE: u32 = 64;
@@ -76,7 +77,9 @@ fn run() -> Result<(), String> {
 
     let mut app = App::connect().map_err(|error| error.to_string())?;
     let mut state = DockState::new(spec);
-    state.set_apps(apps::list(&niri::all_windows().unwrap_or_default()));
+    // 先用一次性查询垫底：事件流连上之前的第一帧不该是空 Dock。
+    let initial = niri::all_windows().unwrap_or_default();
+    state.set_apps(apps::list(&initial));
     // 表面宽度 = 底板宽度 + 两侧给放大留的透明宽度。
     let mut width = layout::surface_width(state.apps.len());
     let mut reveal = Reveal::new(mode);
@@ -92,6 +95,13 @@ fn run() -> Result<(), String> {
     };
 
     app.set_wake_fd(listener.wake_fd());
+    // 应用列表走 niri 事件流：开一个窗口、关一个窗口都在下一帧反映出来，
+    // 不再靠定时轮询。投影先用一次性查询垫底，免得事件流连上之前是空的。
+    let windows = niri::Watcher::spawn();
+    if let Some(fd) = windows.wake_fd() {
+        app.add_wake_fd(fd);
+    }
+    let mut tracker = niri::Tracker::seed(initial, None);
 
     let mut cache = icons::Cache::new(IMAGE_CACHE);
     let mut frame: Option<Frame> = None;
@@ -103,17 +113,19 @@ fn run() -> Result<(), String> {
     // 本帧布局：命中测试与绘制共用同一份。
     let mut layout: Option<DockLayout> = None;
     let mut dirty = true;
-    let mut sampled = Instant::now();
+    // 上一帧是否真的提交出了内容：动画节拍靠它判断有没有帧在等上屏。
+    let mut committed = true;
     // 调试埋点开关只在启动时读一次，主循环里不再碰环境变量。
     let trace = std::env::var_os("YL_DOCK_TRACE").is_some();
-    // 上一帧的提交时刻：合成器在表面更新后会重发指针事件，事件洪流能让
-    // 主循环一秒画几百帧。绘制按 ANIM_WAIT_MS 封顶，事件照常即时处理。
-    let mut drawn_at: Option<Instant> = None;
 
     loop {
-        let mut wait = match state.is_animating() {
-            true => ANIM_WAIT_MS,
-            false => SAMPLE_WAIT_MS as u32,
+        // 动画期间跟着合成器节拍走：上一帧真的上屏了就等它回报帧事件再画
+        // 下一帧（`ANIM_WAIT_MS` 兜底），没提交出内容时退回定时器节拍；
+        // 不在动画里就长睡，窗口开关与配置重载会通过唤醒 fd 把主循环叫醒。
+        let mut wait = match (state.is_animating(), surface, committed) {
+            (false, _, _) => IDLE_WAIT_MS,
+            (true, Some(id), true) => app.frame_wait(Some(id), ANIM_WAIT_MS),
+            (true, _, _) => ANIM_WAIT_MS,
         };
         // 收起倒计时进行中时按剩余时间醒来，否则指针离开后要等满一秒才收起。
         if let Some(deadline) = reveal.deadline() {
@@ -265,9 +277,14 @@ fn run() -> Result<(), String> {
             dirty = true;
         }
 
-        if sampled.elapsed() >= Duration::from_millis(SAMPLE_WAIT_MS) {
-            sampled = Instant::now();
-            let next = apps::list(&niri::all_windows().unwrap_or_default());
+        // 事件流这一轮攒下的窗口变化：并进投影后只在真的变了才重算列表。
+        // 别的 output 上的工作区切换之类不影响 Dock 的事件会被 `apply` 挡掉。
+        let mut windows_changed = false;
+        for event in windows.poll() {
+            windows_changed |= tracker.apply(&event);
+        }
+        if windows_changed {
+            let next = apps::list(tracker.all_windows());
             if state.set_apps(next) {
                 dirty = true;
                 // 图标个数变了，表面宽度必须跟着变；layer 表面的尺寸在创建
@@ -299,9 +316,9 @@ fn run() -> Result<(), String> {
         if !dirty && !animating {
             continue;
         }
-        if drawn_at.is_some_and(|last| {
-            last.elapsed() < Duration::from_millis(ANIM_WAIT_MS as u64)
-        }) {
+        // 上一帧还没上屏就先让位：合成器会重发指针事件，若对每条事件都提交
+        // 新帧，buffer 交换就排起队来，动画反而更不跟手。等它回报帧事件再画。
+        if !app.ready_to_draw(Some(surface_id)) {
             continue;
         }
         let Some(base) = layout.as_ref() else {
@@ -321,8 +338,9 @@ fn run() -> Result<(), String> {
         }
         paint::draw(frame, &bar, &state, &mut cache, base);
         let (width, height) = (frame.canvas.width(), frame.canvas.height());
-        drawn_at = Some(Instant::now());
-        if let Some(area) = upload.update(&frame.canvas) {
+        let area = upload.update(&frame.canvas);
+        committed = area.is_some();
+        if let Some(area) = area {
             app.commit_frame_incremental(
                 surface_id,
                 upload.pixels(),

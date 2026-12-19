@@ -22,7 +22,7 @@ use std::time::Instant;
 use yl_core::audio;
 use yl_core::generated::BarFile;
 use yl_core::keymap::{self, NamedKey};
-use yl_ipc::transport::Listener;
+use yl_ipc::transport::{dismiss, Listener};
 use yl_ipc::{Anchor, Component, ComponentRequest, Request, Response};
 use yl_ui::{
     load_bar, text_engine_for, FeedbackSet, Frame, FrameUpload, MotionSpec,
@@ -131,6 +131,8 @@ struct PanelApp {
     net_task: Option<NetTask>,
     /// 正在后台采集音量状态；`None` 表示没有采集在跑。
     audio_task: Option<AudioTask>,
+    /// 正在后台向 `yld` 取状态快照；`None` 表示没有请求在跑。
+    status_task: Option<StatusTask>,
 }
 
 /// 一次后台执行的 WiFi 连接。
@@ -173,6 +175,15 @@ struct AudioTask {
     result: std::sync::mpsc::Receiver<AudioState>,
 }
 
+/// 一次后台向 `yld` 取状态快照。
+///
+/// `yld` 的主循环可能正卡在壁纸生成、剪贴板读取或 NetworkManager 上；同步
+/// 取会把面板主循环一起拖住（客户端等应答的上限是 30 秒）。放到线程里跑，
+/// 界面永远不等 IPC。
+struct StatusTask {
+    result: std::sync::mpsc::Receiver<Result<Quick, String>>,
+}
+
 impl PanelApp {
     fn new(bar: BarFile) -> Self {
         let tokens = Tokens::from_bar(
@@ -209,6 +220,7 @@ impl PanelApp {
             wifi_scan: None,
             net_task: None,
             audio_task: None,
+            status_task: None,
         }
     }
 
@@ -504,15 +516,50 @@ impl PanelApp {
         }
     }
 
-    /// 从 `yld` 拉一次状态快照。
+    /// 起一个后台线程向 `yld` 取一次状态快照。
+    ///
+    /// 同步取会把面板主循环拖住：`yld` 正卡在壁纸生成或剪贴板上时，客户端
+    /// 等应答最长 30 秒，面板就是 30 秒不动。放到线程里跑，主循环永远不等。
     fn refresh_status(&mut self) {
-        match yl_ipc::transport::send_request(&Request::Status) {
-            Ok(Response::Status(status)) => {
-                self.quick = Quick::from_status(&status)
+        let (sender, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let quick = match yl_ipc::transport::send_request(&Request::Status)
+            {
+                Ok(Response::Status(status)) => Ok(Quick::from_status(&status)),
+                Ok(_) => Err(String::from("状态应答类型不符")),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = sender.send(quick);
+        });
+        self.status_task = Some(StatusTask { result });
+    }
+
+    /// 收后台取回的状态；返回是否处理了结果。
+    fn poll_status(&mut self) -> bool {
+        let quick = match self.status_task.as_ref() {
+            None => return false,
+            Some(task) => match task.result.try_recv() {
+                Ok(quick) => quick,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.status_task = None;
+                    return true;
+                }
+            },
+        };
+        self.status_task = None;
+        match quick {
+            Ok(quick) => {
+                self.quick = quick;
+                // 结果一到就把磁贴进度直接落到真实状态：呼出时显示的可能是
+                // 上一次的快照，晚到的更新不该让磁贴「自己滑一下」。
+                self.reset_tile_active();
             }
-            Ok(_) => {}
-            Err(error) => eprintln!("[yl-panel] 读取守护状态失败：{error}"),
+            Err(error) => {
+                eprintln!("[yl-panel] 读取守护状态失败：{error}")
+            }
         }
+        true
     }
 
     /// 起一个后台线程读音量状态。
@@ -1684,6 +1731,9 @@ fn run() -> Result<(), String> {
     let mut state = PanelApp::new(load_bar());
     if let Some(name) = &view {
         state.show(View::from_name(name));
+        // 冷启动这一层也要顺手收走状态栏的托盘浮层：它可能正开着，
+        // 而两块浮层各自独占键盘。
+        dismiss(Component::Bar);
     }
     state.anchor = anchor;
     let mut app = App::connect().map_err(|error| error.to_string())?;
@@ -1700,6 +1750,8 @@ fn run() -> Result<(), String> {
     // 按键去重门控跨表面存活：按住的那个键在换表面后仍然是按住的。
     let mut keys = KeyGate::default();
     let mut dirty = true;
+    // 上一帧是否真的提交出了内容：动画节拍靠它判断有没有帧在等上屏。
+    let mut committed = true;
 
     loop {
         let now = Instant::now();
@@ -1710,16 +1762,20 @@ fn run() -> Result<(), String> {
         dirty |= state.poll_wifi();
         dirty |= state.poll_net();
         dirty |= state.poll_audio();
+        dirty |= state.poll_status();
         // 可见时顺手推进光标相位，灭掉的那一下要重绘才看得见。
         if state.visible {
             dirty |= state.sync_caret(now);
         }
         let feedback_animating = state.sync_feedback(now);
         let animating = feedback_animating;
-        let timeout = match (animating, state.visible) {
-            (true, _) => TICK_ANIM_MS,
-            (false, true) => TICK_VISIBLE_MS,
-            (false, false) => TICK_HIDDEN_MS,
+        // 反馈动画跟着合成器节拍走：上一帧提交过就等它回报上屏再画下一帧，
+        // 没提交出内容时退回定时器节拍，避免空转。
+        let timeout = match (animating, state.visible, committed) {
+            (true, _, true) => app.frame_wait(surface, TICK_ANIM_MS),
+            (true, _, false) => TICK_ANIM_MS,
+            (false, true, _) => TICK_VISIBLE_MS,
+            (false, false, _) => TICK_HIDDEN_MS,
         };
         // 长按重复的时刻由 `App::pump` 自己压短等待，这里不用再管。
         let events = app.pump(timeout).map_err(|error| error.to_string())?;
@@ -1748,6 +1804,9 @@ fn run() -> Result<(), String> {
                     eprintln!("[yl-panel] 显示 {} 视图", target.name());
                     state.anchor = None;
                     state.show(target);
+                    // 状态栏的托盘浮层可能正开着：请它收起，否则两块浮层
+                    // 叠在一起，后出现的这块可能拿不到键盘焦点。
+                    dismiss(Component::Bar);
                     dirty = true;
                 }
                 ComponentRequest::ShowAnchored { view, anchor } => {
@@ -1774,6 +1833,7 @@ fn run() -> Result<(), String> {
                     );
                     state.anchor = Some(anchor);
                     state.show(target);
+                    dismiss(Component::Bar);
                     dirty = true;
                 }
                 ComponentRequest::Hide => {
@@ -1962,7 +2022,9 @@ fn run() -> Result<(), String> {
         let width = frame.canvas.width();
         let height = frame.canvas.height();
         // 脏区为空说明这一帧与上一帧完全一致：不提交，合成器那边什么都不做。
-        if let Some(area) = upload.update(&frame.canvas) {
+        let area = upload.update(&frame.canvas);
+        committed = area.is_some();
+        if let Some(area) = area {
             app.commit_frame_incremental(
                 id,
                 upload.pixels(),
@@ -2098,9 +2160,10 @@ fn forward_to_resident(view: &Option<String>, anchor: Option<Anchor>) -> bool {
         None => ComponentRequest::Show { view: name.clone() },
     };
     // 转交失败说明对端其实连不上（例如 socket 权限不对），这时不能什么都不
-    // 显示，还是自己开一层浮层，至少点得开。
-    match yl_ipc::transport::send_component(Component::Panel, &request) {
-        Ok(_) => true,
+    // 显示，还是自己开一层浮层，至少点得开。转交本身是单向的：本进程接下来
+    // 就退出，没有理由再等一份用不到的应答。
+    match yl_ipc::transport::send_component_now(Component::Panel, &request) {
+        Ok(()) => true,
         Err(error) => {
             eprintln!("[yl-panel] 转交失败：{error}");
             false
@@ -3062,6 +3125,30 @@ mod tests {
         state.visible = true;
         state.show(View::Quick);
         assert!(!state.focused, "新表面要等合成器交回焦点");
+    }
+
+    #[test]
+    fn poll_status_applies_the_background_result() {
+        // 状态读取在后台线程里跑：结果没回来之前主循环不能碰 `quick`，
+        // 回来了就要一次落地，并把任务槽清空。
+        let mut state = state();
+        assert!(!state.poll_status(), "没有任务时不该报告处理过结果");
+
+        let (sender, result) = std::sync::mpsc::channel();
+        state.status_task = Some(StatusTask { result });
+        assert!(!state.poll_status(), "结果还没到就不该处理");
+
+        sender
+            .send(Ok(Quick {
+                night: true,
+                night_temp: 2700,
+                ..Quick::default()
+            }))
+            .expect("发送应成功");
+        assert!(state.poll_status(), "结果到达应报告处理过");
+        assert_eq!(state.quick.night_temp, 2700);
+        assert!(state.status_task.is_none(), "处理完应清空任务槽");
+        assert!(!state.poll_status(), "任务已清空，不该再报告处理过");
     }
 
     #[test]

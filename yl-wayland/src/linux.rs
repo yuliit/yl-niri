@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use wayland_client::backend::{ObjectId, WaylandError};
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region,
-    wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
+    wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer,
+    wl_region, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
 };
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
@@ -261,6 +261,11 @@ struct SurfaceEntry {
     width: u32,
     height: u32,
     shm: Option<ShmSlot>,
+    /// 已登记、尚未触发的 frame 回调。
+    ///
+    /// 合成器在把上一帧显示出去之后才会触发它，因此这一格在「已提交但还没
+    /// 上屏」期间非空：此时再登记只会让回调排成一队，动画反而越画越滞后。
+    frame: Option<wl_callback::WlCallback>,
 }
 
 /// 一个 output 及其最近一次上报的尺寸。
@@ -588,9 +593,12 @@ pub struct App {
     conn: Connection,
     queue: EventQueue<State>,
     state: State,
-    /// 额外唤醒 fd（IPC 监听线程的管道读端）。没有它，组件静止时会一直
-    /// 阻塞到超时，热重载要等到下一次时钟跳变才生效。
-    wake: Option<RawFd>,
+    /// 额外唤醒 fd（IPC 监听线程、niri 事件订阅线程的管道读端）。
+    ///
+    /// 没有它，组件静止时会一直阻塞到超时，热重载要等到下一次时钟跳变才生效。
+    /// 可以有多个：指令一条通道、合成器状态另一条，谁有动静都能立刻把
+    /// `poll` 叫醒，不必让某一方去轮询别人的数据。
+    wakes: Vec<RawFd>,
 }
 
 impl App {
@@ -624,7 +632,7 @@ impl App {
             conn,
             queue,
             state,
-            wake: None,
+            wakes: Vec::new(),
         })
     }
 
@@ -982,11 +990,62 @@ impl App {
     }
 
     /// 派发事件，最多等待 `timeout_ms` 毫秒；返回本轮产生的事件。
-    /// 挂一个额外唤醒 fd：写入后 `pump` 立刻返回，不必等超时走完。
     ///
-    /// fd 由调用方持有并保证存活；`None` 表示取消。
+    /// 可挂若干个额外唤醒 fd：任意一个写入后 `pump` 立刻返回，不必等超时
+    /// 走完。fd 由调用方持有并保证存活。
+    pub fn add_wake_fd(&mut self, fd: RawFd) {
+        if !self.wakes.contains(&fd) {
+            self.wakes.push(fd);
+        }
+    }
+
+    /// 撤销一个之前挂上的唤醒 fd。
+    pub fn remove_wake_fd(&mut self, fd: RawFd) {
+        self.wakes.retain(|wake| *wake != fd);
+    }
+
+    /// 该表面是否已经提交过一帧、正等合成器回报上屏。
+    ///
+    /// 提交时登记的帧回调只会在这一帧真正显示到屏幕之后才触发；期间再提交
+    /// 新帧没有意义（合成器还没把上一帧送出去），只会白白多一次 buffer 交换。
+    pub fn awaiting_frame(&self, id: SurfaceId) -> bool {
+        self.state
+            .surfaces
+            .get(&id)
+            .is_some_and(|entry| entry.frame.is_some())
+    }
+
+    /// 这一轮是否该画：上一帧还没上屏就先让位。
+    ///
+    /// 表面不存在时视为可以画——调用方通常紧接着就会创建表面。
+    pub fn ready_to_draw(&self, id: Option<SurfaceId>) -> bool {
+        match id {
+            Some(id) => !self.awaiting_frame(id),
+            None => true,
+        }
+    }
+
+    /// 动画节拍等待：上一帧还没上屏时等合成器回报帧事件，最长 `fallback_ms`
+    /// 兜底；否则返回 0，立刻画下一帧。
+    ///
+    /// 拿它替换固定的 16ms 定时器：动画帧率自动跟随合成器刷新率，60Hz 屏
+    /// 不会被画两遍，120Hz 屏也不会隔帧掉一次。合成器不回报时（表面被遮挡）
+    /// 由 `fallback_ms` 兜底，不会卡死。
+    pub fn frame_wait(&self, id: Option<SurfaceId>, fallback_ms: u32) -> u32 {
+        match self.ready_to_draw(id) {
+            true => 0,
+            false => fallback_ms,
+        }
+    }
+
+    /// 只挂一个唤醒 fd：先清空再挂，等价于 `remove_wake_fd` + `add_wake_fd`。
+    ///
+    /// `None` 表示取消全部。
     pub fn set_wake_fd(&mut self, fd: Option<RawFd>) {
-        self.wake = fd;
+        self.wakes.clear();
+        if let Some(fd) = fd {
+            self.wakes.push(fd);
+        }
     }
 
     pub fn pump(&mut self, timeout_ms: u32) -> Result<Vec<Event>, Error> {
@@ -1007,9 +1066,8 @@ impl App {
             None => timeout_ms,
         };
         let raw = self.queue.as_fd().as_raw_fd();
-        let wake = self.wake;
         if let Some(guard) = self.queue.prepare_read() {
-            if poll_pair(raw, wake, wait_ms) {
+            if poll_pair(raw, &self.wakes, wait_ms) {
                 // poll 报可读并不保证 recvmsg 一定拿到数据（可能被别处读走或
                 // 只是错误/挂断标志）。与上游 `blocking_read` 保持一致：EAGAIN
                 // 视为「本轮没有消息」，直接进入 dispatch。
@@ -1022,8 +1080,8 @@ impl App {
                     }
                 }
             }
-            if let Some(fd) = wake {
-                drain_wake(fd);
+            for fd in &self.wakes {
+                drain_wake(*fd);
             }
         }
         self.queue
@@ -1077,26 +1135,31 @@ fn is_modifier(code: u32) -> bool {
     )
 }
 
-/// 等 Wayland 连接或唤醒 fd 任意一个可读。
-fn poll_pair(fd: RawFd, wake: Option<RawFd>, timeout_ms: u32) -> bool {
-    let mut fds = [
-        libc::pollfd {
-            fd,
+/// 等 Wayland 连接或任意一个唤醒 fd 可读。
+fn poll_pair(fd: RawFd, wakes: &[RawFd], timeout_ms: u32) -> bool {
+    // 0 号位固定是 Wayland socket，其余依次是唤醒 fd。唤醒 fd 数量很少
+    // （一条 IPC、一条合成器状态），每次调用临时拼一个数组比长期持有
+    // `pollfd` 更简单，省掉一处需要同步的生命周期。
+    let mut fds: Vec<libc::pollfd> = Vec::with_capacity(wakes.len() + 1);
+    fds.push(libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    for wake in wakes {
+        fds.push(libc::pollfd {
+            fd: *wake,
             events: libc::POLLIN,
             revents: 0,
-        },
-        libc::pollfd {
-            fd: wake.unwrap_or(-1),
-            events: libc::POLLIN,
-            revents: 0,
-        },
-    ];
-    let count = match wake {
-        Some(_) => 2,
-        None => 1,
+        });
+    }
+    let result = unsafe {
+        libc::poll(
+            fds.as_mut_ptr(),
+            fds.len() as libc::nfds_t,
+            timeout_ms as i32,
+        )
     };
-    let result =
-        unsafe { libc::poll(fds.as_mut_ptr(), count, timeout_ms as i32) };
     result > 0
 }
 
@@ -1270,6 +1333,7 @@ impl State {
                 width: options.width,
                 height: options.height,
                 shm: None,
+                frame: None,
             },
         );
         Ok(id)
@@ -1317,6 +1381,7 @@ impl State {
                 width: options.width,
                 height: options.height,
                 shm: None,
+                frame: None,
             },
         );
         Ok(id)
@@ -1359,6 +1424,7 @@ impl State {
                     width: 0,
                     height: 0,
                     shm: None,
+                    frame: None,
                 },
             );
             surfaces.push((index, id));
@@ -1436,6 +1502,7 @@ impl State {
                     width: 0,
                     height: 0,
                     shm: None,
+                    frame: None,
                 },
             );
             if let Some(entry) = self.lock.as_mut() {
@@ -1527,6 +1594,11 @@ impl State {
         };
         let buffer = slot.buffer(index);
 
+        // 登记下一帧回调：合成器把这一帧显示出去之后才会触发它。
+        // 动画按上屏节拍推进，而不是靠固定定时器猜一个接近的值。
+        if entry.frame.is_none() {
+            entry.frame = Some(entry.surface.frame(qh, id));
+        }
         entry.surface.attach(Some(&buffer), 0, 0);
         entry.surface.damage(area.0, area.1, area.2, area.3);
         entry.surface.commit();
@@ -2387,6 +2459,25 @@ impl Dispatch<wl_surface::WlSurface, ()> for State {
     }
 }
 
+impl Dispatch<wl_callback::WlCallback, SurfaceId> for State {
+    fn event(
+        state: &mut Self,
+        _proxy: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        id: &SurfaceId,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            // 回调只触发一次：清掉登记位，下一次提交才能再登记。
+            if let Some(entry) = state.surfaces.get_mut(id) {
+                entry.frame = None;
+            }
+            state.events.push_back(Event::Frame { id: *id });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2475,10 +2566,7 @@ mod tests {
 
         let now = Instant::now();
         state.emit_repeats(now + Duration::from_secs(2));
-        assert!(
-            state.take_events().is_empty(),
-            "旧表面的重复不该串到新表面"
-        );
+        assert!(state.take_events().is_empty(), "旧表面的重复不该串到新表面");
         assert_eq!(state.keyboard_focus, Some(2));
     }
 

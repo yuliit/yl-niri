@@ -36,7 +36,7 @@ use yl_core::generated::BarFile;
 use yl_core::icons;
 use yl_core::keymap::{self, NamedKey};
 use yl_core::niri::{self, Window};
-use yl_ipc::transport::Listener;
+use yl_ipc::transport::{dismiss, Listener};
 use yl_ipc::{Anchor, Component, ComponentRequest};
 use yl_ui::{
     load_bar, load_config, text_engine, Frame, FrameUpload, MotionSpec, Tokens,
@@ -60,12 +60,6 @@ const ANIM_WAIT_MS: u32 = 16;
 const ACTION_SETTLE_MS: u64 = 12;
 /// 滚轮一格调整的音量百分比。
 const VOLUME_STEP: i32 = 5;
-/// 窗口列表的采样间隔。
-///
-/// 指针划过状态栏时主循环每一帧都会走一遍，若每次都去问 niri，两次 socket
-/// 往返加一次 JSON 解析就成了悬停反馈的延迟来源。窗口列表本身变得不快，
-/// 隔这么久看一眼足够。
-const WINDOW_SAMPLE_MS: u64 = 250;
 /// 单帧最长等待：系统托盘的图标随时可能变化，最多等这么久就要看一眼。
 const SAMPLE_WAIT_MS: u32 = 1000;
 /// 内置图标的采样间隔：`wpctl` 每次调用都是一次进程启动，不必每秒都问。
@@ -113,6 +107,12 @@ fn run() -> Result<(), String> {
     let mut app = App::connect().map_err(|error| error.to_string())?;
     let mut surface = create_layer(&mut app, &bar)?;
     app.set_wake_fd(listener.wake_fd());
+    // 窗口与工作区走 niri 事件流：窗口一开一关，下一帧就能看到；静止时
+    // 这条通道上什么都没有，主循环照常完全阻塞。
+    let windows = niri::Watcher::spawn();
+    if let Some(fd) = windows.wake_fd() {
+        app.add_wake_fd(fd);
+    }
 
     let tray = Tray::spawn();
     let mut builtins = status::read(&bar.modules);
@@ -124,9 +124,10 @@ fn run() -> Result<(), String> {
     // 整条状态栏每帧都重画，但真正变的往往只有时钟或某个图标：走增量提交，
     // 只把变化的那几行换序并写进共享内存。
     let mut upload = FrameUpload::new();
-    // 窗口胶囊的数据源。按 `WINDOW_SAMPLE_MS` 节流，不必每帧都问 niri。
-    let mut windows_cache: Vec<Window> = niri::windows().unwrap_or_default();
-    let mut windows_sampled = Instant::now();
+    // 窗口胶囊的数据源：niri 事件流在内存里的投影。先拿一次性查询垫着，
+    // 免得事件流连上之前第一帧闪出空的中岛；连上后事件一到就整份替换。
+    let mut tracker =
+        niri::Tracker::seed(niri::windows().unwrap_or_default(), None);
     // 应用托盘浮层：没展开时不存在，展开时自带一块 layer 表面与一份画布。
     let mut flyout: Option<Flyout> = None;
     // 浮层自己要不要重画。和状态栏的 `dirty` 分开：两块表面各画各的，
@@ -136,15 +137,23 @@ fn run() -> Result<(), String> {
     // 本帧布局：命中测试与绘制共用同一份。
     let mut layout: Option<BarLayout> = None;
     let mut dirty = true;
+    // 上一帧是否真的提交出了内容。动画节拍要靠它判断「有没有帧在等上屏」：
+    // 画了但没变化时不该立刻再画一遍。
+    let mut committed = true;
 
     loop {
         // 按系统时钟在秒内的毫秒偏移算剩余等待，而不是固定 1000ms：
         // 固定值会让每次唤醒都晚一点点，攒几次就整秒跳过，看起来像卡住。
         let clock_wait = clock::millis_until_tick(bar.clock_seconds);
-        // 动画期间按帧等待；否则只等到下一次时钟跳变，其余时间完全阻塞。
-        let wait = match state.is_animating() {
-            true => clock_wait.min(ANIM_WAIT_MS),
-            false => clock_wait,
+        // 动画期间跟着合成器节拍走：上一帧真的上屏了，就等它回报帧事件再
+        // 画下一帧（最长 `ANIM_WAIT_MS` 兜底）；上一帧没提交出内容时退回
+        // 定时器节拍，免得白转。不在动画里就只等到下一次时钟跳变。
+        let wait = match (state.is_animating(), committed) {
+            (true, true) => {
+                clock_wait.min(app.frame_wait(Some(surface), ANIM_WAIT_MS))
+            }
+            (true, false) => clock_wait.min(ANIM_WAIT_MS),
+            (false, _) => clock_wait,
         };
         // 托盘图标来自别的进程，等太久就会「注册了却看不见」。
         let wait = wait.min(SAMPLE_WAIT_MS);
@@ -162,9 +171,17 @@ fn run() -> Result<(), String> {
             &mut bar,
             &mut tokens,
             &mut frame,
+            &mut flyout,
+            &mut state,
             &mut dirty,
         )? {
             return Ok(());
+        }
+
+        // 事件流这一轮攒下的窗口变化并进投影；重复事件与不影响胶囊的事件
+        // 在这里就被滤掉，剩下的靠下面 `current` 的比较决定要不要重画。
+        for event in windows.poll() {
+            tracker.apply(&event);
         }
 
         if let Some(snapshot) = tray.poll() {
@@ -326,17 +343,12 @@ fn run() -> Result<(), String> {
         let tray_items = tray_row(&builtins);
         // 唤醒后再读时间：读到的是即将显示的那一秒，而不是等待之前的那一秒。
         let now = clock::local_now();
-        if windows_sampled.elapsed() >= Duration::from_millis(WINDOW_SAMPLE_MS)
-        {
-            windows_sampled = Instant::now();
-            windows_cache = niri::windows().unwrap_or_default();
-        }
         let current = Painted {
             width: frame.canvas.width(),
             height: frame.canvas.height(),
             clock: now.format(bar.clock_seconds),
             battery: power::read(),
-            windows: windows_cache.clone(),
+            windows: tracker.windows(),
             workspaces: state.workspaces.clone(),
             tray: tray_items,
             tray_icons: state.tray_icons.clone(),
@@ -366,7 +378,9 @@ fn run() -> Result<(), String> {
         layout = Some(paint::draw(frame, &bar, &state));
         // 增量提交自己就能算出精确的变化区域，比按「只变了时钟」去猜脏区更准：
         // 时钟跳字时提交的宽度正好是那几位数字。
-        if let Some(area) = upload.update(&frame.canvas) {
+        let area = upload.update(&frame.canvas);
+        committed = area.is_some();
+        if let Some(area) = area {
             app.commit_frame_incremental(
                 surface,
                 upload.pixels(),
@@ -756,6 +770,10 @@ fn toggle_tray(
     match flyout::open(app, top, anchor.right, icons, spec) {
         Ok(open) => {
             *slot = Some(open);
+            // 面板可能正开着（比如刚从开始菜单点出来）：两块浮层都独占
+            // 键盘，留着它会让新弹出的托盘浮层拿不到焦点。单向发一条
+            // Hide 请它收起，发不出去就算了。
+            dismiss(Component::Panel);
             state.set_tray_open(true)
         }
         Err(error) => {
@@ -952,6 +970,8 @@ fn apply_requests(
     bar: &mut BarFile,
     tokens: &mut Tokens,
     frame: &mut Option<Frame>,
+    flyout: &mut Option<Flyout>,
+    state: &mut BarState,
     dirty: &mut bool,
 ) -> Result<bool, String> {
     for request in requests {
@@ -968,10 +988,14 @@ fn apply_requests(
                 };
             }
             ComponentRequest::Quit => return Ok(true),
+            // 别的组件要弹层时顺手收起托盘浮层：两块浮层都独占键盘，
+            // 叠在一起时后弹出的那个反而可能拿不到焦点。
+            ComponentRequest::Hide => {
+                *dirty |= close_tray(app, flyout, state);
+            }
             ComponentRequest::Ping
             | ComponentRequest::Show { .. }
-            | ComponentRequest::ShowAnchored { .. }
-            | ComponentRequest::Hide => {}
+            | ComponentRequest::ShowAnchored { .. } => {}
         }
     }
     Ok(false)

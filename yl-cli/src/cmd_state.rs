@@ -745,7 +745,7 @@ pub fn panel(
         None => ComponentRequest::Show { view: view.clone() },
     };
 
-    match transport::send_component(Component::Panel, &request) {
+    match transport::send_component_now(Component::Panel, &request) {
         Ok(_) => {
             eprintln!("[yl][trace] 已转交常驻 yl-panel：{request:?}");
             return Ok(());
@@ -788,10 +788,10 @@ pub fn lock() -> anyhow::Result<()> {
 pub fn files(path: Option<String>) -> anyhow::Result<()> {
     if let Some(path) = &path {
         let request = ComponentRequest::Show { view: path.clone() };
-        if transport::send_component(Component::Files, &request).is_ok() {
+        if transport::send_component_now(Component::Files, &request).is_ok() {
             return Ok(());
         }
-    } else if transport::send_component(
+    } else if transport::send_component_now(
         Component::Files,
         &ComponentRequest::Show {
             view: String::new(),
@@ -811,7 +811,7 @@ pub fn files(path: Option<String>) -> anyhow::Result<()> {
 
 /// 打开系统设置。
 pub fn settings() -> anyhow::Result<()> {
-    if transport::send_component(
+    if transport::send_component_now(
         Component::Settings,
         &ComponentRequest::Show {
             view: String::new(),
@@ -830,7 +830,7 @@ pub fn settings() -> anyhow::Result<()> {
 
 /// 打开任务管理器。
 pub fn monitor() -> anyhow::Result<()> {
-    if transport::send_component(
+    if transport::send_component_now(
         Component::Monitor,
         &ComponentRequest::Show {
             view: String::new(),
@@ -851,10 +851,10 @@ pub fn monitor() -> anyhow::Result<()> {
 pub fn note(path: Option<String>) -> anyhow::Result<()> {
     if let Some(path) = &path {
         let request = ComponentRequest::Show { view: path.clone() };
-        if transport::send_component(Component::Note, &request).is_ok() {
+        if transport::send_component_now(Component::Note, &request).is_ok() {
             return Ok(());
         }
-    } else if transport::send_component(
+    } else if transport::send_component_now(
         Component::Note,
         &ComponentRequest::Show {
             view: String::new(),
@@ -875,10 +875,10 @@ pub fn note(path: Option<String>) -> anyhow::Result<()> {
 pub fn pic(path: Option<String>) -> anyhow::Result<()> {
     if let Some(path) = &path {
         let request = ComponentRequest::Show { view: path.clone() };
-        if transport::send_component(Component::Pic, &request).is_ok() {
+        if transport::send_component_now(Component::Pic, &request).is_ok() {
             return Ok(());
         }
-    } else if transport::send_component(
+    } else if transport::send_component_now(
         Component::Pic,
         &ComponentRequest::Show {
             view: String::new(),
@@ -899,10 +899,10 @@ pub fn pic(path: Option<String>) -> anyhow::Result<()> {
 pub fn music(path: Option<String>) -> anyhow::Result<()> {
     if let Some(path) = &path {
         let request = ComponentRequest::Show { view: path.clone() };
-        if transport::send_component(Component::Music, &request).is_ok() {
+        if transport::send_component_now(Component::Music, &request).is_ok() {
             return Ok(());
         }
-    } else if transport::send_component(
+    } else if transport::send_component_now(
         Component::Music,
         &ComponentRequest::Show {
             view: String::new(),
@@ -924,10 +924,10 @@ pub fn music(path: Option<String>) -> anyhow::Result<()> {
 pub fn video(path: Option<String>) -> anyhow::Result<()> {
     if let Some(path) = &path {
         let request = ComponentRequest::Show { view: path.clone() };
-        if transport::send_component(Component::Video, &request).is_ok() {
+        if transport::send_component_now(Component::Video, &request).is_ok() {
             return Ok(());
         }
-    } else if transport::send_component(
+    } else if transport::send_component_now(
         Component::Video,
         &ComponentRequest::Show {
             view: String::new(),
@@ -951,7 +951,7 @@ pub fn record(action: &str) -> anyhow::Result<()> {
     let request = ComponentRequest::Show {
         view: action.to_string(),
     };
-    if transport::send_component(Component::Record, &request).is_ok() {
+    if transport::send_component_now(Component::Record, &request).is_ok() {
         return Ok(());
     }
     if matches!(action, "stop" | "pause" | "resume") {

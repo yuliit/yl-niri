@@ -847,6 +847,10 @@ fn config_stamp() -> Option<SystemTime> {
 }
 
 /// 通知各常驻组件重读派生配置。组件没运行时忽略错误。
+///
+/// 单向发送：`Reload` 没有可用的返回值，等应答只会让这里陪着某个卡住的
+/// 组件等满读超时——而它是在守护进程的请求处理路径上跑的，一卡就是所有
+/// `yl` 命令一起卡。
 fn notify_components() {
     for component in [
         Component::Bar,
@@ -863,7 +867,8 @@ fn notify_components() {
         Component::Video,
         Component::Record,
     ] {
-        let _ = transport::send_component(component, &ComponentRequest::Reload);
+        let _ =
+            transport::send_component_now(component, &ComponentRequest::Reload);
     }
 }
 

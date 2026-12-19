@@ -92,6 +92,8 @@ fn run() -> Result<(), String> {
     let mut cards: Vec<card::Card> = Vec::new();
     // 反馈进度按下标索引，因此必须记住这些下标对应哪几条通知。
     let mut card_ids: Vec<u32> = Vec::new();
+    // 上一帧是否真的提交出了内容：动画节拍靠它判断有没有帧在等上屏。
+    let mut committed = true;
 
     loop {
         let now = Instant::now();
@@ -101,9 +103,14 @@ fn run() -> Result<(), String> {
             card_index(&cards, press),
             now,
         );
-        let events = app
-            .pump(wait_timeout(&stack, now, animating))
-            .map_err(|error| error.to_string())?;
+        // 反馈动画跟着合成器节拍走：上一帧提交过就等它回报上屏再画下一帧，
+        // 没提交出内容时退回定时器节拍，避免空转。
+        let wait = wait_timeout(&stack, now, animating);
+        let wait = match (animating, committed) {
+            (true, true) => wait.min(app.frame_wait(surface, ANIM_FRAME_MS)),
+            _ => wait,
+        };
+        let events = app.pump(wait).map_err(|error| error.to_string())?;
 
         let mut dirty = false;
         for request in listener.poll() {
@@ -331,6 +338,7 @@ fn run() -> Result<(), String> {
         };
         app.commit_frame(id, &pixels, current.width, current.height)
             .map_err(|error| error.to_string())?;
+        committed = true;
         painted = Some(current);
     }
 }

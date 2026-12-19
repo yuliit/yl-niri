@@ -639,6 +639,15 @@ pub enum Event {
     Activity,
     /// 工作区列表或状态发生变化。
     WorkspacesChanged { workspaces: Vec<WorkspaceInfo> },
+    /// 表面上一帧已经被合成器显示出去了，现在可以画下一帧。
+    ///
+    /// 组件提交一帧后，Wayland 层会自动登记 `wl_surface.frame` 回调，合成器
+    /// 在下次开始合成前把它触发成这条事件。动画因此天然与上屏节拍对齐，
+    /// 不必自己按 16 ms 去猜刷新率；固定定时器要么比刷新慢（掉帧），要么
+    /// 比刷新快（同一格画两遍）。
+    ///
+    /// 表面被完全遮挡时合成器不会再发回调，所以组件仍需保留一个兜底超时。
+    Frame { id: SurfaceId },
 }
 
 /// Wayland 层的错误。

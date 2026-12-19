@@ -1127,6 +1127,8 @@ fn main_loop() -> Result<(), String> {
     let mut upload = FrameUpload::new();
     let mut engine: Option<TextEngine> = Some(text_engine_for(&state.font));
     let mut dirty = true;
+    // 上一帧是否真的提交出了内容：动画节拍靠它判断有没有帧在等上屏。
+    let mut committed = true;
 
     loop {
         if surface.is_none() {
@@ -1134,8 +1136,11 @@ fn main_loop() -> Result<(), String> {
         }
 
         let feedback_animating = state.sync_feedback(Instant::now());
+        // 动画期间跟着合成器节拍走：上一帧提交过就等它回报上屏再画下一帧，
+        // 没提交出内容时退回定时器节拍，避免空转。
         let wait = match (dirty, feedback_animating) {
             (true, _) => 0,
+            (false, true) if committed => app.frame_wait(surface, ANIM_WAIT_MS),
             (false, true) => ANIM_WAIT_MS,
             (false, false) => IDLE_WAIT_MS,
         };
@@ -1269,7 +1274,9 @@ fn main_loop() -> Result<(), String> {
             continue;
         };
         // 只把真正变化的那一块转成预乘像素，并且只写脏区覆盖的行。
-        if let Some(area) = upload.update(&frame.canvas) {
+        let area = upload.update(&frame.canvas);
+        committed = area.is_some();
+        if let Some(area) = area {
             app.commit_frame_incremental(
                 id,
                 upload.pixels(),

@@ -7,10 +7,16 @@
 //! [`IpcError::NotRunning`] 的桩实现，保证 workspace 在开发机上能编译、能跑测试。
 
 #[cfg(unix)]
-pub use unix_impl::{send_component, send_request, Client, Listener, Server};
+pub use unix_impl::{
+    dismiss, send_component, send_component_now, send_request, Client,
+    Listener, Server,
+};
 
 #[cfg(not(unix))]
-pub use stub_impl::{send_component, send_request, Client, Listener, Server};
+pub use stub_impl::{
+    dismiss, send_component, send_component_now, send_request, Client,
+    Listener, Server,
+};
 
 #[cfg(unix)]
 mod unix_impl {
@@ -218,11 +224,15 @@ mod unix_impl {
         }
     }
 
-    /// 监听线程主体：一次连接处理一条指令。
+    /// 监听线程主体：只做 `accept`，每条连接交给独立线程。
+    ///
+    /// 串行处理时，一个连上却不发数据的客户端会把监听线程钉在读端上，
+    /// 此后所有指令都进不来——表现就是「组件再也叫不出来」。连接各自独立
+    /// 后，监听线程永远只做 `accept`。
     fn serve(
         server: Server,
         tx: mpsc::Sender<ComponentRequest>,
-        mut wake: UnixStream,
+        wake: UnixStream,
     ) {
         loop {
             let mut client = match server.accept() {
@@ -233,8 +243,18 @@ mod unix_impl {
                     continue;
                 }
             };
-            let response = handle(&mut client, &tx, &mut wake);
-            let _ = client.reply_component(&response);
+            let tx = tx.clone();
+            let mut wake = match wake.try_clone() {
+                Ok(wake) => wake,
+                Err(error) => {
+                    eprintln!("[yl-ipc] 唤醒管道复制失败：{error}");
+                    continue;
+                }
+            };
+            std::thread::spawn(move || {
+                let response = handle(&mut client, &tx, &mut wake);
+                let _ = client.reply_component(&response);
+            });
         }
     }
 
@@ -301,6 +321,43 @@ mod unix_impl {
         let line = encode_component_request(request)?;
         let reply = roundtrip(&component.socket_path(), &line)?;
         decode_component_response(&reply)
+    }
+
+    /// 请另一个组件收起它的弹层：单向发送，不等应答。
+    ///
+    /// 弹层之间没有共享状态，谁弹出就顺手请对方收起：两个独占键盘的浮层
+    /// 叠在一起时，后弹出的那个反而可能拿不到焦点，看起来像「点了没反应」。
+    /// 放到独立线程里发——主循环不该为了一个收尾动作停下来；对方没在跑时
+    /// 连接会立刻失败，当作无事发生。
+    pub fn dismiss(component: Component) {
+        std::thread::spawn(move || {
+            let _ = send_component_now(component, &ComponentRequest::Hide);
+        });
+    }
+
+    /// 单向发送指令：写完就关，不等应答。
+    ///
+    /// `Show` / `Hide` / `Reload` / `Quit` 这类一次性指令没有调用方会用到的
+    /// 返回值，等应答只是白等：对端主循环若恰好卡在一条外部命令上，调用方
+    /// 最多要陪它等满 [`READ_TIMEOUT`]。写完立刻关闭，对端把 `Ok` 写进一个
+    /// 已经关掉的连接也无所谓——监听线程本就忽略这个错误。
+    ///
+    /// 返回值只反映「有没有把请求送进 socket」：连不上说明组件没在跑，
+    /// 调用方据此决定要不要自己拉起。
+    pub fn send_component_now(
+        component: Component,
+        request: &ComponentRequest,
+    ) -> Result<(), IpcError> {
+        let line = encode_component_request(request)?;
+        let path = component.socket_path();
+        let mut stream = UnixStream::connect(&path).map_err(|error| {
+            IpcError::NotRunning(format!("{}: {error}", path.display()))
+        })?;
+        stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+        stream.write_all(line.as_bytes())?;
+        stream.write_all(b"\n")?;
+        stream.flush()?;
+        Ok(())
     }
 }
 
@@ -406,6 +463,16 @@ mod stub_impl {
     ) -> Result<ComponentResponse, IpcError> {
         Err(unavailable(component.socket_name()))
     }
+
+    /// 桩实现下没有可通知的对端，直接当作没人要收。
+    pub fn dismiss(_component: Component) {}
+
+    pub fn send_component_now(
+        component: Component,
+        _request: &ComponentRequest,
+    ) -> Result<(), IpcError> {
+        Err(unavailable(component.socket_name()))
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -440,5 +507,31 @@ mod tests {
         std::fs::write(&path, b"stale").expect("写入残留文件");
         let server = Server::bind(&path).expect("残留文件应被清理后重新绑定");
         assert_eq!(server.path(), path.as_path());
+    }
+
+    #[test]
+    fn one_shot_write_survives_immediate_close() {
+        use std::io::Write;
+
+        // `send_component_now` 的关键假设：写完立刻关掉连接，对端仍然能读到
+        // 完整的一行。这条不成立时，单向指令会随机丢失。
+        let path = temp_path("oneshot");
+        let server = Server::bind(&path).expect("绑定应成功");
+        let receiver = std::thread::spawn(move || {
+            let mut client = server.accept().expect("应能接受连接");
+            client.read_line().expect("应读到一行").trim().to_string()
+        });
+
+        let mut stream = UnixStream::connect(&path).expect("应能连接");
+        stream
+            .write_all(b"{\"kind\":\"hide\"}\n")
+            .expect("写入应成功");
+        stream.flush().expect("刷新应成功");
+        drop(stream);
+
+        assert_eq!(
+            receiver.join().expect("读取线程不应崩溃"),
+            "{\"kind\":\"hide\"}"
+        );
     }
 }
