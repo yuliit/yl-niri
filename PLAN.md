@@ -101,7 +101,7 @@ yl-niri/
 ├── Cargo.toml                    # workspace 根
 ├── rust-toolchain.toml
 ├── rustfmt.toml                  # max_width = 80，对齐 GAMUT 的列宽纪律
-├── PLAN.md / README.md / LICENSE  # MIT
+├── PLAN.md / README.md / LICENSE  # GPL-3.0-or-later
 │
 ├── crates/
 │   ├── yl-core/                  # 纯逻辑：无 IO / 无 GUI / 无 Wayland，可单测

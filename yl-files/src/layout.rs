@@ -216,7 +216,7 @@ pub fn compute(width: f32, height: f32, sidebar: bool) -> Layout {
 /// 地址栏文案：把路径拆成段用 ` › ` 连接，过长时从头部省略。
 ///
 /// 只保留尾部的原因是：深层目录里真正有信息量的是最后几级，
-/// 砍掉 `/home/abc` 比砍掉 `Downloads` 更有用。
+/// 砍掉 `/home/user` 比砍掉 `Downloads` 更有用。
 pub fn breadcrumb(path: &Path, max_chars: usize) -> String {
     use std::path::Component;
     let mut segments: Vec<String> = Vec::new();
@@ -511,8 +511,8 @@ mod tests {
 
     #[test]
     fn breadcrumb_joins_segments_and_drops_the_head() {
-        let path = Path::new("/home/abc/Downloads");
-        assert_eq!(breadcrumb(path, 100), "/ › home › abc › Downloads");
+        let path = Path::new("/home/user/Downloads");
+        assert_eq!(breadcrumb(path, 100), "/ › home › user › Downloads");
         assert_eq!(breadcrumb(path, 14), "… › Downloads");
         assert_eq!(breadcrumb(Path::new("/"), 10), "/");
         assert_eq!(breadcrumb(Path::new("/home"), 10), "/ › home");

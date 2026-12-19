@@ -230,4 +230,6 @@ cargo fmt --all
 
 ## 许可
 
-MIT，见 [LICENSE](LICENSE)。
+GPL-3.0-or-later，全文见 [LICENSE](LICENSE)。版权归 屿黎（2026）所有。
+
+分发二进制时必须一并提供对应源码：本仓库即源码，发布时用 tag 标记对应版本。
