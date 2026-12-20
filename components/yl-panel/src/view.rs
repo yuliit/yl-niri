@@ -1210,8 +1210,16 @@ impl Panel {
     }
 
     /// 按当前查询重算命中列表。
+    ///
+    /// 启动器是「上来就打字」的入口，空查询不铺全部应用：铺成一份全量清单
+    /// 时首行会被当成选中项，回车或随手点一下就开掉排在最前的应用（按名字
+    /// 排序常常是系统自带的 Alacritty），看起来就像面板自己乱开终端。想浏览
+    /// 装了什么，走开始菜单的固定区。
     pub fn refilter(&mut self, entries: &[AppEntry]) {
-        self.hits = filter(entries, &self.launcher.query);
+        self.hits = match self.launcher.query.is_empty() {
+            true => Vec::new(),
+            false => filter(entries, &self.launcher.query),
+        };
         self.launcher.clamp(self.hits.len());
     }
 
@@ -1278,7 +1286,7 @@ impl Panel {
     }
 }
 
-/// 按查询过滤条目，得分高的在前；同分时按名字长度升序（短名更可能是目标）。
+/// 按查询过滤条目，得分高的在前；同分时按名字升序（短名更可能是目标）。
 pub fn filter(entries: &[AppEntry], query: &str) -> Vec<Hit> {
     let mut hits: Vec<Hit> = entries
         .iter()
@@ -1591,6 +1599,31 @@ mod tests {
             entries[panel.selected_entry().expect("有选中项")].name,
             "终端"
         );
+    }
+
+    #[test]
+    fn launcher_lists_nothing_until_typed() {
+        // 启动器空查询不铺全量清单：没有输入就没有结果，也就没有「默认选中
+        // 第一行」这件事——否则回车或随手一点就会开出排在最前的应用（字母序
+        // 第一常常是系统自带的 Alacritty），看起来就像面板自己乱开终端。
+        let entries = entries();
+        let mut panel = Panel::new(0);
+        panel.refilter(&entries);
+        assert!(panel.hits.is_empty());
+        assert!(panel.selected_entry().is_none());
+
+        panel.launcher.push_char('终');
+        panel.refilter(&entries);
+        assert_eq!(panel.hits.len(), 1);
+        assert_eq!(
+            entries[panel.selected_entry().expect("有选中项")].name,
+            "终端"
+        );
+
+        panel.launcher.backspace();
+        panel.refilter(&entries);
+        assert!(panel.hits.is_empty());
+        assert!(panel.selected_entry().is_none());
     }
 
     #[test]
