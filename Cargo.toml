@@ -1,33 +1,13 @@
 [workspace]
 resolver = "2"
-# 已落地的 crate。运行时目标只有 Linux（Wayland / Unix Socket / D-Bus）；
-# 其中 `yl-core` / `yl-ipc` / `yl-ui` / `yl-dbus` / `yl-cli` 可在任意平台
-# 编译与跑单测（平台相关部分用 `cfg(unix)` 分出桩实现），
-# `yl-wayland` / `yl-daemon` / `yl-bar` / `yl-notify` / `yl-panel` / `yl-term`
-# / `yl-lock` 因依赖 `wayland-sys` 只能在 Linux 上构建。
-# 新增 crate 时追加到这里。
+# 唯一的运行时目标是 Linux + Wayland + Unix Socket + D-Bus，不提供其他平台支持。
+# 四种角色各一个目录：库 / 组件 / 服务 / 工具。新增 crate 直接放进对应
+# 目录即可，无需改这里。
 members = [
-    "yl-core",
-    "yl-ipc",
-    "yl-ui",
-    "yl-wayland",
-    "yl-dbus",
-    "yl-daemon",
-    "yl-bar",
-    "yl-dock",
-    "yl-notify",
-    "yl-panel",
-    "yl-term",
-    "yl-lock",
-    "yl-files",
-    "yl-settings",
-    "yl-monitor",
-    "yl-note",
-    "yl-pic",
-    "yl-music",
-    "yl-video",
-    "yl-record",
-    "yl-cli",
+    "crates/*",
+    "yl-bar", "yl-cli", "yl-daemon", "yl-dock", "yl-files", "yl-lock",
+    "yl-monitor", "yl-music", "yl-note", "yl-notify", "yl-panel", "yl-pic",
+    "yl-record", "yl-settings", "yl-term", "yl-video",
 ]
 
 [workspace.package]
@@ -49,11 +29,11 @@ anyhow = "1"
 # 可能加字段或加枚举分支，因此这里锁死具体版本，升级时必须跟着 niri 一起动。
 niri-ipc = "=26.4.0"
 
-yl-core = { path = "yl-core" }
-yl-ipc = { path = "yl-ipc" }
-yl-ui = { path = "yl-ui" }
-yl-wayland = { path = "yl-wayland" }
-yl-dbus = { path = "yl-dbus" }
+yl-core = { path = "crates/yl-core" }
+yl-ipc = { path = "crates/yl-ipc" }
+yl-ui = { path = "crates/yl-ui" }
+yl-wayland = { path = "crates/yl-wayland" }
+yl-dbus = { path = "crates/yl-dbus" }
 
 [profile.release]
 opt-level = 3

@@ -786,6 +786,7 @@ dependencies = [
 name = "yl-daemon"
 version = "0.1.0"
 dependencies = [
+ "image",
  "yl-core",
  "yl-ipc",
  "yl-wayland",
