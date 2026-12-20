@@ -32,17 +32,57 @@ pub fn read(path: &Path) -> Tags {
 }
 
 pub fn parse(bytes: &[u8]) -> Tags {
+    match id3_offset(bytes) {
+        Some(offset) => parse_id3(bytes, offset),
+        None => Tags::default(),
+    }
+}
+
+/// 定位 ID3 标签的起始位置。
+///
+/// 普通 MP3 的标签就在文件开头；WAV 则把 ID3 塞在 RIFF 的 `id3 ` 块里——
+/// 这是 WAV 唯一能带封面和歌词的方式（`LIST INFO` 块只放纯文本）。既然
+/// 播放器只出声 WAV，标签读取就必须覆盖这条路，否则 WAV 永远是一张白盘。
+fn id3_offset(bytes: &[u8]) -> Option<usize> {
+    if bytes.starts_with(b"ID3") {
+        return Some(0);
+    }
+    if bytes.len() < 12
+        || !bytes.starts_with(b"RIFF")
+        || &bytes[8..12] != b"WAVE"
+    {
+        return None;
+    }
+    let mut pos = 12;
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        // RIFF 的块长度是小端，且按 2 字节对齐；奇数长度后面会补一个填充字节。
+        let size = le_u32(&bytes[pos + 4..pos + 8]);
+        let body = pos + 8;
+        if size == 0 || body + size > bytes.len() {
+            return None;
+        }
+        if id == b"id3 " || id == b"ID3 " {
+            return Some(body);
+        }
+        pos = body + size + (size & 1);
+    }
+    None
+}
+
+fn parse_id3(bytes: &[u8], start: usize) -> Tags {
     let mut tags = Tags::default();
-    if bytes.len() < 10 || !bytes.starts_with(b"ID3") {
+    if bytes.len() < start + 10 || !bytes[start..].starts_with(b"ID3") {
         return tags;
     }
-    let major = bytes[3];
+    let major = bytes[start + 3];
     if major != 3 && major != 4 {
         return tags;
     }
-    let end = (10 + syncsafe(&bytes[6..10])).min(bytes.len());
+    let header_size = syncsafe(&bytes[start + 6..start + 10]);
+    let end = (start + 10 + header_size).min(bytes.len());
 
-    let mut pos = 10;
+    let mut pos = start + 10;
     while pos + 10 <= end {
         let id = &bytes[pos..pos + 4];
         if id[0] == 0 {
@@ -116,6 +156,13 @@ fn be_u32(bytes: &[u8]) -> usize {
         return 0;
     }
     u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize
+}
+
+fn le_u32(bytes: &[u8]) -> usize {
+    if bytes.len() < 4 {
+        return 0;
+    }
+    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize
 }
 
 fn text_frame(data: &[u8]) -> Option<String> {
@@ -266,6 +313,26 @@ mod tests {
         out
     }
 
+    /// 造一个最小 WAV：`fmt ` 块在前，`id3 ` 块在后，模拟真实文件的块顺序。
+    fn riff_with_id3(id3: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&[0u8; 16]);
+        out.extend_from_slice(b"id3 ");
+        out.extend_from_slice(&(id3.len() as u32).to_le_bytes());
+        out.extend_from_slice(id3);
+        if id3.len() % 2 == 1 {
+            out.push(0);
+        }
+        let riff_size = (out.len() - 8) as u32;
+        out[4..8].copy_from_slice(&riff_size.to_le_bytes());
+        out
+    }
+
     fn red_png() -> Vec<u8> {
         let image = Image {
             width: 2,
@@ -313,6 +380,40 @@ mod tests {
         assert_eq!(cover.mime, "image/png");
         assert_eq!(cover.data, png_bytes);
         assert_eq!(cover_color(&cover), Some([255, 0, 0]));
+    }
+
+    #[test]
+    fn reads_cover_from_wav_id3_chunk() {
+        let png_bytes = red_png();
+        let mut payload = vec![0u8];
+        payload.extend_from_slice(b"image/png\0");
+        payload.push(3);
+        payload.extend_from_slice(b"\0");
+        payload.extend_from_slice(&png_bytes);
+        let tags = parse(&riff_with_id3(&id3(&[
+            frame(b"TIT2", &text_payload(3, "测试音")),
+            frame(b"APIC", &payload),
+        ])));
+        assert_eq!(tags.title.as_deref(), Some("测试音"));
+        let cover = tags.cover.expect("WAV 里的 id3 块应能取到封面");
+        assert_eq!(cover.data, png_bytes);
+        assert_eq!(cover_color(&cover), Some([255, 0, 0]));
+    }
+
+    #[test]
+    fn wav_without_id3_chunk_yields_empty_tags() {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&4u32.to_le_bytes());
+        out.extend_from_slice(&[0u8; 4]);
+        let riff_size = (out.len() - 8) as u32;
+        out[4..8].copy_from_slice(&riff_size.to_le_bytes());
+        let tags = parse(&out);
+        assert!(tags.title.is_none());
+        assert!(tags.cover.is_none());
     }
 
     #[test]
