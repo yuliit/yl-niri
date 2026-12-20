@@ -1493,7 +1493,7 @@ impl PanelApp {
                         // 与拖动共用同一套换算：点击位置换算出的音量，拇指
                         // 正好落在指针下方，而不是整体偏一个半径。
                         let track = layout::audio_track(position);
-                        let ratio = hit::hit_slider_value(track, x as f32);
+                        let ratio = hit::hit_slider_value(track, x);
                         let percent = (ratio * 100.0).round() as u8;
                         self.set_audio(position, Some(percent), 0);
                     }
@@ -1506,8 +1506,7 @@ impl PanelApp {
                             if let Some(edit) = self.panel.net_edit.as_mut() {
                                 if position == 0 {
                                     let seg = layout::net_form_segment();
-                                    let mode = match (x as f32) < seg.center_x()
-                                    {
+                                    let mode = match x < seg.center_x() {
                                         true => IpMode::Auto,
                                         false => IpMode::Manual,
                                     };

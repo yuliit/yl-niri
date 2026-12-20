@@ -353,8 +353,6 @@ mod unix_impl {
     }
 }
 
-/// 非 Unix 平台（开发机）的桩实现：所有传输尝试都明确报「守护进程未运行」。
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::Server;
