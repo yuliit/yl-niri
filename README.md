@@ -4,13 +4,17 @@
 除合成器与系统基础设施外，状态栏、通知、面板、终端、锁屏、壁纸守护等桌面组件全部由本仓库提供，
 不依赖 GTK / Qt，也不引入任何第三方 Rust crate 之外的外部运行时。
 
+视觉与交互基准只有一条：**Google Material Design 3**（含 M3 Expressive）。色板、色阶、
+动效令牌、控件形态、层级与状态全部照 M3 规范，不参照任何其他平台的桌面语言。
+
 - **单一配置真相源**：只改 `~/.config/yl-niri/config.toml`，其余配置全部由 `yl render` 派生
 - **动态取色**：从壁纸采样，按 Material 3 展开 6 条 13 级色阶，并做 WCAG 对比度守护
-- **进程收敛**：常驻进程只有 `yld` / `yl-bar` / `yl-notify` 三个，其余按需拉起、用完即退
-- **可测的纯逻辑层**：`yl-core` 不碰 IO / GUI / Wayland，全部逻辑可在任意平台跑单测
+- **进程收敛**：常驻进程只有 `yld` / `yl-bar` / `yl-notify`（`yl-dock` 默认随会话启动，可配成隐藏），其余按需拉起、用完即退
+- **可测的纯逻辑层**：`yl-core` 不碰 IO / GUI / Wayland，不依赖图形环境即可跑单测
 
-> 状态：**开发中**。当前可在 Arch Linux + niri 上完成安装并进入桌面，
-> 部分组件（工作区指示器、托盘、面板动画、终端超链接与 IME）仍在补齐。
+> 状态：**开发中**。当前可在 Arch Linux + niri 上完成安装并进入桌面。
+> 已知缺口：面板动画与图层缓存、终端超链接与 IME、音乐非 WAV 格式与 MPRIS、
+> 文件管理器三视图与缩略图、文本编辑器多光标与分栏、`yl-ui` 的 `wgpu` 渲染档（M12.5）。
 > 完整规划与设计取舍见 [PLAN.md](PLAN.md)。
 
 ## 组件
@@ -19,12 +23,20 @@
 | --- | --- | --- |
 | `yl` | 统一命令入口：初始化、渲染、自检、音量/亮度/截图/媒体键等一次性动作 | 可用 |
 | `yld` | 常驻守护：壁纸（`wl_shm` + BACKGROUND 层）、剪贴板历史、空闲调度、夜间色温 | 可用 |
-| `yl-bar` | 状态栏（layer-shell，岛屿式胶囊）：时钟、电量 | 开发中（工作区指示器、托盘待补） |
+| `yl-bar` | 状态栏（layer-shell，三岛胶囊）：标题 / 工作区胶囊、时钟、电量与托盘 | 可用 |
 | `yl-dock` | 底部应用启动栏（layer-shell）：套件固定槽位 + 运行中应用，可常驻或自动隐藏 | 可用 |
 | `yl-notify` | 通知守护，自研 D-Bus 线格式实现 `org.freedesktop.Notifications` | 可用 |
-| `yl-panel` | 浮层面板，四个视图：`launcher` / `calendar` / `quick` / `clipboard` | 开发中（动画与图层缓存待补） |
+| `yl-panel` | 浮层面板，七个视图：`launcher` / `start` / `calendar` / `quick` / `clipboard` / `audio` / `network` | 开发中（动画与图层缓存待补） |
 | `yl-term` | 终端（`wl_shm` 软件渲染 + VT 解析 + 选区 + 剪贴板） | 开发中（超链接、IME 待补） |
 | `yl-lock` | 锁屏（`ext-session-lock-v1` + PAM 认证） | 可用 |
+| `yl-files` | 文件管理器（普通窗口）：目录浏览、面包屑导航、复制 / 移动 / 重命名 / 删除 | 开发中（三视图、缩略图、Quick Look 待补） |
+| `yl-settings` | 系统设置：`config.toml` 的图形前端，改完即渲染并热重载 | 可用 |
+| `yl-monitor` | 任务管理器：`/proc` 采样，进程列表与资源占用 | 可用 |
+| `yl-note` | 文本编辑器：行数组缓冲、语法着色、撤销、查找 | 开发中（多光标、分栏待补） |
+| `yl-pic` | 图片查看器：缩放 / 平移 / 适应窗口、裁剪与非破坏性调整 | 可用 |
+| `yl-music` | 音乐播放器：曲库、队列、频谱、封面取色（`pw-cat` 出声） | 开发中（非 WAV 格式、MPRIS 待补） |
+| `yl-video` | 视频播放器：`ffmpeg` 子进程解码、逐帧上屏、字幕、音轨 | 可用 |
+| `yl-record` | 录屏：自研 `zwlr_screencopy_v1` 抓帧，`ffmpeg` 编码，`wf-recorder` 作兼容后备 | 可用 |
 
 内部库：`yl-core`（纯逻辑）、`yl-ipc`（Unix Socket 协议）、`yl-ui`（软件渲染与控件）、
 `yl-wayland`（协议绑定与事件循环）、`yl-dbus`（D-Bus 编解码）。
@@ -83,6 +95,7 @@ yl init                  # 生成 ~/.config/yl-niri/config.toml 与派生配置
 yl doctor                # 逐项自检：niri、配置、壁纸、色板对比度、守护、显示器、电源
 yl theme                 # 打印当前 16 个语义角色色值
 yl theme --palette       # 打印 Material 3 的 6 条 13 级色阶
+yl theme --set nord      # 一键切换配色预设（nord / catppuccin / gruvbox / m3 / auto）
 yl wall set ~/Pictures/a.png
 yl reload                # 重新渲染派生配置，并通知 yld 热重载
 ```
@@ -105,10 +118,13 @@ yl reload                # 重新渲染派生配置，并通知 yld 热重载
 | `yl audio up/down/mute/mic-mute/mic-status` | 音量与麦克风 |
 | `yl media play-pause/next/prev/status` | 媒体控制 |
 | `yl brightness up/down/set` | 屏幕亮度（直读 sysfs） |
-| `yl shot screen/window/region` | 截图 |
+| `yl shot screen/window/region` | 截图（只转发 niri 内置动作，不自研抓帧与选区） |
 | `yl term [参数]` | 打开终端 |
-| `yl panel launcher/calendar/quick/clipboard/audio/network` | 唤起面板视图 |
+| `yl panel launcher/start/calendar/quick/clipboard/audio/network` | 唤起面板视图（可加 `--right/--left/--top/--screen` 贴边定位） |
 | `yl lock` | 锁定屏幕 |
+| `yl files [路径]` / `yl settings` / `yl monitor` | 打开文件管理器 / 系统设置 / 任务管理器 |
+| `yl note [文件]` / `yl pic [图片]` / `yl music [曲目]` / `yl video [视频]` | 打开对应组件 |
+| `yl record show/toggle/start/stop/pause/resume` | 录屏控制（缺省只打开录制条） |
 | `yl ipc status/reload/quit/power/outputs` | 与 `yld` 通信 |
 | `yl reload` | 渲染 + 热重载 |
 
@@ -179,25 +195,42 @@ transition = "fade"      # none / fade / wipe
 
 ```
 yl-niri/
-├── Cargo.toml            # workspace 根，7 个二进制 + 5 个库
+├── Cargo.toml            # workspace 根，21 个 crate
 ├── rust-toolchain.toml
 ├── rustfmt.toml          # max_width = 80
 ├── PLAN.md               # 设计与规划（开发中的决策都记在这里）
 ├── scripts/
 │   ├── install.sh        # 一键安装（幂等）
 │   └── uninstall.sh      # 卸载，--purge 连配置一起删
-├── yl-core/              # 纯逻辑：色板、对比度、配置、渲染、PNG 解码…
-├── yl-ipc/               # Unix Socket 协议（$XDG_RUNTIME_DIR/yld.sock）
-├── yl-ui/                # 软件渲染、控件、文本、图标
-├── yl-wayland/           # Wayland 协议绑定与事件循环
-├── yl-dbus/              # D-Bus 编解码（通知守护用）
-├── yl-daemon/            # → yld
-├── yl-bar/               # → yl-bar
-├── yl-notify/            # → yl-notify
-├── yl-panel/             # → yl-panel
-├── yl-term/              # → yl-term
-├── yl-lock/              # → yl-lock
-└── yl-cli/               # → yl
+│
+├── crates/               # 基础库：只有 [lib]，不含可执行程序
+│   ├── yl-core/          # 纯逻辑：色板、对比度、配置、渲染、PNG 解码…
+│   ├── yl-ipc/           # Unix Socket 协议（$XDG_RUNTIME_DIR/yld.sock）
+│   ├── yl-ui/            # M3 渲染工具包：画布、文本、令牌、控件
+│   ├── yl-wayland/       # Wayland 协议绑定与事件循环
+│   └── yl-dbus/          # D-Bus 编解码（通知守护用）
+│
+├── components/           # 桌面外壳组件：每个都是一个可执行程序
+│   ├── yl-bar/           # 状态栏 + 任务栏 + 托盘
+│   ├── yl-panel/         # 浮层面板：启动器 / 日历 / 快捷设置 / 剪贴板
+│   ├── yl-dock/          # 底部应用启动栏
+│   ├── yl-notify/        # 通知守护
+│   ├── yl-lock/          # 锁屏
+│   ├── yl-term/          # 终端
+│   ├── yl-files/         # 文件管理器
+│   ├── yl-settings/      # 系统设置
+│   ├── yl-monitor/       # 任务管理器
+│   ├── yl-note/          # 文本编辑器
+│   ├── yl-pic/           # 图片查看器
+│   ├── yl-music/         # 音乐播放器
+│   ├── yl-video/         # 视频播放器
+│   └── yl-record/        # 录屏
+│
+├── services/             # 常驻后台
+│   └── yl-daemon/        # → yld
+│
+└── tools/                # 一次性命令行
+    └── yl-cli/           # → yl
 ```
 
 运行时目录：
@@ -212,14 +245,14 @@ yl-niri/
 ## 开发
 
 ```bash
-cargo test -p yl-core            # 纯逻辑层单测，Windows/macOS 也能跑
+cargo test -p yl-core            # 纯逻辑层单测，不需要图形环境
 cargo build --release --workspace # 完整构建需 Linux（wayland-sys）
 cargo fmt --all
 ```
 
-分层约定：`yl-core` 不允许出现 IO / GUI / Wayland 调用；平台相关能力放在
-`yl-wayland` / `yl-dbus` / `yl-daemon` 等 crate，用 `cfg(unix)` 分出桩实现，
-这样纯逻辑永远可测。
+分层约定：`yl-core` 不允许出现 IO / GUI / Wayland 调用；需要系统能力时放在
+`yl-wayland` / `yl-dbus` / `yl-daemon` 等 crate。运行时目标只有 Linux + Wayland，
+不提供其他平台支持。
 
 ## 卸载
 
