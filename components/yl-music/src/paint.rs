@@ -43,6 +43,10 @@ pub struct Scene<'a> {
     pub repeat: Repeat,
     pub accent: Color,
     pub cover: Option<&'a Image>,
+    /// 上一张封面：切歌时垫在底下做交叉淡入。
+    pub cover_prev: Option<&'a Image>,
+    /// 封面交叉淡入进度，`0` 只看得到旧封面，`1` 只看得到新封面。
+    pub cover_fade: f32,
     /// 当前曲目的歌词（可能为空）。
     pub lyrics: &'a Lyrics,
     /// 正在唱的行下标；`None` 表示前奏或纯文本歌词。
@@ -370,7 +374,25 @@ fn draw_vinyl(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 
     canvas.fill_circle(cx, cy, radius, tokens.surface_container);
     if let Some(cover) = scene.cover {
-        draw_cover(canvas, cover, disc, radius, scene.spin);
+        let fade = scene.cover_fade.clamp(0.0, 1.0);
+        if fade < 1.0 {
+            if let Some(prev) = scene.cover_prev {
+                // 旧封面在底下不透明地铺满，新封面再淡入盖上去。两张图先后
+                // 叠画，中间帧不会同时半透明而透出盘面底色（那会闪一下）。
+                draw_cover(
+                    canvas,
+                    prev,
+                    disc,
+                    radius,
+                    scene.spin,
+                    1.0,
+                    1.0 + 0.04 * fade,
+                );
+            }
+        }
+        // 新封面从 0.96 倍轻微放大到原尺寸，交叠时有一点「推近」的层次。
+        let scale = if fade < 1.0 { 0.96 + 0.04 * fade } else { 1.0 };
+        draw_cover(canvas, cover, disc, radius, scene.spin, fade, scale);
     }
 
     // 盘面光泽：两道相对的细高光跟着唱片一起转。即使没有封面（或封面
@@ -454,17 +476,36 @@ fn draw_vinyl(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 /// 取样时按 `-spin` 反向旋转：盘面转了多少度，取样点就退回多少度，画出来
 /// 的封面就跟着一起转。圆盘是正方形的内切圆，正方形转任意角度都仍能盖满
 /// 这个圆，所以转动时盘面不会露出空洞。
+///
+/// `alpha` 是整张贴图的透明度，`scale` 是围绕圆心的等比缩放；切歌时旧封面
+/// 铺底、新封面淡入，两者靠这两个参数叠出交叉过渡。
 fn draw_cover(
     canvas: &mut Canvas,
     image: &Image,
     dst: Rect,
     radius: f32,
     spin: f32,
+    alpha: f32,
+    scale: f32,
 ) {
-    if image.width == 0 || image.height == 0 || dst.w < 1.0 || dst.h < 1.0 {
+    if image.width == 0
+        || image.height == 0
+        || dst.w < 1.0
+        || dst.h < 1.0
+        || alpha <= 0.0
+        || scale <= 0.0
+    {
         return;
     }
     let (cx, cy) = dst.center();
+    // 缩放围绕圆心：整块矩形等比收放，半径同步缩，圆盘边缘才不会走形。
+    let dst = Rect::new(
+        cx - dst.w * scale * 0.5,
+        cy - dst.h * scale * 0.5,
+        dst.w * scale,
+        dst.h * scale,
+    );
+    let radius = radius * scale;
     let radius_sq = radius * radius;
     let width = image.width as f32;
     let height = image.height as f32;
@@ -498,8 +539,8 @@ fn draw_cover(
         let a10 = f32::from(p10[3]) * fx * (1.0 - fy);
         let a01 = f32::from(p01[3]) * (1.0 - fx) * fy;
         let a11 = f32::from(p11[3]) * fx * fy;
-        let alpha = a00 + a10 + a01 + a11;
-        if alpha <= 0.0 {
+        let coverage = a00 + a10 + a01 + a11;
+        if coverage <= 0.0 {
             return None;
         }
         let mix = |i: usize| {
@@ -507,9 +548,9 @@ fn draw_cover(
                 + f32::from(p10[i]) * a10
                 + f32::from(p01[i]) * a01
                 + f32::from(p11[i]) * a11;
-            (sum / alpha).round().clamp(0.0, 255.0) as u8
+            (sum / coverage).round().clamp(0.0, 255.0) as u8
         };
-        Some((Color::rgb(mix(0), mix(1), mix(2)), alpha / 255.0))
+        Some((Color::rgb(mix(0), mix(1), mix(2)), coverage / 255.0 * alpha))
     });
 }
 
@@ -1014,6 +1055,8 @@ mod tests {
                 repeat: Repeat::All,
                 accent: tokens.primary,
                 cover: None,
+                cover_prev: None,
+                cover_fade: 1.0,
                 lyrics: &NO_LYRICS,
                 lyric_line: None,
                 lyric_scroll: 0.0,
@@ -1066,6 +1109,8 @@ mod tests {
             repeat: Repeat::All,
             accent: tokens.primary,
             cover: None,
+            cover_prev: None,
+            cover_fade: 1.0,
             lyrics: &lyrics,
             lyric_line: Some(1),
             lyric_scroll: 1.0,
@@ -1125,6 +1170,8 @@ mod tests {
             repeat: Repeat::Off,
             accent: tokens.primary,
             cover: None,
+            cover_prev: None,
+            cover_fade: 1.0,
             lyrics: &NO_LYRICS,
             lyric_line: None,
             lyric_scroll: 0.0,
@@ -1180,6 +1227,8 @@ mod tests {
             repeat: Repeat::Off,
             accent: tokens.primary,
             cover: None,
+            cover_prev: None,
+            cover_fade: 1.0,
             lyrics: &NO_LYRICS,
             lyric_line: None,
             lyric_scroll: 0.0,
@@ -1235,6 +1284,8 @@ mod tests {
             repeat: Repeat::Off,
             accent: tokens.primary,
             cover: None,
+            cover_prev: None,
+            cover_fade: 1.0,
             lyrics: &NO_LYRICS,
             lyric_line: None,
             lyric_scroll: 0.0,
@@ -1257,9 +1308,56 @@ mod tests {
         };
         let mut canvas = Canvas::new(100, 100);
         let dst = Rect::new(10.0, 10.0, 80.0, 80.0);
-        draw_cover(&mut canvas, &image, dst, 40.0, 0.0);
+        draw_cover(&mut canvas, &image, dst, 40.0, 0.0, 1.0, 1.0);
         assert_eq!(canvas.pixel(50, 50), [200, 40, 40, 255]);
         assert_eq!(canvas.pixel(11, 11), [0, 0, 0, 0], "圆角外应保持透明");
+    }
+
+    #[test]
+    fn cover_fade_blends_old_and_new() {
+        let red = Image {
+            width: 4,
+            height: 4,
+            pixels: [200u8, 40, 40, 255].repeat(16),
+        };
+        let blue = Image {
+            width: 4,
+            height: 4,
+            pixels: [40u8, 40, 200, 255].repeat(16),
+        };
+        let dst = Rect::new(10.0, 10.0, 80.0, 80.0);
+        let mut canvas = Canvas::new(100, 100);
+        // 旧封面不透明铺底、新封面半透明盖上：中心应是两张图的中间色，
+        // 且叠完之后依然不透明（否则中间帧会透出盘面底色闪一下）。
+        draw_cover(&mut canvas, &red, dst, 40.0, 0.0, 1.0, 1.02);
+        draw_cover(&mut canvas, &blue, dst, 40.0, 0.0, 0.5, 0.98);
+        let px = canvas.pixel(50, 50);
+        assert!(px[0] > 40 && px[0] < 200, "红通道应落在两张封面之间");
+        assert!(px[2] > 40 && px[2] < 200, "蓝通道应落在两张封面之间");
+        assert_eq!(px[3], 255, "交叉叠画后不该透出底色");
+    }
+
+    #[test]
+    fn cover_fade_endpoints_show_single_image() {
+        let red = Image {
+            width: 4,
+            height: 4,
+            pixels: [200u8, 40, 40, 255].repeat(16),
+        };
+        let blue = Image {
+            width: 4,
+            height: 4,
+            pixels: [40u8, 40, 200, 255].repeat(16),
+        };
+        let dst = Rect::new(10.0, 10.0, 80.0, 80.0);
+        // 进度 0：只看得到旧封面；进度 1：只看得到新封面。
+        let mut start = Canvas::new(100, 100);
+        draw_cover(&mut start, &red, dst, 40.0, 0.0, 1.0, 1.0);
+        draw_cover(&mut start, &blue, dst, 40.0, 0.0, 0.0, 0.96);
+        assert_eq!(start.pixel(50, 50), [200, 40, 40, 255]);
+        let mut end = Canvas::new(100, 100);
+        draw_cover(&mut end, &blue, dst, 40.0, 0.0, 1.0, 1.0);
+        assert_eq!(end.pixel(50, 50), [40, 40, 200, 255]);
     }
 
     #[test]
@@ -1283,9 +1381,9 @@ mod tests {
         };
         let dst = Rect::new(10.0, 10.0, 80.0, 80.0);
         let mut still = Canvas::new(100, 100);
-        draw_cover(&mut still, &image, dst, 40.0, 0.0);
+        draw_cover(&mut still, &image, dst, 40.0, 0.0, 1.0, 1.0);
         let mut turned = Canvas::new(100, 100);
-        draw_cover(&mut turned, &image, dst, 40.0, 180.0);
+        draw_cover(&mut turned, &image, dst, 40.0, 180.0, 1.0, 1.0);
         let left_still = still.pixel(32, 50);
         let left_turned = turned.pixel(32, 50);
         assert!(
@@ -1330,6 +1428,8 @@ mod tests {
             repeat: Repeat::Off,
             accent: tokens.primary,
             cover: None,
+            cover_prev: None,
+            cover_fade: 1.0,
             lyrics: &NO_LYRICS,
             lyric_line: None,
             lyric_scroll: 0.0,

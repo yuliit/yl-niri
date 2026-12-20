@@ -703,9 +703,9 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 | `yl-settings` 页切换 | 侧栏指示条滑动 + 内容交叉淡入 | Tween | 180 ms |
 | `yl-settings` 开关 | 滑块位移 + 轨道颜色 lerp | Spring | 420, 0.75 |
 | `yl-music` 频谱 | 柱高衰减 + 峰值下落 | 自研 `decay` | `spectrum_decay = 0.72` |
-| `yl-music` 封面切换 | 交叉淡入 + 轻微缩放 | Tween | 300 ms |
+| `yl-music` 封面切换 | 旧封面铺底、新封面淡入 + 轻微放大 0.96 → 1.0 | Tween emphasized-decelerate | 300 ms（`medium2`） |
 | `yl-video` OSD | 鼠标静止 2 s 淡出，移动淡入 | Tween | 200 ms |
-| `yl-record` 计时条 | 红点呼吸 + 计时数字无动画 | Tween | 1 s 周期 |
+| `yl-record` 计时条 | 红点呼吸 + 计时数字无动画 | Tween | 1.2 s 周期 |
 | `yl-lock` 解锁 | 密码正确后整屏淡出 | Tween | 220 ms |
 
 > 原则：**动画只做「位移 / 缩放 / 透明度 / 颜色」四类**。不做模糊、不做形变、不做逐像素特效——前三类在软件档也能在预算内跑完，后几类必须 GPU 且容易掉帧。

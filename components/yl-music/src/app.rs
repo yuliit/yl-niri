@@ -18,7 +18,7 @@ use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
 use yl_ui::{
     load_config, palette_from, text_engine_for, Color, FeedbackSet, Frame,
-    MotionSpec, Shape, Slide, TextEngine, Tokens, TypeScale,
+    MotionSpec, Shape, Slide, TextEngine, Tokens, Tween, TypeScale,
 };
 use yl_wayland::{
     App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions,
@@ -66,6 +66,12 @@ struct MusicApp {
     tab: Tab,
     scroll: usize,
     cover: Option<Image>,
+    /// 上一张封面：切歌时垫在底下，新封面淡入盖上去，形成交叉过渡。
+    cover_prev: Option<Image>,
+    /// 封面交叉淡入进度，`0` 只看得到旧封面，`1` 只看得到新封面。
+    cover_fade: Tween,
+    /// 动画参数快照，重建各进度集与封面过渡时都要用。
+    motion: MotionSpec,
     accent: Color,
     message: Option<String>,
     pcm: Option<wav::Pcm>,
@@ -125,6 +131,9 @@ impl MusicApp {
             output: Output::new(),
             scroll: 0,
             cover: None,
+            cover_prev: None,
+            cover_fade: Tween::finished(1.0),
+            motion,
             message: None,
             pcm: None,
             fed: 0,
@@ -177,6 +186,7 @@ impl MusicApp {
             self.config.music.spectrum_decay as f32,
         );
         let motion = MotionSpec::from_config(&self.config.motion);
+        self.motion = motion;
         self.top_fb = FeedbackSet::new(motion);
         self.bar_fb = FeedbackSet::new(motion);
         self.row_fb = FeedbackSet::new(motion);
@@ -229,7 +239,9 @@ impl MusicApp {
         self.pcm = None;
         self.file_mode = false;
         self.fed = 0;
-        self.cover = None;
+        // 旧封面先留着做淡出底层；没有新封面时它会随着本次装载一起被丢弃。
+        self.cover_prev = self.cover.take();
+        self.cover_fade = Tween::finished(1.0);
         self.lyrics = Lyrics::default();
         self.lyric_line = None;
         self.lyric_scroll = 0.0;
@@ -281,7 +293,12 @@ impl MusicApp {
             }
             if let Ok(image) = png::decode(&cover.data) {
                 self.cover = Some(image);
+                self.cover_fade = self.motion.enter();
             }
+        }
+        if self.cover.is_none() {
+            // 这首没有内嵌封面：旧封面直接收掉，不留一张画不出来的图。
+            self.cover_prev = None;
         }
 
         match format {
@@ -405,8 +422,18 @@ impl MusicApp {
         self.spectrum.update_dt(&self.mono_buf, rate, dt);
     }
 
-    /// 推进一帧；返回是否还有动画（播放或频谱未收敛）。
+    /// 推进一帧；返回是否还有动画（播放、频谱或封面过渡未收敛）。
     fn tick(&mut self, dt: f64) -> bool {
+        // 封面交叉淡入独立于播放状态：暂停中切歌也要把过渡走完。
+        let mut fading = false;
+        if !self.cover_fade.done() {
+            self.cover_fade.advance((dt * 1000.0) as f32);
+            fading = true;
+            if self.cover_fade.done() {
+                // 过渡收尾：底层那张封面已经看不见了，及时释放。
+                self.cover_prev = None;
+            }
+        }
         if self.player.state() == PlayState::Playing {
             // 唱片跟着真实时间转：暂停就停在原地，切歌、拖动进度都不会让
             // 盘面跳一下——角度是独立累加的，不挂在播放位置上。
@@ -432,7 +459,9 @@ impl MusicApp {
             // 歌词会停在半行高度上，而静止状态下又不会再有帧来把它补完。
             self.sync_lyrics(0.0);
         }
-        self.player.state() == PlayState::Playing || !self.spectrum.is_silent()
+        self.player.state() == PlayState::Playing
+            || !self.spectrum.is_silent()
+            || fading
     }
 
     /// 按播放进度定位当前歌词行，并把滚动位置平滑过去。
@@ -798,6 +827,8 @@ impl MusicApp {
             repeat: self.player.repeat(),
             accent: self.accent,
             cover: self.cover.as_ref(),
+            cover_prev: self.cover_prev.as_ref(),
+            cover_fade: self.cover_fade.value(),
             lyrics: &self.lyrics,
             lyric_line: self.lyric_line,
             lyric_scroll: self.lyric_scroll,
@@ -1179,6 +1210,9 @@ mod tests {
             tab: Tab::Vinyl,
             scroll: 0,
             cover: None,
+            cover_prev: None,
+            cover_fade: Tween::finished(1.0),
+            motion: MotionSpec::still(),
             accent: tokens.primary,
             message: None,
             pcm: None,
@@ -1229,6 +1263,30 @@ mod tests {
         assert!(app.on_key(57, true));
         app.tick(0.5);
         assert_eq!(app.spin, spun, "暂停后唱片应停在原地");
+    }
+
+    #[test]
+    fn cover_fade_settles_and_drops_previous() {
+        let mut app = test_app();
+        // 单测里默认用静止动效，这里换回真实配置，让过渡真的走起来。
+        app.motion = MotionSpec::from_config(&app.config.motion);
+        let image = Image {
+            width: 2,
+            height: 2,
+            pixels: [200u8, 40, 40, 255].repeat(4),
+        };
+        app.cover = Some(image.clone());
+        app.cover_prev = Some(image);
+        app.cover_fade = app.motion.enter();
+        assert!(!app.cover_fade.done());
+        let mut frames = 0;
+        while !app.cover_fade.done() && frames < 120 {
+            assert!(app.tick(0.016), "过渡未完成前应继续请求帧");
+            frames += 1;
+        }
+        assert!(app.cover_fade.done(), "过渡应在有限帧内收尾");
+        assert!(app.cover_prev.is_none(), "收尾后应释放上一张封面");
+        assert!(!app.tick(0.016), "过渡结束后静止状态不再请求帧");
     }
 
     #[test]
