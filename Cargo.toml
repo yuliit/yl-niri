@@ -3,12 +3,7 @@ resolver = "2"
 # 唯一的运行时目标是 Linux + Wayland + Unix Socket + D-Bus，不提供其他平台支持。
 # 四种角色各一个目录：库 / 组件 / 服务 / 工具。新增 crate 直接放进对应
 # 目录即可，无需改这里。
-members = [
-    "crates/*",
-    "yl-bar", "yl-cli", "yl-daemon", "yl-dock", "yl-files", "yl-lock",
-    "yl-monitor", "yl-music", "yl-note", "yl-notify", "yl-panel", "yl-pic",
-    "yl-record", "yl-settings", "yl-term", "yl-video",
-]
+members = ["crates/*", "components/*", "services/*", "tools/*"]
 
 [workspace.package]
 version = "0.1.0"

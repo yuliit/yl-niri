@@ -1,0 +1,24 @@
+[package]
+name = "yl-panel"
+description = "yl-niri 的启动器 / 日历 / 快捷设置面板"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "yl_panel"
+path = "src/lib.rs"
+
+[[bin]]
+name = "yl-panel"
+path = "src/main.rs"
+
+[dependencies]
+yl-core.workspace = true
+yl-ipc.workspace = true
+yl-ui.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+yl-wayland.workspace = true

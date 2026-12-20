@@ -1,0 +1,25 @@
+[package]
+name = "yl-notify"
+description = "yl-niri 的 Material 3 通知守护"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "yl_notify"
+path = "src/lib.rs"
+
+[[bin]]
+name = "yl-notify"
+path = "src/main.rs"
+
+[dependencies]
+yl-core.workspace = true
+yl-dbus.workspace = true
+yl-ipc.workspace = true
+yl-ui.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+yl-wayland.workspace = true
