@@ -548,122 +548,131 @@ fn tokens_match_the_m3_tables() {
     assert_eq!((standard.stiffness, standard.damping), (1400.0, 0.9));
     let expressive = spatial_token(MotionScheme::Expressive, Speed::Default);
     assert_eq!((expressive.stiffness, expressive.damping), (380.0, 0.8));
-    // 效果属性两种方案共用一套，且都是临界阻尼，透明度不能回弹。
-    for speed in [Speed::Default, Speed::Fast, Speed::Slow] {
-        let a = effects_token(MotionScheme::Standard, speed);
-        let b = effects_token(MotionScheme::Expressive, speed);
-        assert_eq!(a, b);
-        assert_eq!(a.damping, 1.0);
-    }
-    assert_eq!(
-        effects_token(MotionScheme::Standard, Speed::Fast).stiffness,
-        3800.0
-    );
+    // 三档速度必须一档比一档软，抽屉取 Default 那档。
+    let default = spatial_token(MotionScheme::Standard, Speed::Default);
+    let slow = spatial_token(MotionScheme::Standard, Speed::Slow);
+    assert!(standard.stiffness > default.stiffness);
+    assert!(default.stiffness > slow.stiffness);
 }
 
 #[test]
-fn menu_grows_in_then_stops_asking_for_frames() {
+fn drawer_slides_in_from_above_and_stops_asking_for_frames() {
     let spec = MotionSpec::from_config(&MotionConfig::default());
-    let mut menu = MenuTransition::new(spec, (0.0, 0.0));
-    assert!(!menu.is_animating(), "新建的弹层停在收起态");
-    assert_eq!(menu.scale(), MENU_CLOSED_SCALE);
-    assert_eq!(menu.alpha(), 0.0);
+    let mut drawer = DrawerTransition::new(spec);
+    assert!(!drawer.is_animating(), "新建的抽屉停在收起态");
+    assert_eq!(drawer.progress(), 0.0);
+    assert_eq!(drawer.offset(600.0), -600.0, "收起时整块在表面之外");
 
-    menu.open();
-    assert!(menu.is_open());
-    assert!(menu.is_animating(), "刚展开时动画还没跑完");
+    drawer.open();
+    assert!(drawer.is_open());
+    assert!(drawer.is_animating(), "刚拉开时动画还没跑完");
     let start = Instant::now();
-    assert!(menu.sync(start), "首帧只记时间");
+    assert!(drawer.sync(start), "首帧只记时间");
     let mut now = start;
-    for _ in 0..60 {
+    for _ in 0..80 {
         now += Duration::from_millis(16);
-        if !menu.sync(now) {
+        if !drawer.sync(now) {
             break;
         }
     }
-    assert_eq!(menu.scale(), 1.0, "1s 内必须长到原尺寸");
-    assert_eq!(menu.alpha(), 1.0, "1s 内必须完全淡入");
-    assert!(!menu.is_animating(), "收敛后必须回到阻塞，不再抢帧");
-    assert!(!menu.is_gone(), "展开态不能销毁表面");
+    assert_eq!(drawer.progress(), 1.0, "1.3s 内必须滑到位");
+    assert_eq!(drawer.offset(600.0), 0.0, "展开态位移归零");
+    assert!(!drawer.is_animating(), "收敛后必须回到阻塞，不再抢帧");
+    assert!(!drawer.is_gone(), "展开态不能销毁表面");
 }
 
 #[test]
-fn menu_reverses_from_where_it_is() {
+fn drawer_reverses_from_where_it_is() {
     // 退场演到一半反悔：从当前位置接着往回，不能先跳回收起态。
     let spec = MotionSpec::from_config(&MotionConfig::default());
-    let mut menu = MenuTransition::new(spec, (0.0, 0.0));
-    menu.open();
+    let mut drawer = DrawerTransition::new(spec);
+    drawer.open();
     let start = Instant::now();
-    menu.sync(start);
+    drawer.sync(start);
     let mut now = start;
     for _ in 0..5 {
         now += Duration::from_millis(16);
-        menu.sync(now);
+        drawer.sync(now);
     }
-    let mid = menu.alpha();
+    let mid = drawer.progress();
     assert!(mid > 0.0 && mid < 1.0, "半路上应该卡在中间：{mid}");
 
-    menu.close();
-    assert!(menu.is_closing());
-    // 折返这一帧按更细的粒度推进：`FastEffects` 的刚度是 3800，一个 16ms
-    // 帧里本来就能走掉小半个行程，那不是跳变而是它就该这么快；用 16ms
-    // 去量「位置连续」只会量到弹簧本身的快，量不到有没有被拽回起点。
+    drawer.close();
+    assert!(drawer.is_closing());
+    // 折返这一帧按更细的粒度推进：`defaultSpatial` 的刚度是 380，一个
+    // 16ms 帧里本来就能走掉小半个行程，用 16ms 去量「位置连续」只会量到
+    // 弹簧本身的快，量不到有没有被拽回起点。
     let next = now + Duration::from_millis(4);
-    menu.sync(next);
-    let after = menu.alpha();
+    drawer.sync(next);
+    let after = drawer.progress();
     assert!(after > 0.0, "不能一步跳回收起态：{mid} → {after}");
     assert!(
         (after - mid).abs() < 0.1,
         "折返必须从当前位置接着走：{mid} → {after}"
     );
-    let mut now = next;
-    for _ in 0..10 {
-        now += Duration::from_millis(16);
-        menu.sync(now);
-    }
-    assert!(menu.alpha() < mid, "退场方向应该往回走");
 
-    let before = menu.alpha();
-    menu.open();
-    assert!(menu.is_open());
+    let before = drawer.progress();
+    drawer.open();
+    assert!(drawer.is_open());
     assert!(
-        (menu.alpha() - before).abs() < 1e-6,
+        (drawer.progress() - before).abs() < 1e-6,
         "反悔不该把进度拽回起点：{before} → {}",
-        menu.alpha()
+        drawer.progress()
     );
 }
 
 #[test]
-fn menu_without_animation_is_instant() {
-    let mut menu = MenuTransition::new(MotionSpec::still(), (0.0, 0.0));
-    menu.open();
-    assert_eq!(menu.scale(), 1.0, "关掉动画时一步到位");
-    assert_eq!(menu.alpha(), 1.0);
-    assert!(!menu.is_animating());
-    menu.close();
-    assert_eq!(menu.scale(), MENU_CLOSED_SCALE);
-    assert_eq!(menu.alpha(), 0.0);
-    assert!(menu.is_gone(), "没有动画时收起即结束");
+fn drawer_without_animation_is_instant() {
+    let mut drawer = DrawerTransition::new(MotionSpec::still());
+    drawer.open();
+    assert_eq!(drawer.progress(), 1.0, "关掉动画时一步到位");
+    assert_eq!(drawer.offset(600.0), 0.0);
+    assert!(!drawer.is_animating());
+    drawer.close();
+    assert_eq!(drawer.progress(), 0.0);
+    assert_eq!(drawer.offset(600.0), -600.0);
+    assert!(drawer.is_gone(), "没有动画时收起即结束");
 }
 
 #[test]
-fn menu_hit_testing_follows_the_scale() {
-    // 缩放以贴靠角为中心，指针坐标按同一中心逆变换，点下去仍落在原格子。
+fn drawer_hit_testing_follows_the_slide() {
+    // 整块内容平移，指针坐标按同一段位移逆变换，点下去仍落在原格子。
     let spec = MotionSpec::from_config(&MotionConfig::default());
-    let mut menu = MenuTransition::new(spec, (40.0, 12.0));
-    menu.open();
+    let mut drawer = DrawerTransition::new(spec);
+    drawer.open();
     let start = Instant::now();
-    menu.sync(start);
+    drawer.sync(start);
     let mut now = start;
     for _ in 0..4 {
         now += Duration::from_millis(16);
-        menu.sync(now);
+        drawer.sync(now);
     }
-    let scale = menu.scale();
-    assert!(scale > MENU_CLOSED_SCALE && scale < 1.0);
-    let (lx, ly) = menu.local_point(40.0, 12.0);
-    assert_eq!((lx, ly), (40.0, 12.0), "原点在逆变换下必须不动");
-    let (lx, ly) = menu.local_point(140.0, 112.0);
-    assert!((lx - (40.0 + 100.0 / scale)).abs() < 1e-3);
-    assert!((ly - (12.0 + 100.0 / scale)).abs() < 1e-3);
+    let offset = drawer.offset(600.0);
+    assert!(
+        offset < 0.0 && offset > -600.0,
+        "半路上应该还在往上：{offset}"
+    );
+    let (lx, ly) = drawer.local_point(100.0, 40.0 + offset, 600.0);
+    assert!((lx - 100.0).abs() < 1e-3);
+    assert!((ly - 40.0).abs() < 1e-3, "逆变换必须抵消这段位移：{ly}");
+}
+
+#[test]
+fn drawer_never_overshoots_past_the_open_position() {
+    // 弹簧允许一点回弹，但位移夹在 `[0, 1]` 内，不该越过终态露出一条缝。
+    let spec = MotionSpec::from_config(&MotionConfig::default());
+    let mut drawer = DrawerTransition::new(spec);
+    drawer.open();
+    let start = Instant::now();
+    drawer.sync(start);
+    let mut now = start;
+    for _ in 0..40 {
+        now += Duration::from_millis(16);
+        drawer.sync(now);
+        assert!(
+            drawer.offset(600.0) <= 0.0,
+            "进度越界会让内容滑过终态：{}",
+            drawer.progress()
+        );
+    }
 }

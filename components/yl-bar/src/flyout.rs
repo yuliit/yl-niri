@@ -7,15 +7,15 @@
 //! 尺寸与格子位置都是纯计算，可以脱离 Wayland 单测：一格放一个图标，
 //! 一行最多 [`COLS`] 个，超出的往下换行，最后一行不满时居中。
 //!
-//! 收起按 M3 菜单语义来：浮层一出现就独占键盘，于是收起只有三条确定的
+//! 收起按浮层语义来：浮层一出现就独占键盘，于是收起只有三条确定的
 //! 路径——点状态栏上的箭头切回、点浮层以外的窗口（`FocusLost`）、按 Esc。
-//! 指针挪开不收起，也没有任何倒计时：M3 菜单只在「点别处」或 Esc 时关闭，
+//! 指针挪开不收起，也没有任何倒计时：浮层只在「点别处」或 Esc 时关闭，
 //! 鼠标飘走照旧留着，否则「想去点浮层里另一个图标」的人会被误伤。
 
 use std::time::Instant;
 
 use yl_ui::geom::Rect;
-use yl_ui::{FeedbackSet, Frame, MenuTransition, MotionSpec};
+use yl_ui::{DrawerTransition, FeedbackSet, Frame, MotionSpec};
 use yl_wayland::{App, LayerOptions, SurfaceId};
 
 /// 单个图标格的边长。
@@ -113,11 +113,11 @@ pub struct Flyout {
     /// 只可能是用户点了别的窗口；而还没拿到焦点时收到的 `FocusLost` 只是
     /// 合成器在映射阶段的重分配噪声。
     pub focused: bool,
-    /// 出现 / 收起动画：M3 菜单弹层那一套，缩放与不透明度各走一条弹簧。
+    /// 出现 / 收起动画：抽屉式，整块内容沿垂直方向滑进滑出。
     ///
-    /// 变换只发生在合成这一层：格子矩形一个像素都不动，于是动画期间指针
-    /// 仍落在看到的那一格上——只要命中测试按同样的逆变换修正坐标即可。
-    menu: MenuTransition,
+    /// 位移只发生在合成这一层：格子矩形一个像素都不动，于是动画期间指针
+    /// 仍落在看到的那一格上——只要命中测试按同样的位移修正坐标即可。
+    drawer: DrawerTransition,
     feedback: FeedbackSet,
 }
 
@@ -160,60 +160,58 @@ impl Flyout {
 
     /// 浮层自己是否还有动画要推进：主循环据此决定要不要按帧醒着。
     pub fn is_animating(&self) -> bool {
-        self.menu.is_animating() || self.feedback.is_animating()
+        self.drawer.is_animating() || self.feedback.is_animating()
     }
 
-    /// 当前不透明度，绘制层直接拿去合成。
-    pub fn alpha(&self) -> f32 {
-        self.menu.alpha()
+    /// 抽屉的行程：整个浮层表面的高度。
+    ///
+    /// 收起时内容刚好整体退到表面上边界之外，被表面自然裁掉，一个像素都
+    /// 不剩；展开时从状态栏底下滑出来，看起来就是抽屉被拉下来。
+    pub fn travel(&self) -> f32 {
+        self.size.1 as f32
     }
 
-    /// 当前缩放，绘制层直接拿去合成。
-    pub fn scale(&self) -> f32 {
-        self.menu.scale()
-    }
-
-    /// 变换原点（浮层表面坐标）。
-    pub fn origin(&self) -> (f32, f32) {
-        self.menu.origin()
+    /// 这一帧整块内容要沿 y 轴平移多少像素（负值向上）。
+    pub fn offset(&self) -> f32 {
+        self.drawer.offset(self.travel())
     }
 
     /// 屏幕上的指针坐标换回浮层的逻辑坐标。
     ///
-    /// 展开期间整块绕贴靠角按 `0.8 → 1` 缩放，指针坐标按同一原点做逆变换，
-    /// 逻辑坐标就与静止时一致；格子位置因此完全不用跟着动画改，也不会点错
-    /// 格子。停稳后缩放本来就是 1，这里只在动画期间修正。
+    /// 展开期间整块内容在平移，指针坐标按同一段位移做逆变换，逻辑坐标就与
+    /// 静止时一致；格子位置因此完全不用跟着动画改，也不会点错格子。停稳后
+    /// 位移本来就是 0，这里只在动画期间修正。
     pub fn local_point(&self, x: f32, y: f32) -> (f32, f32) {
-        self.menu.local_point(x, y)
+        self.drawer.local_point(x, y, self.travel())
     }
 
     /// 开始收起；表面要留到 [`Flyout::is_gone`] 为真才销毁。
     pub fn close(&mut self) {
-        self.menu.close();
+        self.drawer.close();
     }
 
-    /// 退场中途又被点了回来：把弹层重新长开。
+    /// 退场中途又被点了回来：把抽屉重新拉开。
     pub fn reopen(&mut self) {
-        self.menu.open();
+        self.drawer.open();
     }
 
     /// 正在退场。
     pub fn is_closing(&self) -> bool {
-        self.menu.is_closing()
+        self.drawer.is_closing()
     }
 
     /// 退场跑完了，表面可以销毁。
     pub fn is_gone(&self) -> bool {
-        self.menu.is_gone()
+        self.drawer.is_gone()
     }
 
     /// 推进一帧反馈动画，返回是否还有动画在跑。
     pub fn sync(&mut self, now: Instant) -> bool {
-        let menu = self.menu.sync(now);
+        let drawer = self.drawer.sync(now);
         let feedback =
             self.feedback
                 .sync(self.cells.len(), self.hover, self.press, now);
-        feedback || menu
+        feedback || drawer
     }
 
     /// 第 `index` 格的反馈进度。
@@ -227,11 +225,10 @@ impl Flyout {
     /// 建表面这一步留给 [`open`]。
     fn state(visible: Vec<usize>, spec: MotionSpec) -> Self {
         let size = size(visible.len());
-        // 浮层贴在状态栏右端的箭头下面，离锚点最近的是右上角：M3 的变换
-        // 原点就落在那里，浮层看起来是从箭头底下长出来的。
-        let mut menu = MenuTransition::new(spec, (size.0 as f32, 0.0));
-        // 浮层一建出来就是要展开的，弹层从收起态开始长大。
-        menu.open();
+        // 抽屉一条弹簧就够：浮层从状态栏底下滑出来，收回去就原路推上去。
+        let mut drawer = DrawerTransition::new(spec);
+        // 浮层一建出来就是要展开的，抽屉从收起态开始滑。
+        drawer.open();
         Flyout {
             surface: 0,
             size,
@@ -241,7 +238,7 @@ impl Flyout {
             hover: None,
             press: None,
             focused: false,
-            menu,
+            drawer,
             feedback: FeedbackSet::new(spec),
         }
     }
@@ -426,29 +423,28 @@ mod tests {
     }
 
     #[test]
-    fn entrance_grows_in_then_goes_back_to_idle() {
+    fn entrance_slides_in_then_goes_back_to_idle() {
         let spec = MotionSpec::from_config(&yl_core::config::Motion::default());
         let mut flyout = Flyout::state(vec![0, 1], spec);
         assert!(flyout.is_animating(), "刚弹出时进场动画还没跑完");
-        assert_eq!(flyout.alpha(), 0.0, "首帧完全透明");
-        assert_eq!(flyout.scale(), 0.8, "首帧只有 0.8 倍大");
+        let travel = flyout.travel();
+        assert_eq!(flyout.offset(), -travel, "首帧整块在表面之外");
 
         let start = Instant::now();
         assert!(flyout.sync(start), "首帧只记时间，仍需继续请求帧");
-        assert_eq!(flyout.alpha(), 0.0);
+        assert_eq!(flyout.offset(), -travel);
 
         let mut now = start;
-        for _ in 0..40 {
+        for _ in 0..60 {
             now += std::time::Duration::from_millis(16);
             flyout.sync(now);
         }
-        assert_eq!(flyout.alpha(), 1.0, "640ms 后应完全实心");
-        assert_eq!(flyout.scale(), 1.0, "640ms 后应长到原尺寸");
+        assert_eq!(flyout.offset(), 0.0, "1s 后应滑到位");
         assert!(!flyout.is_animating(), "收敛后必须回到阻塞，不再抢帧");
     }
 
     #[test]
-    fn closing_keeps_the_surface_until_the_menu_is_gone() {
+    fn closing_keeps_the_surface_until_the_drawer_is_gone() {
         let spec = MotionSpec::from_config(&yl_core::config::Motion::default());
         let mut flyout = Flyout::state(vec![0], spec);
         let mut now = Instant::now();
@@ -471,15 +467,14 @@ mod tests {
                 break;
             }
         }
-        assert!(flyout.is_gone(), "弹层缩回去之后表面才能销毁");
-        assert_eq!(flyout.scale(), 0.8, "收起态必须回到 0.8 倍");
-        assert_eq!(flyout.alpha(), 0.0, "收起态必须完全透明");
+        assert!(flyout.is_gone(), "抽屉推回去之后表面才能销毁");
+        assert_eq!(flyout.offset(), -flyout.travel(), "收起态必须整块退出去");
     }
 
     #[test]
-    fn hit_testing_survives_the_growth() {
-        // 展开到一半时内容整体缩小，指针坐标按同一原点逆变换，命中仍落在
-        // 同一格上——格子矩形本身一个像素都没动。
+    fn hit_testing_survives_the_slide() {
+        // 展开到一半时内容整体还在表面之外，指针坐标按同一段位移逆变换，
+        // 命中仍落在同一格上——格子矩形本身一个像素都没动。
         let spec = MotionSpec::from_config(&yl_core::config::Motion::default());
         let mut flyout = Flyout::state(vec![0, 1], spec);
         let start = Instant::now();
@@ -489,14 +484,16 @@ mod tests {
             now += std::time::Duration::from_millis(16);
             flyout.sync(now);
         }
-        let scale = flyout.scale();
-        assert!(scale > 0.8 && scale < 1.0, "半路上应该比终态小：{scale}");
+        let offset = flyout.offset();
+        assert!(
+            offset < 0.0 && offset > -flyout.travel(),
+            "半路上应该还在表面之外：{offset}"
+        );
 
-        let (ox, oy) = flyout.origin();
         let cell = flyout.cells[1];
-        // 屏幕坐标 = 原点 + (逻辑坐标 − 原点) × 缩放。
-        let screen_x = ox + (cell.center_x() - ox) * scale;
-        let screen_y = oy + (cell.center_y() - oy) * scale;
+        // 屏幕坐标 = 逻辑坐标 + 位移。
+        let screen_x = cell.center_x();
+        let screen_y = cell.center_y() + offset;
         let (lx, ly) = flyout.local_point(screen_x, screen_y);
         assert_eq!(hit(&flyout.cells, lx, ly), Some(1), "动画期间不能点错格子");
     }

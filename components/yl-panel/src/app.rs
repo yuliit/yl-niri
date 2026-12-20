@@ -8,8 +8,8 @@ use yl_core::keymap::{self, NamedKey};
 use yl_ipc::transport::{dismiss, Listener};
 use yl_ipc::{Anchor, Component, ComponentRequest, Request, Response};
 use yl_ui::{
-    hit, load_bar, text_engine_for, FeedbackSet, Frame, FrameUpload,
-    MenuTransition, MotionSpec, Shape, TextEngine, Tokens, ValueSet,
+    hit, load_bar, text_engine_for, DrawerTransition, FeedbackSet, Frame,
+    FrameUpload, MotionSpec, Shape, TextEngine, Tokens, ValueSet,
 };
 use yl_wayland::{
     App, Event, InputEvent, Keyboard, LayerOptions, PointerButton, SurfaceId,
@@ -111,11 +111,11 @@ struct PanelApp {
     tile_targets: Vec<f32>,
     /// 磁贴动作的结果，短暂显示在快捷视图的说明行上。
     notice: Option<(String, Instant)>,
-    /// M3 菜单弹层的进出场：缩放、不透明度与变换原点都在这里面。
+    /// 面板进出场的抽屉进度：整块内容沿垂直方向滑进滑出。
     ///
-    /// 收起时不立刻销毁表面，等这一路退场跑完再拆，否则弹层会在半路上被
+    /// 收起时不立刻销毁表面，等这一路退场跑完再拆，否则抽屉会在半路上被
     /// 整块抹掉，看起来像闪了一下。
-    menu: MenuTransition,
+    drawer: DrawerTransition,
     /// 浮层贴靠点；`None` 表示交给合成器居中。
     anchor: Option<Anchor>,
     /// 正在后台执行的 WiFi 连接；`None` 表示没有连接在跑。
@@ -269,7 +269,7 @@ impl PanelApp {
             tile_active: ValueSet::new(motion),
             tile_targets: Vec::new(),
             notice: None,
-            menu: MenuTransition::new(motion, (0.0, 0.0)),
+            drawer: DrawerTransition::new(motion),
             anchor: None,
             wifi_task: None,
             wifi_scan: None,
@@ -334,13 +334,10 @@ impl PanelApp {
         }
         self.visible = true;
         self.shown_at = Instant::now();
-        // 变换原点先跟着这次的贴靠点走，再展开：弹层要从贴着图标那个角
-        // 长出来，原点错一格就会看出「从别处飘过来」。
-        self.sync_menu_origin();
         // 每次呼出都是一次完整的进场：即便表面已经在（比如换视图不重建
-        // 表面），也是从 0.8 倍重新长大，而不是原地淡入。退场中途反悔时
-        // 两条弹簧从当前位置原路折返，不会先跳回收起态再重来。
-        self.menu.open();
+        // 表面），也是从表面上边界之外重新滑下来，而不是原地淡入。退场中途
+        // 反悔时弹簧从当前位置和当前速度接着推，不会先跳回收起态再重来。
+        self.drawer.open();
         // 新表面还没拿到键盘焦点，等合成器把焦点交过来再置位。
         self.focused = false;
         // 呼出瞬间光标先亮着，让人一眼看出搜索框可输入。
@@ -357,25 +354,10 @@ impl PanelApp {
         trace(format!("呼出 {} 视图", self.panel.view.name()));
     }
 
-    /// 按当前贴靠点算出 M3 的变换原点。
-    ///
-    /// 原点落在「离被点的图标最近的那个角」：贴右缘时是右上角，左缘对齐
-    /// （开始菜单）时是左上角；交给合成器居中时取上边中点。弹层从这一点
-    /// 按 0.8 → 1 长大，看起来就是「从图标下方展开」，而不是原地淡入。
-    fn sync_menu_origin(&mut self) {
-        let width = layout::surface_width() as f32;
-        let x = match self.anchor {
-            Some(anchor) if anchor.left => 0.0,
-            Some(_) => width,
-            None => width / 2.0,
-        };
-        self.menu.set_origin((x, 0.0));
-    }
-
     /// 收起面板：启动退场动画，表面等这一路跑完再销毁。
     ///
     /// `visible` 立刻置 `false`（后续输入、焦点判定都按「已收起」走），但
-    /// 表面留到 [`MenuTransition::is_gone`] 为真才拆：弹层要在屏幕上把退场
+    /// 表面留到 [`DrawerTransition::is_gone`] 为真才拆：抽屉要在屏幕上把退场
     /// 演完，中途拆掉就是「闪一下消失」。
     ///
     /// `track_caller` 让日志能写出「到底是谁调用了收起」：只看到收起、
@@ -391,11 +373,11 @@ impl PanelApp {
             ));
         }
         // 已经在退场：重复的收起（Esc 连按、焦点抖动）不该把动画重来一遍。
-        if self.menu.is_closing() {
+        if self.drawer.is_closing() {
             return;
         }
         self.visible = false;
-        self.menu.close();
+        self.drawer.close();
         self.focused = false;
         self.hover_row = None;
         self.hover_tile = None;
@@ -409,7 +391,7 @@ impl PanelApp {
 
     /// 指针离开浮层：只清掉悬停，不收起。
     ///
-    /// M3 菜单就是这样：鼠标挪开弹层照旧留着，要用户点了别处（或再点一次
+    /// 浮层就是这样：鼠标挪开面板照旧留着，要用户点了别处（或再点一次
     /// 同一个入口）才收起。鼠标一飘就走，反而会误伤
     /// 「想去点面板里另一个位置」的人。
     fn on_leave(&mut self) -> bool {
@@ -418,14 +400,22 @@ impl PanelApp {
 
     /// 把屏幕上的指针坐标换回面板的逻辑坐标。
     ///
-    /// 弹层展开期间整块按 `0.8 → 1` 缩放，指针坐标必须绕同一个原点做逆
-    /// 变换，逻辑坐标才与静止时一致。这样格子位置与命中逻辑一个像素都不用
-    /// 改，动画期间点下去仍落在看到的那一格上。
+    /// 抽屉滑动的整段过程里，整块内容是平移下去的，指针坐标必须把这段位移
+    /// 减回去，逻辑坐标才与静止时一致。这样格子位置与命中逻辑一个像素都
+    /// 不用改，动画期间点下去仍落在看到的那一格上。
     ///
-    /// 只在动画期间修正：停稳在展开态时缩放本来就是 1，停稳在收起态时
+    /// 只在动画期间修正：停稳在展开态时位移本来就是 0，停稳在收起态时
     /// 面板根本没在屏幕上，两种静止情况都不该动坐标。
     fn local_point(&self, x: f32, y: f32) -> (f32, f32) {
-        self.menu.local_point(x, y)
+        self.drawer.local_point(x, y, self.drawer_travel())
+    }
+
+    /// 抽屉的行程：整个表面高度。
+    ///
+    /// 与绘制层取同一个量（[`layout::height`]），否则命中换算与画出来的位置
+    /// 会差一个阴影的量，滑到一半时点下去就会偏。
+    fn drawer_travel(&self) -> f32 {
+        layout::height(&self.panel) as f32
     }
 
     /// 按时间翻转搜索框光标，返回是否发生了变化。
@@ -1991,8 +1981,8 @@ fn main_loop() -> Result<(), String> {
         let feedback_animating = state.sync_feedback(now);
         // 弹层的进退场同样要按帧推进：收敛后 `sync` 返回 false，主循环回到
         // 事件阻塞，静止时一次重绘都不做。
-        let menu_animating = state.menu.sync(now);
-        let animating = feedback_animating | menu_animating;
+        let drawer_animating = state.drawer.sync(now);
+        let animating = feedback_animating | drawer_animating;
         // 反馈动画跟着合成器节拍走：上一帧提交过就等它回报上屏再画下一帧，
         // 没提交出内容时退回定时器节拍，避免空转。
         let timeout = match (animating, state.visible, committed) {
@@ -2195,7 +2185,8 @@ fn main_loop() -> Result<(), String> {
         // 收起后表面要留到退场动画跑完：弹层还没缩回去就把表面拆掉，
         // 屏幕上看到的是「整块闪一下消失」，而不是退场。表面已经被合成器
         // 关掉时没东西可演，直接按收起处理。
-        if !state.visible && (surface.is_none() || !state.menu.is_animating()) {
+        if !state.visible && (surface.is_none() || !state.drawer.is_animating())
+        {
             if let Some(id) = surface.take() {
                 trace("面板已收起，销毁表面");
                 app.destroy_surface(id);
@@ -2254,7 +2245,7 @@ fn main_loop() -> Result<(), String> {
             &state.tiles,
             state.tile_active.values(),
             state.notice_text(now),
-            &state.menu,
+            &state.drawer,
         );
         let Some(id) = surface else {
             continue;
@@ -3219,38 +3210,42 @@ mod tests {
         let mut now = start;
         for _ in 0..4 {
             now += std::time::Duration::from_millis(16);
-            state.menu.sync(now);
+            state.drawer.sync(now);
         }
-        assert!(state.menu.is_animating(), "呼出就是一次进场");
+        assert!(state.drawer.is_animating(), "呼出就是一次进场");
         state.hide();
         assert!(!state.visible);
-        assert!(state.menu.is_closing(), "收起只是启动退场");
-        assert!(!state.menu.is_gone(), "表面得留到弹层缩回去");
+        assert!(state.drawer.is_closing(), "收起只是启动退场");
+        assert!(!state.drawer.is_gone(), "表面得留到抽屉推回去");
         // 已经在退场时重复收起不该把动画重来一遍。
         state.hide();
-        assert!(state.menu.is_closing());
+        assert!(state.drawer.is_closing());
     }
 
     #[test]
-    fn menu_growth_keeps_hits_on_the_same_tile() {
+    fn drawer_slide_keeps_hits_on_the_same_tile() {
         let mut state = state();
         state.show(View::Quick);
-        // 推进到进场中途：内容整体缩小，指针坐标必须绕同一原点逆变换。
+        // 推进到进场中途：内容整体还在表面上边界之外，指针坐标必须把这段
+        // 位移减回去。
         let start = Instant::now();
         let mut now = start;
         for _ in 0..4 {
             now += std::time::Duration::from_millis(16);
-            state.menu.sync(now);
+            state.drawer.sync(now);
         }
-        assert!(state.menu.is_animating(), "这时还在长大");
-        let scale = state.menu.scale();
-        assert!(scale > 0.8 && scale < 1.0, "半路上应该比终态小：{scale}");
+        assert!(state.drawer.is_animating(), "这时还在往下滑");
+        let travel = state.drawer_travel();
+        let offset = state.drawer.offset(travel);
+        assert!(
+            offset < 0.0 && offset > -travel,
+            "半路上应该卡在表面之外：{offset} / {travel}"
+        );
 
         let tile = layout::tiles()[0];
-        let (ox, oy) = state.menu.origin();
-        // 屏幕坐标 = 原点 + (逻辑坐标 − 原点) × 缩放；命中必须落回同一格。
-        let screen_x = ox + (tile.center_x() - ox) * scale;
-        let screen_y = oy + (tile.center_y() - oy) * scale;
+        // 屏幕坐标 = 逻辑坐标 + 位移；命中必须落回同一格。
+        let screen_x = tile.center_x();
+        let screen_y = tile.center_y() + offset;
         assert!(state.on_move(screen_x, screen_y));
         assert_eq!(state.hover_tile, Some(0), "动画期间不能点错格子");
         state.on_press(PointerButton::Left, screen_x, screen_y);

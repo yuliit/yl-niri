@@ -28,10 +28,9 @@ pub use config::{load_bar, load_config, load_notify, load_term, palette_from};
 pub use geom::{radius_all, radius_pill, Align, Insets, Radii, Rect};
 pub use layer::{Layer, LayerCache};
 pub use motion::{
-    effects_token, enter_progress, slide_rect, spatial_token, Easing, Feedback,
-    FeedbackSet, FrameDriver, HoverSet, Interpolate, MenuTransition,
-    MotionSpec, Slide, Speed, Spring, SpringToken, Tween, ValueSet,
-    MENU_CLOSED_SCALE,
+    enter_progress, slide_rect, spatial_token, DrawerTransition, Easing,
+    Feedback, FeedbackSet, FrameDriver, HoverSet, Interpolate, MotionSpec,
+    Slide, Speed, Spring, SpringToken, Tween, ValueSet,
 };
 pub use paint::{Canvas, Color, FrameUpload};
 pub use style::{
@@ -179,24 +178,27 @@ impl Frame {
         self.driver.request();
     }
 
-    /// M3 菜单弹层的进场 / 退场：内容先画到离屏层，再按 `scale` 绕 `origin`
-    /// 缩放、按 `alpha` 淡入，合成回表面。
+    /// 抽屉式进出场：内容先画到离屏层，再整块平移 `offset` 像素合成回表面。
     ///
-    /// 参数直接来自 [`MenuTransition`]：`scale` 走 `0.8 → 1`，`alpha` 走
-    /// `0 → 1`，`origin` 是弹层贴靠的那个角。官方 Compose 里这三者是一组
-    /// `graphicsLayer` 变换，合成器替它做重采样；软件渲染这边自己采样，
-    /// 结果一致，但能逐像素断言。
+    /// 纯位移，不缩放也不淡入，`offset` 直接来自 [`motion::DrawerTransition`]。
+    /// 平移量超出表面边界的部分被表面自然裁掉，所以抽屉收起时是「整块退到
+    /// 表面上边界之外」，而不是缩成一个点或者淡成透明。
     ///
-    /// 先画到离屏层是必须的：缩放要以弹层自己的边界为准，直接往表面画再
-    /// 整体缩放会把底下的状态栏一起缩放。离屏层每帧清成全透明，所以合成
-    /// 只会叠上弹层本身，不会留下上一帧的残影。
-    pub fn menu<R>(
+    /// 移动时要先画到离屏层：平移要按浮层自己的边界算，直接往表面画再整体
+    /// 平移会把底下的状态栏一起拖走。离屏层每帧清成全透明，合成不会留残影。
+    ///
+    /// 位移为零（停稳在展开态）时跳过离屏层：恒等合成只是白做两次整屏写入
+    /// 加一次整屏拷贝，结果与直接画在表面上逐像素相同。
+    pub fn drawer<R>(
         &mut self,
-        scale: f32,
-        origin: (f32, f32),
-        alpha: f32,
+        offset: (f32, f32),
         draw: impl FnOnce(&mut Canvas, &mut TextEngine, &Tokens) -> R,
     ) -> R {
+        if offset.0.abs() < 0.5 && offset.1.abs() < 0.5 {
+            self.canvas.set_opacity(1.0);
+            return draw(&mut self.canvas, &mut self.text, &self.tokens);
+        }
+
         let width = self.canvas.width();
         let height = self.canvas.height();
         let mut scratch = match self.scratch.take() {
@@ -212,7 +214,7 @@ impl Frame {
         let out = draw(&mut scratch, &mut self.text, &self.tokens);
 
         self.canvas.clear(Color::TRANSPARENT);
-        self.canvas.draw_scaled_from(&scratch, scale, origin, alpha);
+        self.canvas.copy_shifted_from(&scratch, offset.0, offset.1);
         self.scratch = Some(scratch);
         out
     }
@@ -357,49 +359,27 @@ mod tests {
     }
 
     #[test]
-    fn menu_scales_about_its_origin() {
+    fn drawer_shifts_the_whole_content_and_clips_the_rest() {
         let mut frame = frame();
-        // 原点取左上角：缩到 0.5 时内容只剩左上那四分之一，右下必须留空。
-        frame.menu(0.5, (0.0, 0.0), 1.0, |canvas, _, _| {
+        // 整块上移半个表面：内容只剩下一半，上半边被裁掉，底部留空。
+        frame.drawer((0.0, -16.0), |canvas, _, _| {
             canvas.fill_rect(Rect::new(0.0, 0.0, 64.0, 32.0), Color::WHITE);
         });
-        assert_eq!(frame.canvas.pixel(4, 4)[3], 255, "缩放后的内容丢了");
-        assert_eq!(frame.canvas.pixel(40, 4)[3], 0, "越界那半截没被裁掉");
-        assert_eq!(frame.canvas.pixel(4, 20)[3], 0, "越界那半截没被裁掉");
+        assert_eq!(frame.canvas.pixel(4, 0)[3], 255, "上移后内容应从第 0 行起");
+        assert_eq!(frame.canvas.pixel(4, 15)[3], 255);
+        assert_eq!(frame.canvas.pixel(4, 16)[3], 0, "底部让出来的行留空");
+        assert_eq!(frame.canvas.pixel(4, 31)[3], 0);
     }
 
     #[test]
-    fn menu_at_rest_keeps_the_whole_content() {
+    fn drawer_at_rest_keeps_the_whole_content() {
         let mut frame = frame();
-        frame.menu(1.0, (0.0, 0.0), 1.0, |canvas, _, _| {
+        frame.drawer((0.0, 0.0), |canvas, _, _| {
             canvas.fill_rect(Rect::new(0.0, 0.0, 64.0, 32.0), Color::WHITE);
         });
         for y in [0, 15, 31] {
             assert_eq!(frame.canvas.pixel(4, y)[3], 255, "第 {y} 行丢了");
         }
-    }
-
-    #[test]
-    fn menu_fades_with_its_alpha() {
-        let mut frame = frame();
-        // 不透明度乘在合成结果上：底板与内容一起淡，不会出现「内容半透明、
-        // 底板实心」的夹心。
-        frame.menu(1.0, (0.0, 0.0), 0.5, |canvas, _, _| {
-            canvas.fill_rect(Rect::new(0.0, 0.0, 64.0, 32.0), Color::WHITE);
-        });
-        assert_eq!(frame.canvas.pixel(4, 4)[3], 128, "不透明度没乘进合成");
-    }
-
-    #[test]
-    fn menu_origin_at_the_anchor_corner_keeps_it_fixed() {
-        let mut frame = frame();
-        // 右下角贴靠：缩放中心在右下角，那里的像素必须原地不动，
-        // 左上角则向内收。
-        frame.menu(0.5, (64.0, 32.0), 1.0, |canvas, _, _| {
-            canvas.fill_rect(Rect::new(0.0, 0.0, 64.0, 32.0), Color::WHITE);
-        });
-        assert_eq!(frame.canvas.pixel(60, 28)[3], 255, "贴靠角应该原地不动");
-        assert_eq!(frame.canvas.pixel(4, 4)[3], 0, "远离贴靠角的一侧该收进去");
     }
 
     #[test]

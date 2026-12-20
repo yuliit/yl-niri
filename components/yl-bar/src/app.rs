@@ -789,7 +789,7 @@ fn on_flyout_input(open: &mut Flyout, event: &InputEvent, tray: &Tray) -> bool {
     if open.is_closing() {
         return open.on_leave();
     }
-    // 展开期间整块绕贴靠角缩放，指针坐标要按同一个原点逆变换，逻辑坐标才与
+    // 展开期间整块内容在平移，指针坐标要按同一段位移逆变换，逻辑坐标才与
     // 静止时一致——格子矩形本身一个像素都没动，命中因此不会点错格子。
     let hit = |x: f64, y: f64| {
         let (x, y) = open.local_point(x as f32, y as f32);

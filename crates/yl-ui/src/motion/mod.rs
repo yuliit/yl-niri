@@ -7,32 +7,30 @@
 //!
 //! - `curve`：[`Easing`] 缓动曲线（含 Material 3 强调曲线）与 [`Interpolate`]；
 //! - `spring`：[`Spring`] 刚度阻尼比可调的弹簧、[`Tween`] 定长补间；
-//! - `token`：M3 弹簧令牌（[`Speed`] / [`SpringToken`] / [`spatial_token`] / [`effects_token`]）；
+//! - `token`：M3 弹簧令牌（[`Speed`] / [`SpringToken`] / [`spatial_token`]）；
 //! - `spec`：把 `config.toml` 的 `[motion]` 变成上面这些原语的 [`MotionSpec`]；
-//! - `menu`：菜单弹层的缩放 + 淡入（[`MenuTransition`]）；
+//! - `drawer`：抽屉式进出场的单轴平移（[`DrawerTransition`]）；
 //! - `feedback`：悬停 / 按下 / 开关进度的多槽位平滑（[`HoverSet`] / [`ValueSet`] / [`FeedbackSet`]）；
 //! - `slide`：单轴滑动与入场进度（[`Slide`] / [`slide_rect`] / [`enter_progress`]）；
 //! - `driver`：[`FrameDriver`] 决定「这一帧画不画、下一帧什么时候画」。
 
 mod curve;
+mod drawer;
 mod driver;
 mod feedback;
-mod menu;
 mod slide;
 mod spec;
 mod spring;
 mod token;
 
 pub use curve::{Easing, Interpolate};
+pub use drawer::DrawerTransition;
 pub use driver::FrameDriver;
 pub use feedback::{Feedback, FeedbackSet, HoverSet, ValueSet};
-pub use menu::MenuTransition;
 pub use slide::{enter_progress, slide_rect, Slide};
 pub use spec::MotionSpec;
 pub use spring::{Spring, Tween};
-pub use token::{
-    effects_token, spatial_token, Speed, SpringToken, MENU_CLOSED_SCALE,
-};
+pub use token::{spatial_token, Speed, SpringToken};
 
 /// 弹簧收敛的位置阈值（相对位移量）。
 pub(crate) const SETTLE_POSITION: f32 = 0.002;

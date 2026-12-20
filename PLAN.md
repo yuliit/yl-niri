@@ -181,13 +181,13 @@ yl-niri/
 │           ├── motion/           # 动效：mod.rs 只做 re-export
 │           │   ├── curve.rs      #   Easing 缓动曲线 + Interpolate
 │           │   ├── spring.rs     #   Spring 弹簧 / Tween 补间
-│           │   ├── token.rs      #   M3 弹簧令牌（空间 / 效果两档）
+│           │   ├── token.rs      #   M3 空间弹簧令牌（三档速度）
 │           │   ├── spec.rs       #   [motion] → MotionSpec
-│           │   ├── menu.rs       #   MenuTransition 弹层缩放淡入
+│           │   ├── drawer.rs     #   DrawerTransition 抽屉位移进出场
 │           │   ├── feedback.rs   #   HoverSet / ValueSet / FeedbackSet
 │           │   ├── slide.rs      #   Slide / slide_rect / enter_progress
 │           │   ├── driver.rs     #   FrameDriver 帧调度
-│           │   └── tests.rs      #   42 组动效单测
+│           │   └── tests.rs      #   43 组动效单测
 │           ├── layer.rs          # 离屏图层缓存 + 预算淘汰 + 位移合成
 │           ├── geom.rs / hit.rs  # 几何原语 / 命中测试
 │           └── config.rs         # 读 generated/ 派生配置
@@ -686,9 +686,11 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 
 | 位置 | 动画 | 原语 | 时长 / 参数 |
 | --- | --- | --- | --- |
-| `yl-panel` 打开 | 缩放 0.96 → 1.0 + 淡入 + 上移 8 px | Spring | stiffness 320, damping 0.82 |
-| `yl-panel` 关闭 | 反向，且更快 | Tween decelerate | 120 ms |
+| `yl-panel` 打开 | 抽屉从表面上边界滑下（位移 = 表面高度 × (1 − 进度)） | Spring | `defaultSpatial`：380 / 0.8 |
+| `yl-panel` 关闭 | 原路推回，整块退到表面之外被裁掉 | Spring | 同上，一条弹簧往返 |
 | `yl-panel` 视图切换 | 内容交叉淡入 + 高度弹簧 | Tween + Spring | 160 ms / 260 |
+| `yl-bar` 托盘浮层打开 | 抽屉从表面上边界滑下（位移 = 表面高度 × (1 − 进度)） | Spring | `defaultSpatial`：380 / 0.8 |
+| `yl-bar` 托盘浮层关闭 | 原路推回，整块退到表面之外被裁掉 | Spring | 同上，一条弹簧往返 |
 | `yl-panel` 列表选中 | 高亮条位置 lerp | Tween standard | 90 ms |
 | `yl-panel` 列表滚动 | 惯性 + 阻尼跟随 | Spring | `list_lerp = 0.28` |
 | `yl-bar` 工作区切换 | 指示胶囊滑动 + 宽度弹簧 | Spring | 280, 0.85 |

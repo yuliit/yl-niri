@@ -1165,107 +1165,28 @@ impl Canvas {
         self.add_damage(area);
     }
 
-    /// 把另一块同尺寸画布按 `scale` 绕 `origin` 缩放后叠到本画布。
+    /// 把另一块同尺寸画布整块平移后拷回本画布（替换，不重采样）。
     ///
-    /// `origin` 是缩放中心（表面坐标），与 M3 菜单弹层的变换原点一致：贴靠
-    /// 哪个角，弹层就从哪个角长出来。`alpha` 乘在采样结果上，供淡入淡出。
-    ///
-    /// 采样用双线性，但累加在「预乘」空间：直通 alpha 的像素若直接插值，
-    /// 边缘会混进透明像素的黑色 RGB，缩小时整圈出现一道深色描边。先把每个
-    /// 样本乘上自身 alpha 再插值，最后按总 alpha 还原成直通色，边缘才干净。
-    pub fn draw_scaled_from(
-        &mut self,
-        source: &Canvas,
-        scale: f32,
-        origin: (f32, f32),
-        alpha: f32,
-    ) {
-        let alpha = alpha.clamp(0.0, 1.0);
-        if !scale.is_finite() || scale <= 0.0 || alpha <= 0.0 {
-            return;
-        }
+    /// 抽屉动画就是「整块内容沿一条轴滑动」：平移量取整像素后只做行拷贝，
+    /// 既不会像双线性采样那样把文字糊掉，也比逐像素混合快一个量级。
+    /// 移出画布的部分自然被裁掉——这正是抽屉「从边缘滑进来」的观感来源，
+    /// 因此这里不需要另设裁剪区。
+    pub fn copy_shifted_from(&mut self, source: &Canvas, dx: f32, dy: f32) {
         if source.width != self.width || source.height != self.height {
             return;
         }
-        let (ox, oy) = origin;
-        let w = source.width as f32;
-        let h = source.height as f32;
-        let area =
-            Rect::new(ox - ox * scale, oy - oy * scale, w * scale, h * scale);
-        let (x0, y0, x1, y1) = self.pixel_bounds(area);
-        if x1 <= x0 || y1 <= y0 {
+        let dx = dx.round();
+        let dy = dy.round();
+        let frame = Rect::new(0.0, 0.0, self.width as f32, self.height as f32);
+        let visible =
+            Rect::new(dx, dy, source.width as f32, source.height as f32)
+                .intersect(frame);
+        if visible.w <= 0.0 || visible.h <= 0.0 {
             return;
         }
-        let opacity = self.opacity * alpha;
-        if (scale - 1.0).abs() < 1e-4 && opacity >= 1.0 {
-            // 静止态：缩放是恒等变换，逐行整块拷回，省掉重采样。
-            let rect = Rect::new(
-                x0 as f32,
-                y0 as f32,
-                (x1 - x0) as f32,
-                (y1 - y0) as f32,
-            );
-            self.copy_rect_from(source, rect, rect);
-            return;
-        }
-        let last_x = source.width as i32 - 1;
-        let last_y = source.height as i32 - 1;
-        let stride = source.width as usize * 4;
-        for y in y0..y1 {
-            let sy = oy + (y as f32 + 0.5 - oy) / scale - 0.5;
-            let vy = sy.floor();
-            let ty = sy - vy;
-            let row0 = (vy as i32).clamp(0, last_y) as usize * stride;
-            let row1 = ((vy as i32 + 1).clamp(0, last_y) as usize) * stride;
-            for x in x0..x1 {
-                let sx = ox + (x as f32 + 0.5 - ox) / scale - 0.5;
-                let vx = sx.floor();
-                let tx = sx - vx;
-                let col0 = (vx as i32).clamp(0, last_x) as usize * 4;
-                let col1 = ((vx as i32 + 1).clamp(0, last_x) as usize) * 4;
-                let w00 = (1.0 - tx) * (1.0 - ty);
-                let w01 = tx * (1.0 - ty);
-                let w10 = (1.0 - tx) * ty;
-                let w11 = tx * ty;
-                let mut acc = [0.0f32; 4];
-                let samples = [
-                    (row0 + col0, w00),
-                    (row0 + col1, w01),
-                    (row1 + col0, w10),
-                    (row1 + col1, w11),
-                ];
-                for (at, weight) in samples {
-                    if weight <= 0.0 {
-                        continue;
-                    }
-                    let a = f32::from(source.data[at + 3]) * weight;
-                    if a <= 0.0 {
-                        continue;
-                    }
-                    acc[0] += f32::from(source.data[at]) * a;
-                    acc[1] += f32::from(source.data[at + 1]) * a;
-                    acc[2] += f32::from(source.data[at + 2]) * a;
-                    acc[3] += a;
-                }
-                let total = acc[3];
-                if total <= 0.0 {
-                    continue;
-                }
-                let src = (total * opacity).round().clamp(0.0, 255.0) as u32;
-                if src == 0 {
-                    continue;
-                }
-                let r = (acc[0] / total).round().clamp(0.0, 255.0) as u8;
-                let g = (acc[1] / total).round().clamp(0.0, 255.0) as u8;
-                let b = (acc[2] / total).round().clamp(0.0, 255.0) as u8;
-                let offset =
-                    (y as usize * self.width as usize + x as usize) * 4;
-                self.blend_at(offset, r, g, b, src);
-            }
-        }
-        let damage =
-            Rect::new(x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32);
-        self.add_damage(damage);
+        let src =
+            Rect::new(visible.x - dx, visible.y - dy, visible.w, visible.h);
+        self.copy_rect_from(source, src, visible);
     }
 
     fn pixel_bounds(&self, rect: Rect) -> (i32, i32, i32, i32) {
@@ -1655,6 +1576,35 @@ mod tests {
         canvas.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::WHITE);
         assert_eq!(canvas.pixel(4, 5)[3], 255);
         assert_eq!(canvas.pixel(6, 5)[3], 0);
+    }
+
+    #[test]
+    fn copy_shifted_clips_at_the_surface_edge() {
+        // 抽屉动画靠这条路径：整块平移，移出表面的部分被裁掉。
+        // 源只有第一行是白的，平移后落在哪一行一眼就能看出来。
+        let mut source = Canvas::new(10, 10);
+        source.fill_rect(Rect::new(0.0, 0.0, 10.0, 1.0), Color::WHITE);
+
+        let mut canvas = Canvas::new(10, 10);
+        canvas.copy_shifted_from(&source, 0.0, 4.0);
+        assert_eq!(canvas.pixel(0, 4)[3], 255, "内容整体下移 4 行");
+        assert_eq!(canvas.pixel(0, 0)[3], 0, "顶部让出来的行留空");
+        assert_eq!(canvas.pixel(0, 5)[3], 0);
+
+        let mut canvas = Canvas::new(10, 10);
+        canvas.copy_shifted_from(&source, 0.0, -4.0);
+        assert_eq!(canvas.pixel(0, 0)[3], 0, "第一行被推出表面");
+        assert_eq!(canvas.pixel(9, 9)[3], 0);
+    }
+
+    #[test]
+    fn copy_shifted_off_surface_draws_nothing() {
+        let mut source = Canvas::new(10, 10);
+        source.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::WHITE);
+        let mut canvas = Canvas::new(10, 10);
+        canvas.copy_shifted_from(&source, 0.0, -10.0);
+        assert_eq!(canvas.pixel(0, 0)[3], 0, "整块退出去就该一片空白");
+        assert_eq!(canvas.pixel(9, 9)[3], 0);
     }
 
     #[test]

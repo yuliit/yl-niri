@@ -9,8 +9,8 @@ use yl_core::civil::YearMonth;
 use yl_core::generated::BarFile;
 use yl_ui::geom::Rect;
 use yl_ui::{
-    hit, icon, radius_all, widget, Canvas, Color, Elevation, FeedbackSet,
-    Frame, MenuTransition, Shape, TextEngine, Tokens, TypeScale, WidgetState,
+    hit, icon, radius_all, widget, Canvas, Color, DrawerTransition, Elevation,
+    FeedbackSet, Frame, Shape, TextEngine, Tokens, TypeScale, WidgetState,
 };
 
 use crate::desktop::AppEntry;
@@ -27,8 +27,8 @@ use crate::view::{
 /// `tile_active` 是磁贴的启用进度（0 描边卡片、1 主色实心）。几个进度集都为空
 /// 时绘制结果与静止态一致。
 ///
-/// `menu` 只决定整块内容怎么落到表面里：缩放、不透明度与变换原点都由它
-/// 给出，几何本身一个像素都不改，因此动画期间的命中测试照旧成立。
+/// `drawer` 只决定整块内容怎么落到表面里：抽屉的位移由它给出，几何本身
+/// 一个像素都不改，因此动画期间的命中测试照旧成立。
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
     frame: &mut Frame,
@@ -40,28 +40,26 @@ pub fn draw(
     tiles: &FeedbackSet,
     tile_active: &[f32],
     notice: Option<&str>,
-    menu: &MenuTransition,
+    drawer: &DrawerTransition,
 ) {
-    frame.menu(
-        menu.scale(),
-        menu.origin(),
-        menu.alpha(),
-        |canvas, text, tokens| {
-            draw_content(
-                canvas,
-                text,
-                tokens,
-                bar,
-                panel,
-                entries,
-                quick,
-                rows,
-                tiles,
-                tile_active,
-                notice,
-            )
-        },
-    );
+    // 行程取整个表面高度：收起时内容刚好整体退到表面上边界之外，被表面
+    // 自然裁掉，一个像素都不剩。不能用内容高度，否则阴影那圈还会露在外面。
+    let travel = layout::height(panel) as f32;
+    frame.drawer((0.0, drawer.offset(travel)), |canvas, text, tokens| {
+        draw_content(
+            canvas,
+            text,
+            tokens,
+            bar,
+            panel,
+            entries,
+            quick,
+            rows,
+            tiles,
+            tile_active,
+            notice,
+        )
+    });
 }
 
 /// 面板内容本体：画进给定的画布，坐标一律按终态算。
@@ -194,15 +192,13 @@ fn draw_launcher(
     let row_rects =
         layout::result_rows(panel.hits.len(), panel.launcher.scroll);
     if row_rects.is_empty() {
-        draw_empty(
-            canvas,
-            text,
-            tokens,
-            shape,
-            scale,
-            "没有匹配的应用",
-            "换个关键词再试试",
-        );
+        // 还没输入时不是「没找到」，而是「等你输入」：启动器不铺全量清单，
+        // 这里要把两种空态区分开，否则一呼出就是一句「没有匹配的应用」。
+        let (title, hint) = match panel.launcher.query.is_empty() {
+            true => ("输入关键词搜索应用", "例如：终端、文件、音乐"),
+            false => ("没有匹配的应用", "换个关键词再试试"),
+        };
+        draw_empty(canvas, text, tokens, shape, scale, title, hint);
     }
     // 条数超出可见行时右侧会出现滚动条，行底色和文字都要让出那一条。
     let gutter = layout::scroll_gutter(panel.hits.len());
@@ -236,15 +232,18 @@ fn draw_launcher(
     canvas.set_clip(None);
     draw_list_scroll(canvas, tokens, panel.hits.len(), panel.launcher.scroll);
 
-    draw_footer(
-        canvas,
-        text,
-        tokens,
-        shape,
-        scale,
-        &[("↑↓", "选择"), ("Enter", "打开"), ("Esc", "关闭")],
-        &format!("共 {} 项", panel.hits.len()),
-    );
+    // 还没输入时提示的是「先打字」而不是「回车打开」：空查询没有结果，
+    // 写成「打开」只会让人以为回车坏了。
+    let hints: &[(&str, &str)] = match panel.launcher.query.is_empty() {
+        true => &[("输入", "搜索应用"), ("Esc", "关闭")],
+        false => &[("↑↓", "选择"), ("Enter", "打开"), ("Esc", "关闭")],
+    };
+    // 空查询时没有结果可数，右下角留白比「共 0 项」更像话。
+    let trailing = match panel.launcher.query.is_empty() {
+        true => String::new(),
+        false => format!("共 {} 项", panel.hits.len()),
+    };
+    draw_footer(canvas, text, tokens, shape, scale, hints, &trailing);
 }
 
 /// 底部提示条：快捷键画成键帽，右侧放条目计数。
@@ -2505,11 +2504,11 @@ mod tests {
         FeedbackSet::new(MotionSpec::still())
     }
 
-    /// 停在展开态的弹层：几何与静止时完全一致，测试不必关心动画本身。
-    fn open_menu() -> MenuTransition {
-        let mut menu = MenuTransition::new(MotionSpec::still(), (0.0, 0.0));
-        menu.open();
-        menu
+    /// 停在展开态的抽屉：位移为 0，几何与静止时完全一致，测试不必关心动画本身。
+    fn open_drawer() -> DrawerTransition {
+        let mut drawer = DrawerTransition::new(MotionSpec::still());
+        drawer.open();
+        drawer
     }
 
     fn frame(height: u32) -> Frame {
@@ -2566,7 +2565,9 @@ mod tests {
         let entries = entries();
         let mut panel =
             Panel::new(yl_core::civil::days_from_civil(2026, 12, 9));
-        panel.refilter(&entries);
+        // 启动器空查询不铺清单（见 `Panel::refilter`），而这几条用例只关心
+        // 「有行的时候怎么画、怎么命中」，所以直接把命中表填满，绕开输入。
+        panel.hits = crate::view::filter(&entries, "");
         (panel, entries)
     }
 
@@ -2584,7 +2585,7 @@ mod tests {
             &rest(),
             &[],
             None,
-            &open_menu(),
+            &open_drawer(),
         );
         assert!(frame
             .to_argb8888()
@@ -2609,7 +2610,7 @@ mod tests {
             &rest(),
             &[],
             None,
-            &open_menu(),
+            &open_drawer(),
         );
         assert!(frame
             .to_argb8888()
@@ -2634,7 +2635,7 @@ mod tests {
             &rest(),
             &[],
             None,
-            &open_menu(),
+            &open_drawer(),
         );
         assert!(frame
             .to_argb8888()
@@ -2662,7 +2663,7 @@ mod tests {
             &rest(),
             &[],
             None,
-            &open_menu(),
+            &open_drawer(),
         );
         assert!(frame
             .to_argb8888()
@@ -2695,7 +2696,7 @@ mod tests {
             &rest(),
             &[],
             None,
-            &open_menu(),
+            &open_drawer(),
         );
 
         // 悬停第二行：首行是选中态，不参与悬停淡入
@@ -2712,7 +2713,7 @@ mod tests {
             &rest(),
             &[],
             None,
-            &open_menu(),
+            &open_drawer(),
         );
 
         let changed = cold
@@ -2789,7 +2790,7 @@ mod tests {
             &rest(),
             &[],
             None,
-            &open_menu(),
+            &open_drawer(),
         );
         frame
     }

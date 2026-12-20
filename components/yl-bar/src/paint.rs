@@ -629,23 +629,18 @@ fn percent_label(percent: u8) -> String {
 /// 浮层表面就是岛屿本身，不画投影——投影得画在表面之外，而表面之外
 /// 会被合成器裁掉，硬画只会得到一圈脏边。
 ///
-/// 进出场走 M3 菜单弹层：内容画在离屏层上，再绕贴靠角按 `0.8 → 1` 缩放、
-/// 按不透明度淡入，合成回表面。表面尺寸与格子矩形都不动，屏幕上看到的却是
-/// 整块从箭头底下长出来（或缩回去），命中测试只需按同一个原点做逆变换。
+/// 进出场走抽屉：内容画在离屏层上，再整块沿 y 轴平移，滑出表面的部分被
+/// 自然裁掉。表面尺寸与格子矩形都不动，屏幕上看到的却是整块从状态栏底下
+/// 拉下来（或推回去），命中测试只需把同一段位移减回去。
 pub fn draw_flyout(
     frame: &mut Frame,
     bar: &BarFile,
     flyout: &Flyout,
     icons: &[tray::Icon],
 ) {
-    frame.menu(
-        flyout.scale(),
-        flyout.origin(),
-        flyout.alpha(),
-        |canvas, text, tokens| {
-            draw_flyout_content(canvas, text, tokens, bar, flyout, icons)
-        },
-    );
+    frame.drawer((0.0, flyout.offset()), |canvas, text, tokens| {
+        draw_flyout_content(canvas, text, tokens, bar, flyout, icons)
+    });
 }
 
 fn draw_flyout_content(
