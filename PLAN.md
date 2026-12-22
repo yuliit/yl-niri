@@ -124,12 +124,11 @@ yl-niri/
 │   │       ├── png.rs            # PNG 解码（自带 inflate，零外部依赖）
 │   │       ├── inflate.rs        # DEFLATE 解压
 │   │       ├── raster.rs         # 缩放 / 裁剪 / cover 采样
-│   │       ├── wallgen/          # 壁纸生成（渐变 / 网格 / 主题化）
+│   │       ├── wallgen/          # 程序化壁纸（极光 / 深海 / 沙丘 / 暮色 / 雾林 / 月河）
 │   │       │   ├── mod.rs        # Style 枚举、generate 调度与上限常量
-│   │       │   ├── common.rs     # 浮点色、柔光、叠加与几何原语
-│   │       │   ├── aurora.rs / dusk.rs / grid.rs
-│   │       │   ├── blocks.rs / dune.rs / mist_forest.rs
-│   │       │   ├── deep_sea.rs / river_night.rs / winter.rs
+│   │       │   ├── primitives.rs # 浮点色、符号距离形状、混合与写入
+│   │       │   ├── aurora.rs / dusk.rs / dune.rs
+│   │       │   ├── mist_forest.rs / deep_sea.rs / river_night.rs
 │   │       │   └── tests.rs      # 整图断言（尺寸 / 不透明度 / 可复现）
 │   │       ├── wallpaper.rs      # 壁纸轮播策略
 │   │       ├── niri.rs           # niri IPC 客户端
@@ -370,7 +369,8 @@ size = 24
 backend = "yl-bar"       # yl-bar | waybar
 style = "islands"        # islands | fullbar
 height = 38
-margin_top = 8
+margin_top = 2.0         # 栏距屏幕边缘
+window_gap = 3.0         # 窗口 / 浮层距栏
 margin_side = 12
 island_radius = 20
 chip_radius = 14
@@ -379,6 +379,7 @@ chip_alpha = 0.86
 font = "Inter"
 font_size = 13
 clock_seconds = false
+clock_date = true         # 时钟左侧显示 12月21日 周日
 dock = "always"          # always | autohide | hidden
 
 [bar.modules]

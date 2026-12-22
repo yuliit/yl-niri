@@ -174,7 +174,7 @@ seeds = []               # 留空则从壁纸自动取三个种子色
 [wallpaper]
 backend = "yl"           # "yl" 自研守护，"swww" 退回外部后端
 path = "~/Pictures/Wallpapers/default.png"
-generate = "aurora"      # 文件缺失时自动生成：aurora/dusk/grid/blocks/dune/mist/deepsea/rivernight/winter，"none" 关闭
+generate = "aurora"      # 文件缺失时自动生成：aurora/dusk/dune/mist/deepsea/rivernight，"none" 关闭
 auto_rotate = false
 rotate_minutes = 10
 rotate_order = "name"    # name / random
