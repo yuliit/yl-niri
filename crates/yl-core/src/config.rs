@@ -87,6 +87,29 @@ pub enum BarStyle {
     Fullbar,
 }
 
+/// 状态栏贴在屏幕的哪一侧。
+///
+/// 顶 / 底是横向条，左 / 右是竖向条：竖条里各模块从上往下排，厚度沿用
+/// `bar.height`，屏幕上占的高度由合成器按锚点拉满。
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum BarPosition {
+    #[default]
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl BarPosition {
+    /// 竖条（左 / 右）里的模块沿竖直方向排布。
+    pub fn is_vertical(self) -> bool {
+        matches!(self, BarPosition::Left | BarPosition::Right)
+    }
+}
+
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
@@ -552,6 +575,38 @@ impl Cursor {
     }
 }
 
+/// 每个快捷键字段的默认键位，字段名与 `[keys]` 里的键一一对应。
+///
+/// 这里是默认键位的唯一来源：[`Keys::default`] 从它取值，设置窗口的
+/// 快捷键页也按它显示「配置里没写时实际生效的键位」，两处不会走岔。
+pub static DEFAULT_BINDS: [(&str, &str); 17] = [
+    ("terminal", "Mod+Alt+Return"),
+    ("launcher", "Mod+Alt+D"),
+    ("clipboard", "Mod+Alt+V"),
+    ("quick", "Mod+Alt+Q"),
+    ("calendar", "Mod+Alt+C"),
+    ("files", "Mod+Alt+E"),
+    ("settings", "Mod+Alt+P"),
+    ("monitor", "Mod+Alt+T"),
+    ("note", "Mod+Alt+N"),
+    ("pic", "Mod+Alt+I"),
+    ("music", "Mod+Alt+M"),
+    ("video", "Mod+Alt+F"),
+    ("record", "Mod+Alt+R"),
+    ("lock", "Mod+Alt+Shift+L"),
+    ("shot_region", "Mod+Alt+Shift+S"),
+    ("shot_screen", "Mod+Alt+Print"),
+    ("doctor", "Mod+Alt+Delete"),
+];
+
+/// 某个快捷键字段的默认键位；字段名不认识时返回 `None`。
+pub fn default_bind(field: &str) -> Option<&'static str> {
+    DEFAULT_BINDS
+        .iter()
+        .find(|(name, _)| *name == field)
+        .map(|(_, bind)| *bind)
+}
+
 /// 键位写入范围。
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
@@ -599,25 +654,28 @@ pub struct Keys {
 
 impl Default for Keys {
     fn default() -> Self {
+        fn bind(name: &str) -> String {
+            default_bind(name).unwrap_or_default().to_string()
+        }
         Self {
             mode: KeyMode::Auto,
-            terminal: "Mod+Alt+Return".into(),
-            launcher: "Mod+Alt+D".into(),
-            clipboard: "Mod+Alt+V".into(),
-            quick: "Mod+Alt+Q".into(),
-            calendar: "Mod+Alt+C".into(),
-            files: "Mod+Alt+E".into(),
-            settings: "Mod+Alt+P".into(),
-            monitor: "Mod+Alt+T".into(),
-            note: "Mod+Alt+N".into(),
-            pic: "Mod+Alt+I".into(),
-            music: "Mod+Alt+M".into(),
-            video: "Mod+Alt+F".into(),
-            record: "Mod+Alt+R".into(),
-            lock: "Mod+Alt+Shift+L".into(),
-            shot_region: "Mod+Alt+Shift+S".into(),
-            shot_screen: "Mod+Alt+Print".into(),
-            doctor: "Mod+Alt+Delete".into(),
+            terminal: bind("terminal"),
+            launcher: bind("launcher"),
+            clipboard: bind("clipboard"),
+            quick: bind("quick"),
+            calendar: bind("calendar"),
+            files: bind("files"),
+            settings: bind("settings"),
+            monitor: bind("monitor"),
+            note: bind("note"),
+            pic: bind("pic"),
+            music: bind("music"),
+            video: bind("video"),
+            record: bind("record"),
+            lock: bind("lock"),
+            shot_region: bind("shot_region"),
+            shot_screen: bind("shot_screen"),
+            doctor: bind("doctor"),
         }
     }
 }
@@ -690,8 +748,17 @@ impl Default for BarModules {
 pub struct Bar {
     pub backend: BarBackend,
     pub style: BarStyle,
+    /// 贴在屏幕哪一侧；缺省在顶部，老配置不用改。
+    #[serde(default)]
+    pub position: BarPosition,
     pub height: u32,
-    pub margin_top: u32,
+    /// 栏与所贴屏幕边缘的距离。
+    ///
+    /// 收小数是为了能写半像素：layer-shell 的边距只收整数，半像素那部分
+    /// 由 yl-bar 在表面内部自己让出来，niri 的 struts 则能直接收小数。
+    pub margin_top: f64,
+    /// 窗口、浮层与栏之间的间距；与栏贴边的那一档分开调。
+    pub window_gap: f64,
     pub margin_side: u32,
     pub island_radius: u32,
     pub chip_radius: u32,
@@ -700,6 +767,8 @@ pub struct Bar {
     pub font: String,
     pub font_size: u32,
     pub clock_seconds: bool,
+    /// 时钟旁是否显示日期（`12月21日 周日`）。
+    pub clock_date: bool,
     pub dock: DockMode,
     pub modules: BarModules,
 }
@@ -709,8 +778,10 @@ impl Default for Bar {
         Self {
             backend: BarBackend::YlBar,
             style: BarStyle::Islands,
+            position: BarPosition::Top,
             height: 38,
-            margin_top: 8,
+            margin_top: 2.0,
+            window_gap: 3.0,
             margin_side: 12,
             island_radius: 20,
             chip_radius: 14,
@@ -719,6 +790,7 @@ impl Default for Bar {
             font: "Adwaita Sans".into(),
             font_size: 13,
             clock_seconds: true,
+            clock_date: true,
             dock: DockMode::Always,
             modules: BarModules::default(),
         }
@@ -728,7 +800,8 @@ impl Default for Bar {
 impl Bar {
     fn clamp(&mut self) {
         self.height = self.height.clamp(24, 64);
-        self.margin_top = self.margin_top.clamp(0, 64);
+        self.margin_top = clamp_f64(self.margin_top, 0.0, 64.0);
+        self.window_gap = clamp_f64(self.window_gap, 0.0, 64.0);
         self.margin_side = self.margin_side.clamp(0, 64);
         self.island_radius = self.island_radius.clamp(0, 48);
         self.chip_radius = self.chip_radius.clamp(0, 32);
@@ -1596,6 +1669,35 @@ mod tests {
     fn partial_toml_falls_back_to_defaults() {
         let config = Config::from_toml_str("version = 1\n").unwrap();
         assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn default_binds_match_the_keys_defaults() {
+        let keys = Keys::default();
+        // 字段名必须与 `[keys]` 里的键一致，否则设置窗口写回时找不到行。
+        let pairs: [(&str, &str); 17] = [
+            ("terminal", &keys.terminal),
+            ("launcher", &keys.launcher),
+            ("clipboard", &keys.clipboard),
+            ("quick", &keys.quick),
+            ("calendar", &keys.calendar),
+            ("files", &keys.files),
+            ("settings", &keys.settings),
+            ("monitor", &keys.monitor),
+            ("note", &keys.note),
+            ("pic", &keys.pic),
+            ("music", &keys.music),
+            ("video", &keys.video),
+            ("record", &keys.record),
+            ("lock", &keys.lock),
+            ("shot_region", &keys.shot_region),
+            ("shot_screen", &keys.shot_screen),
+            ("doctor", &keys.doctor),
+        ];
+        for (name, value) in pairs {
+            assert_eq!(default_bind(name), Some(value), "{name}");
+        }
+        assert_eq!(default_bind("nope"), None);
     }
 
     #[test]

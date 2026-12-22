@@ -14,9 +14,15 @@
 
 use std::time::Instant;
 
+use yl_core::generated::BarFile;
 use yl_ui::geom::Rect;
-use yl_ui::{DrawerTransition, FeedbackSet, Frame, MotionSpec};
-use yl_wayland::{App, LayerOptions, SurfaceId};
+use yl_ui::{
+    change, DrawerTransition, FeedbackSet, Frame, MotionSpec, TextEngine,
+    TypeRole, TypeScale,
+};
+use yl_wayland::{
+    Anchors, App, Keyboard, Layer, LayerOptions, Margin, SurfaceId,
+};
 
 /// 单个图标格的边长。
 pub const CELL: f32 = 40.0;
@@ -28,8 +34,62 @@ pub const PAD: f32 = 10.0;
 pub const COLS: usize = 4;
 /// 格子里图标的边长：与状态栏上的图标同尺寸，视觉上是一套东西。
 pub const ICON: f32 = 16.0;
-/// 浮层与状态栏底边之间的留白。
-const GAP_BELOW_BAR: i32 = 4;
+
+/// 抽屉的滑入方向：浮层从表面的哪条边滑进来。
+///
+/// 方向跟着状态栏贴的那条边走：顶栏从上面掉下来、底栏从下面升上来、左栏
+/// 从左边推出来、右栏从右边推出来。折叠箭头也用同一份方向，于是「箭头指
+/// 哪、抽屉就从哪来」始终对得上。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slide {
+    /// 从上往下滑入：浮层挂在顶栏下面。
+    Down,
+    /// 从下往上滑入：浮层挂在底栏上面。
+    Up,
+    /// 从左往右滑入：浮层挂在左栏右边。
+    Right,
+    /// 从右往左滑入：浮层挂在右栏左边。
+    Left,
+}
+
+impl Slide {
+    /// 状态栏位置对应的滑入方向；认不出的位置按顶栏处理。
+    pub fn from_position(position: &str) -> Self {
+        match position {
+            "bottom" => Self::Up,
+            "left" => Self::Right,
+            "right" => Self::Left,
+            _ => Self::Down,
+        }
+    }
+
+    /// 内容移动的单位方向：抽屉收起时整块朝反方向退出去。
+    pub fn motion(self) -> (f32, f32) {
+        match self {
+            Self::Down => (0.0, 1.0),
+            Self::Up => (0.0, -1.0),
+            Self::Right => (1.0, 0.0),
+            Self::Left => (-1.0, 0.0),
+        }
+    }
+
+    /// 行程取滑动轴上的边长：竖着滑用高度，横着滑用宽度。
+    fn travel(self, size: (u32, u32)) -> f32 {
+        match self {
+            Self::Down | Self::Up => size.1 as f32,
+            Self::Right | Self::Left => size.0 as f32,
+        }
+    }
+
+    /// 折叠箭头的朝向：收起时指向抽屉要出来的方向，展开时指回去。
+    pub fn arrow(self, open: bool) -> (f32, f32) {
+        let (x, y) = self.motion();
+        match open {
+            true => (-x, -y),
+            false => (x, y),
+        }
+    }
+}
 
 /// 一个图标都没有时浮层里显示的话。
 pub const EMPTY_TEXT: &str = "暂无托盘应用";
@@ -49,6 +109,62 @@ pub fn size(count: usize) -> (u32, u32) {
     let width = PAD * 2.0 + cols as f32 * CELL + (cols - 1) as f32 * GAP;
     let height = PAD * 2.0 + rows as f32 * CELL + (rows - 1) as f32 * GAP;
     (width.round() as u32, height.round() as u32)
+}
+
+/// 窗口右键菜单四周的内边距。
+pub const MENU_PAD: f32 = 8.0;
+/// 菜单里标题那一行的高度。
+pub const MENU_HEADER: f32 = 20.0;
+/// 标题与选项行之间的间隙。
+pub const MENU_HEADER_GAP: f32 = 2.0;
+/// 菜单选项行的高度，与 M3 菜单项同档，点起来不局促。
+pub const MENU_ROW: f32 = 32.0;
+/// 选项行里图标的边长。
+pub const MENU_ICON: f32 = 16.0;
+/// 图标与选项文字之间的间隙。
+pub const MENU_GAP: f32 = 8.0;
+/// 菜单的最小宽度：只有两个字时也不至于挤成一条。
+pub const MENU_MIN_W: f32 = 132.0;
+/// 标题的最大宽度，超出的截断补省略号。
+pub const MENU_TITLE_MAX: f32 = 200.0;
+
+/// 「关闭窗口」这一行的文字。
+pub const CLOSE_LABEL: &str = "关闭窗口";
+
+/// 窗口右键菜单的尺寸（像素）。
+///
+/// 宽度按标题与选项行实测取宽者，标题过长就截断：菜单宽度必须在这里定死，
+/// 表面建好之后不能再变。
+pub fn menu_size(
+    text: &mut TextEngine,
+    font_size: u32,
+    title: &str,
+) -> (u32, u32) {
+    let scale = TypeScale::from_base(font_size);
+    let title_w = text
+        .measure(title, scale.role(TypeRole::BodySmall))
+        .min(MENU_TITLE_MAX);
+    let row_w = MENU_ICON
+        + MENU_GAP
+        + text.measure(CLOSE_LABEL, scale.role(TypeRole::Body));
+    let width = (title_w.max(row_w) + MENU_PAD * 2.0).max(MENU_MIN_W);
+    let height = MENU_PAD * 2.0 + MENU_HEADER + MENU_HEADER_GAP + MENU_ROW;
+    (width.round() as u32, height.round() as u32)
+}
+
+/// 菜单里标题与选项行的矩形（相对浮层左上角）。
+///
+/// 返回 `(标题, 选项行)`；选项行就是菜单唯一的可点格子，命中测试按它走。
+pub fn menu_cells(size: (u32, u32)) -> (Rect, Rect) {
+    let width = size.0 as f32 - MENU_PAD * 2.0;
+    let header = Rect::new(MENU_PAD, MENU_PAD, width, MENU_HEADER);
+    let row = Rect::new(
+        MENU_PAD,
+        MENU_PAD + MENU_HEADER + MENU_HEADER_GAP,
+        width,
+        MENU_ROW,
+    );
+    (header, row)
 }
 
 /// 每个图标格的矩形（相对浮层左上角）。
@@ -86,9 +202,89 @@ fn shape(count: usize) -> (usize, usize) {
     (cols, count.div_ceil(cols).max(1))
 }
 
-/// 浮层与状态栏底边之间的距离。
-pub fn margin_top(bar_top: u32, bar_height: u32) -> i32 {
-    bar_top as i32 + bar_height as i32 + GAP_BELOW_BAR
+/// 横向条上浮层与目标的对齐方式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    /// 浮层左缘对齐目标左缘：窗口胶囊的菜单挂在胶囊下面，往右展开。
+    Left,
+    /// 浮层右缘对齐目标右缘：托盘入口在最右端，菜单只能往左展开。
+    Right,
+}
+
+/// 浮层贴靠被点目标：贴哪条边跟着状态栏走。
+///
+/// 顶栏从目标下面掉出来、底栏从上面升上来、竖条从侧面推出来。横向条上
+/// 浮层按 `align` 对齐目标的左缘或右缘，竖向条上浮层顶缘对齐目标顶缘——
+/// 看上去就是挂在那个目标上，而不是屏幕某个角落。
+pub fn options(
+    bar: &BarFile,
+    target: Rect,
+    size: (u32, u32),
+    align: Align,
+) -> LayerOptions {
+    let side = bar.margin_side as i32;
+    // layer 边距不是从屏幕边缘量起：状态栏的 exclusive zone 连同它自己的
+    // 边距先把可用区切走一圈（见 [`BarFile::usable_inset`]），浮层再按边距
+    // 从切口往里摆。减掉这一圈，浮层本体才真的贴着栏、只隔一档窗口间距。
+    let inset = bar.usable_inset();
+    // 顶 / 底栏：浮层上缘距屏幕边缘 = 边距 + 厚度 + 边距，与窗口顶缘同一条线。
+    let gap = (bar.panel_top() - inset).max(0);
+    // 左 / 右栏：浮层挂在栏的侧面，横向让出「贴边边距 + 厚度 + 窗口间距」。
+    let cross = (side + bar.height as i32 + bar.window_gap.round() as i32
+        - inset)
+        .max(0);
+    // 贴靠目标在屏幕上的纵向位置。竖向条上下也留着 `margin_side`，所以
+    // 表面内的坐标加上它才是屏幕坐标。
+    let top = side + target.y.round() as i32;
+    // 竖向条上目标底缘的屏幕位置：托盘入口贴在栏的末端，浮层得挂上去。
+    let bottom = side + target.bottom().round() as i32;
+    // 对齐目标的一条边。两种写法都不依赖屏幕宽度，横竖排布都能直接算。
+    let left = match align {
+        Align::Left => side + target.x.round() as i32,
+        Align::Right => side + target.right().round() as i32 - size.0 as i32,
+    };
+    // 竖向条上没有「屏幕高度」可算，但目标底缘一定在屏幕里：让浮层底缘
+    // 与它齐平，整块就自动收在屏幕内，不用去猜屏幕有多长。
+    let vertical_top = match align {
+        Align::Left => top,
+        Align::Right => (bottom - size.1 as i32).max(0),
+    };
+    let mut options = LayerOptions {
+        layer: Layer::Overlay,
+        width: size.0,
+        height: size.1,
+        exclusive: false,
+        keyboard: Keyboard::Exclusive,
+        namespace: String::from("yl-bar-flyout"),
+        ..LayerOptions::default()
+    };
+    match Slide::from_position(&bar.position) {
+        Slide::Down => {
+            options.anchors = Anchors::TOP.with(Anchors::LEFT);
+            options.margin = Margin::new(gap, 0, 0, left);
+        }
+        Slide::Up => {
+            options.anchors = Anchors::BOTTOM.with(Anchors::LEFT);
+            options.margin = Margin::new(0, 0, gap, left);
+        }
+        Slide::Right => {
+            options.anchors = Anchors::TOP.with(Anchors::LEFT);
+            options.margin = Margin::new(vertical_top, 0, 0, cross);
+        }
+        Slide::Left => {
+            options.anchors = Anchors::TOP.with(Anchors::RIGHT);
+            options.margin = Margin::new(vertical_top, cross, 0, 0);
+        }
+    }
+    options
+}
+
+/// 浮层里装的内容：决定画什么、点下去做什么。
+pub enum Kind {
+    /// 应用托盘：一格一个第三方图标。
+    Tray,
+    /// 窗口胶囊的右键菜单：标题加一行「关闭窗口」。
+    Window { id: u64, title: String },
 }
 
 /// 一个已经建好表面的浮层。
@@ -96,7 +292,12 @@ pub struct Flyout {
     /// 浮层自己的 layer 表面；`0` 只出现在建表面之前。
     pub surface: SurfaceId,
     pub size: (u32, u32),
+    /// 菜单的标题矩形；托盘浮层里为空。
+    pub header: Option<Rect>,
     pub cells: Vec<Rect>,
+    pub kind: Kind,
+    /// 抽屉滑入方向：跟着状态栏贴的那条边走。
+    pub slide: Slide,
     /// 浮层上要显示的图标在托盘快照里的下标。
     ///
     /// 存的是原始下标而不是格子序号：点击时要拿它去 `tray.activate`，
@@ -113,7 +314,7 @@ pub struct Flyout {
     /// 只可能是用户点了别的窗口；而还没拿到焦点时收到的 `FocusLost` 只是
     /// 合成器在映射阶段的重分配噪声。
     pub focused: bool,
-    /// 出现 / 收起动画：抽屉式，整块内容沿垂直方向滑进滑出。
+    /// 出现 / 收起动画：抽屉式，整块内容沿状态栏那条边的方向滑进滑出。
     ///
     /// 位移只发生在合成这一层：格子矩形一个像素都不动，于是动画期间指针
     /// 仍落在看到的那一格上——只要命中测试按同样的位移修正坐标即可。
@@ -122,22 +323,25 @@ pub struct Flyout {
 }
 
 impl Flyout {
+    /// 菜单对应的窗口 id；托盘浮层返回 `None`。
+    ///
+    /// 输入处理只关心「这块浮层是菜单还是托盘」，给它一个 id 比让调用方
+    /// 自己去 match [`Kind`] 更省事，也不会漏掉新加的种类。
+    pub fn window_id(&self) -> Option<u64> {
+        match self.kind {
+            Kind::Window { id, .. } => Some(id),
+            Kind::Tray => None,
+        }
+    }
+
     /// 悬停的格子变了才返回 `true`，避免每次移动都重画。
     pub fn set_hover(&mut self, hover: Option<usize>) -> bool {
-        if self.hover == hover {
-            return false;
-        }
-        self.hover = hover;
-        true
+        change::set_if_changed(&mut self.hover, hover)
     }
 
     /// 记录按下的格子。
     pub fn set_press(&mut self, press: Option<usize>) -> bool {
-        if self.press == press {
-            return false;
-        }
-        self.press = press;
-        true
+        change::set_if_changed(&mut self.press, press)
     }
 
     /// 指针在浮层里移动：只更新悬停的格子，不收起。
@@ -163,26 +367,30 @@ impl Flyout {
         self.drawer.is_animating() || self.feedback.is_animating()
     }
 
-    /// 抽屉的行程：整个浮层表面的高度。
+    /// 抽屉的行程：滑动轴上的整条边长。
     ///
-    /// 收起时内容刚好整体退到表面上边界之外，被表面自然裁掉，一个像素都
-    /// 不剩；展开时从状态栏底下滑出来，看起来就是抽屉被拉下来。
+    /// 竖着滑取高度、横着滑取宽度：收起时内容刚好整体退到表面之外，被表面
+    /// 自然裁掉，一个像素都不剩。
     pub fn travel(&self) -> f32 {
-        self.size.1 as f32
+        self.slide.travel(self.size)
     }
 
-    /// 这一帧整块内容要沿 y 轴平移多少像素（负值向上）。
-    pub fn offset(&self) -> f32 {
-        self.drawer.offset(self.travel())
+    /// 这一帧整块内容要平移多少像素。
+    ///
+    /// 位移沿 [`Slide::motion`] 的方向：收起时朝反方向退出表面，展开时归零。
+    pub fn offset(&self) -> (f32, f32) {
+        let (mx, my) = self.slide.motion();
+        let shift = self.drawer.offset(self.travel());
+        (mx * shift, my * shift)
     }
 
     /// 屏幕上的指针坐标换回浮层的逻辑坐标。
     ///
     /// 展开期间整块内容在平移，指针坐标按同一段位移做逆变换，逻辑坐标就与
-    /// 静止时一致；格子位置因此完全不用跟着动画改，也不会点错格子。停稳后
-    /// 位移本来就是 0，这里只在动画期间修正。
+    /// 静止时一致；格子位置因此完全不用跟着动画改，也不会点错格子。
     pub fn local_point(&self, x: f32, y: f32) -> (f32, f32) {
-        self.drawer.local_point(x, y, self.travel())
+        let (ox, oy) = self.offset();
+        (x - ox, y - oy)
     }
 
     /// 开始收起；表面要留到 [`Flyout::is_gone`] 为真才销毁。
@@ -223,17 +431,48 @@ impl Flyout {
 impl Flyout {
     /// 只算几何与状态，不建表面：几何可以脱离 Wayland 单测，
     /// 建表面这一步留给 [`open`]。
-    fn state(visible: Vec<usize>, spec: MotionSpec) -> Self {
+    fn state(visible: Vec<usize>, slide: Slide, spec: MotionSpec) -> Self {
         let size = size(visible.len());
-        // 抽屉一条弹簧就够：浮层从状态栏底下滑出来，收回去就原路推上去。
+        // 抽屉一条弹簧就够：浮层从状态栏那条边滑出来，收回去就原路推回去。
         let mut drawer = DrawerTransition::new(spec);
         // 浮层一建出来就是要展开的，抽屉从收起态开始滑。
         drawer.open();
         Flyout {
             surface: 0,
             size,
+            header: None,
             cells: cells(visible.len()),
+            kind: Kind::Tray,
+            slide,
             visible,
+            frame: None,
+            hover: None,
+            press: None,
+            focused: false,
+            drawer,
+            feedback: FeedbackSet::new(spec),
+        }
+    }
+
+    /// 窗口右键菜单：标题行不可点，下面一行才是选项。
+    fn menu_state(
+        id: u64,
+        title: String,
+        size: (u32, u32),
+        slide: Slide,
+        spec: MotionSpec,
+    ) -> Self {
+        let mut drawer = DrawerTransition::new(spec);
+        drawer.open();
+        let (header, row) = menu_cells(size);
+        Flyout {
+            surface: 0,
+            size,
+            header: Some(header),
+            cells: vec![row],
+            kind: Kind::Window { id, title },
+            slide,
+            visible: Vec::new(),
             frame: None,
             hover: None,
             press: None,
@@ -244,23 +483,37 @@ impl Flyout {
     }
 }
 
-/// 建好浮层表面并挂到状态栏下方；`visible` 是这一帧要显示的图标下标。
+/// 建好浮层表面并挂到被点的图标上；`visible` 是这一帧要显示的图标下标。
 ///
 /// 建表面失败不该影响状态栏：调用方照常画状态栏，只是没有浮层可展开。
 pub fn open(
     app: &mut App,
-    margin_top: i32,
-    margin_right: i32,
+    options: LayerOptions,
+    slide: Slide,
     visible: Vec<usize>,
     spec: MotionSpec,
 ) -> Result<Flyout, String> {
-    let mut flyout = Flyout::state(visible, spec);
-    let options = LayerOptions::tray_flyout(
-        flyout.size.0,
-        flyout.size.1,
-        margin_right,
-        margin_top,
-    );
+    let mut flyout = Flyout::state(visible, slide, spec);
+    flyout.surface = app
+        .create_layer(&options)
+        .map_err(|error| error.to_string())?;
+    Ok(flyout)
+}
+
+/// 建好窗口右键菜单的表面并挂到胶囊旁边。
+///
+/// 贴靠方向由调用方按状态栏位置算好（顶栏挂下方、底栏挂上方、竖条挂侧边），
+/// 这里只管几何与抽屉状态。
+pub fn open_menu(
+    app: &mut App,
+    options: LayerOptions,
+    slide: Slide,
+    id: u64,
+    title: String,
+    size: (u32, u32),
+    spec: MotionSpec,
+) -> Result<Flyout, String> {
+    let mut flyout = Flyout::menu_state(id, title, size, slide, spec);
     flyout.surface = app
         .create_layer(&options)
         .map_err(|error| error.to_string())?;
@@ -341,7 +594,8 @@ mod tests {
 
     #[test]
     fn pointer_leave_only_clears_hover() {
-        let mut flyout = Flyout::state(vec![0, 1], MotionSpec::still());
+        let mut flyout =
+            Flyout::state(vec![0, 1], Slide::Down, MotionSpec::still());
         flyout.set_hover(Some(1));
         assert!(flyout.on_leave());
         assert_eq!(flyout.hover, None);
@@ -352,7 +606,8 @@ mod tests {
 
     #[test]
     fn focus_arrives_only_after_the_surface_is_mapped() {
-        let mut flyout = Flyout::state(vec![0, 1], MotionSpec::still());
+        let mut flyout =
+            Flyout::state(vec![0, 1], Slide::Down, MotionSpec::still());
         assert!(!flyout.focused, "刚建好的浮层还没拿到键盘焦点");
         flyout.focused = true;
         assert!(flyout.focused);
@@ -376,7 +631,7 @@ mod tests {
         let (width, height) = size(2);
         let mut frame =
             Frame::new(width, height, tokens, TextEngine::new("mono", "mono"));
-        let state = Flyout::state(vec![0, 1], MotionSpec::still());
+        let state = Flyout::state(vec![0, 1], Slide::Down, MotionSpec::still());
         let icons = vec![
             Icon {
                 title: String::from("a"),
@@ -402,7 +657,8 @@ mod tests {
 
     #[test]
     fn moving_inside_the_padding_keeps_the_flyout_open() {
-        let mut flyout = Flyout::state(vec![0, 1], MotionSpec::still());
+        let mut flyout =
+            Flyout::state(vec![0, 1], Slide::Down, MotionSpec::still());
         flyout.on_motion(Some(0));
         assert!(flyout.on_leave());
         // 回到内边距上：命中不到格子，但仍然在浮层表面里。
@@ -412,7 +668,8 @@ mod tests {
 
     #[test]
     fn hover_and_press_share_the_cell_grid() {
-        let mut flyout = Flyout::state(vec![0, 1, 2], MotionSpec::still());
+        let mut flyout =
+            Flyout::state(vec![0, 1, 2], Slide::Down, MotionSpec::still());
         assert!(flyout.set_hover(Some(1)));
         assert!(!flyout.set_hover(Some(1)));
         assert!(flyout.set_press(Some(1)));
@@ -425,28 +682,68 @@ mod tests {
     #[test]
     fn entrance_slides_in_then_goes_back_to_idle() {
         let spec = MotionSpec::from_config(&yl_core::config::Motion::default());
-        let mut flyout = Flyout::state(vec![0, 1], spec);
+        let mut flyout = Flyout::state(vec![0, 1], Slide::Down, spec);
         assert!(flyout.is_animating(), "刚弹出时进场动画还没跑完");
         let travel = flyout.travel();
-        assert_eq!(flyout.offset(), -travel, "首帧整块在表面之外");
+        assert_eq!(flyout.offset(), (0.0, -travel), "首帧整块在表面之外");
 
         let start = Instant::now();
         assert!(flyout.sync(start), "首帧只记时间，仍需继续请求帧");
-        assert_eq!(flyout.offset(), -travel);
+        assert_eq!(flyout.offset(), (0.0, -travel));
 
         let mut now = start;
         for _ in 0..60 {
             now += std::time::Duration::from_millis(16);
             flyout.sync(now);
         }
-        assert_eq!(flyout.offset(), 0.0, "1s 后应滑到位");
+        assert_eq!(flyout.offset(), (0.0, 0.0), "1s 后应滑到位");
         assert!(!flyout.is_animating(), "收敛后必须回到阻塞，不再抢帧");
+    }
+
+    #[test]
+    fn drawer_direction_follows_the_bar_side() {
+        // 抽屉从状态栏那条边滑进来：顶栏往下、底栏往上、竖条朝侧边。
+        let spec = MotionSpec::from_config(&yl_core::config::Motion::default());
+        for (position, slide, motion) in [
+            ("top", Slide::Down, (0.0, 1.0)),
+            ("bottom", Slide::Up, (0.0, -1.0)),
+            ("left", Slide::Right, (1.0, 0.0)),
+            ("right", Slide::Left, (-1.0, 0.0)),
+        ] {
+            // 刚建出来还没推进过一帧：位移就是整条行程，方向一看便知。
+            let flyout = Flyout::state(vec![0, 1], slide, spec);
+            let travel = flyout.travel();
+            let (mx, my) = slide.motion();
+            assert_eq!((mx, my), motion, "{position} 栏的滑入方向不对");
+            // 收起态整块朝滑入方向的反方向退出去。
+            assert_eq!(
+                flyout.offset(),
+                (-mx * travel, -my * travel),
+                "{position} 栏的抽屉方向不对"
+            );
+            // 箭头指向抽屉要出来的方向，展开后翻回去。
+            assert_eq!(slide.arrow(false), motion);
+            assert_eq!(slide.arrow(true), (-motion.0, -motion.1));
+        }
+        assert_eq!(Slide::from_position("top"), Slide::Down);
+        assert_eq!(Slide::from_position("bottom"), Slide::Up);
+        assert_eq!(Slide::from_position("left"), Slide::Right);
+        assert_eq!(Slide::from_position("right"), Slide::Left);
+    }
+
+    #[test]
+    fn travel_follows_the_slide_axis() {
+        let size = (120, 48);
+        assert_eq!(Slide::Down.travel(size), 48.0);
+        assert_eq!(Slide::Up.travel(size), 48.0);
+        assert_eq!(Slide::Right.travel(size), 120.0);
+        assert_eq!(Slide::Left.travel(size), 120.0);
     }
 
     #[test]
     fn closing_keeps_the_surface_until_the_drawer_is_gone() {
         let spec = MotionSpec::from_config(&yl_core::config::Motion::default());
-        let mut flyout = Flyout::state(vec![0], spec);
+        let mut flyout = Flyout::state(vec![0], Slide::Down, spec);
         let mut now = Instant::now();
         for _ in 0..60 {
             now += std::time::Duration::from_millis(16);
@@ -468,7 +765,11 @@ mod tests {
             }
         }
         assert!(flyout.is_gone(), "抽屉推回去之后表面才能销毁");
-        assert_eq!(flyout.offset(), -flyout.travel(), "收起态必须整块退出去");
+        assert_eq!(
+            flyout.offset(),
+            (0.0, -flyout.travel()),
+            "收起态必须整块退出去"
+        );
     }
 
     #[test]
@@ -476,7 +777,7 @@ mod tests {
         // 展开到一半时内容整体还在表面之外，指针坐标按同一段位移逆变换，
         // 命中仍落在同一格上——格子矩形本身一个像素都没动。
         let spec = MotionSpec::from_config(&yl_core::config::Motion::default());
-        let mut flyout = Flyout::state(vec![0, 1], spec);
+        let mut flyout = Flyout::state(vec![0, 1], Slide::Down, spec);
         let start = Instant::now();
         flyout.sync(start);
         let mut now = start;
@@ -484,17 +785,40 @@ mod tests {
             now += std::time::Duration::from_millis(16);
             flyout.sync(now);
         }
-        let offset = flyout.offset();
+        let (ox, oy) = flyout.offset();
         assert!(
-            offset < 0.0 && offset > -flyout.travel(),
-            "半路上应该还在表面之外：{offset}"
+            oy < 0.0 && oy > -flyout.travel(),
+            "半路上应该还在表面之外：{oy}"
         );
+        assert_eq!(ox, 0.0, "竖着滑不该有横向位移");
 
         let cell = flyout.cells[1];
         // 屏幕坐标 = 逻辑坐标 + 位移。
-        let screen_x = cell.center_x();
-        let screen_y = cell.center_y() + offset;
+        let screen_x = cell.center_x() + ox;
+        let screen_y = cell.center_y() + oy;
         let (lx, ly) = flyout.local_point(screen_x, screen_y);
+        assert_eq!(hit(&flyout.cells, lx, ly), Some(1), "动画期间不能点错格子");
+    }
+
+    #[test]
+    fn hit_testing_survives_a_sideways_slide() {
+        // 横着滑的浮层同样不能点错格子：位移换到 x 轴上，逆变换照样对得上。
+        let spec = MotionSpec::from_config(&yl_core::config::Motion::default());
+        let mut flyout = Flyout::state(vec![0, 1], Slide::Right, spec);
+        let start = Instant::now();
+        flyout.sync(start);
+        let mut now = start;
+        for _ in 0..4 {
+            now += std::time::Duration::from_millis(16);
+            flyout.sync(now);
+        }
+        let (ox, oy) = flyout.offset();
+        assert!(ox < 0.0 && ox > -flyout.travel(), "半路上应该还在表面之外");
+        assert_eq!(oy, 0.0, "横着滑不该有纵向位移");
+
+        let cell = flyout.cells[1];
+        let (lx, ly) =
+            flyout.local_point(cell.center_x() + ox, cell.center_y() + oy);
         assert_eq!(hit(&flyout.cells, lx, ly), Some(1), "动画期间不能点错格子");
     }
 }

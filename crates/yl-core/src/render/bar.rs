@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use super::RenderInput;
 use crate::color::Rgb;
-use crate::config::{BarStyle, DockMode};
+use crate::config::{BarPosition, BarStyle, DockMode};
 use crate::palette::Palette;
 use crate::paths::GENERATED_HEADER;
 
@@ -52,9 +52,11 @@ struct Modules {
 #[derive(Serialize)]
 struct BarFile {
     style: &'static str,
+    position: &'static str,
     dock: &'static str,
     height: u32,
-    margin_top: u32,
+    margin_top: f64,
+    window_gap: f64,
     margin_side: u32,
     island_radius: u32,
     chip_radius: u32,
@@ -63,6 +65,7 @@ struct BarFile {
     font: String,
     font_size: u32,
     clock_seconds: bool,
+    clock_date: bool,
     modules: Modules,
     colors: BarColors,
 }
@@ -71,6 +74,15 @@ fn style_name(style: BarStyle) -> &'static str {
     match style {
         BarStyle::Islands => "islands",
         BarStyle::Fullbar => "fullbar",
+    }
+}
+
+fn position_name(position: BarPosition) -> &'static str {
+    match position {
+        BarPosition::Top => "top",
+        BarPosition::Bottom => "bottom",
+        BarPosition::Left => "left",
+        BarPosition::Right => "right",
     }
 }
 
@@ -115,9 +127,11 @@ pub fn render(input: &RenderInput<'_>) -> String {
 
     let file = BarFile {
         style: style_name(bar.style),
+        position: position_name(bar.position),
         dock: dock_name(bar.dock),
         height: bar.height,
         margin_top: bar.margin_top,
+        window_gap: bar.window_gap,
         margin_side: bar.margin_side,
         island_radius: bar.island_radius,
         chip_radius: bar.chip_radius,
@@ -126,6 +140,7 @@ pub fn render(input: &RenderInput<'_>) -> String {
         font: bar.font.clone(),
         font_size: bar.font_size,
         clock_seconds: bar.clock_seconds,
+        clock_date: bar.clock_date,
         modules: Modules {
             window: modules.window,
             media: modules.media,

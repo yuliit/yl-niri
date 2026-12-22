@@ -9,8 +9,9 @@ use yl_core::civil::YearMonth;
 use yl_core::generated::BarFile;
 use yl_ui::geom::Rect;
 use yl_ui::{
-    hit, icon, radius_all, widget, Canvas, Color, DrawerTransition, Elevation,
-    FeedbackSet, Frame, Shape, TextEngine, Tokens, TypeScale, WidgetState,
+    hit, icon, radius_all, widget, Canvas, Color, DrawerTransition,
+    FeedbackSet, Frame, Shape, TextEngine, Tokens, TypeRole, TypeScale,
+    WidgetState,
 };
 
 use crate::desktop::AppEntry;
@@ -84,19 +85,18 @@ fn draw_content(
 
     let bounds = Rect::new(
         layout::SHADOW,
-        layout::SHADOW,
+        layout::SHADOW_TOP,
         layout::WIDTH as f32,
-        (layout::height(panel) as f32) - layout::SHADOW * 2.0,
+        (layout::height(panel) as f32) - layout::SHADOW_TOP - layout::SHADOW,
     );
-    let shadow = Elevation::standard().level(3);
-    canvas.soft_shadow(
+    widget::floating(
+        canvas,
         bounds,
-        radius_all(shape.extra_large),
-        shadow.blur,
-        shadow.offset_y,
-        tokens.shadow_color(shadow),
+        widget::RADIUS,
+        tokens,
+        3,
+        tokens.surface,
     );
-    draw_surface(canvas, tokens, shape, bounds);
 
     match panel.view {
         View::Launcher => draw_launcher(
@@ -152,16 +152,6 @@ fn draw_content(
             canvas, text, tokens, shape, scale, panel, entries, rows, tiles,
         ),
     }
-}
-
-/// 浮层底板：一块实心 M3 表面，圆角由 `extra_large` 决定。
-fn draw_surface(
-    canvas: &mut Canvas,
-    tokens: &Tokens,
-    shape: Shape,
-    rect: Rect,
-) {
-    widget::glass(canvas, rect, shape.extra_large, tokens.surface);
 }
 
 // ---------------------------------------------------------------- 启动器
@@ -261,7 +251,7 @@ fn draw_footer(
 ) {
     let footer = layout::footer_rect();
     let key_h = 22.0_f32.min(footer.h - 8.0);
-    let size = scale.caption;
+    let size = scale.role(TypeRole::Caption);
     let mut pen = footer.x + 2.0;
 
     for (key, label) in hints {
@@ -404,8 +394,8 @@ fn draw_empty_in(
     title: &str,
     hint: &str,
 ) {
-    let title_h = scale.line_height(scale.title, true);
-    let hint_h = scale.line_height(scale.caption, false);
+    let title_h = scale.line_height(scale.role(TypeRole::SectionTitle), true);
+    let hint_h = scale.line_height(scale.role(TypeRole::Caption), false);
     // 图标 + 标题 + 说明整体在列表区垂直居中，避免图标压在顶部、下面空一大片
     let icon_side = 56.0;
     let group_h = icon_side + 14.0 + title_h + hint_h;
@@ -422,7 +412,7 @@ fn draw_empty_in(
         canvas,
         title,
         title_rect,
-        scale.title,
+        scale.role(TypeRole::SectionTitle),
         tokens.on_surface,
     );
 
@@ -431,7 +421,7 @@ fn draw_empty_in(
         canvas,
         hint,
         hint_rect,
-        scale.caption,
+        scale.role(TypeRole::Caption),
         tokens.on_surface_variant.with_alpha(0.8),
     );
 }
@@ -453,8 +443,9 @@ fn draw_search(
     placeholder: &str,
     caret_on: bool,
 ) {
-    // 搜索框是面板里唯一的主操作，走 M3 search bar 的填充胶囊，靠色调差
-    // 浮在面板之上，聚焦时叠一层主色状态层。
+    // 搜索框是面板里唯一的主操作，走 M3 search bar 的填充容器，靠色调差
+    // 浮在面板之上，聚焦时叠一层主色状态层。圆角固定 16dp，与设置、文件
+    // 管理器的搜索框同一档，整桌面的输入框才是一套。
     let field = widget::search_field(canvas, rect, tokens, true);
 
     // 放大镜固定贴左边，文字从图标右侧起排
@@ -463,17 +454,12 @@ fn draw_search(
     let text_x = glyph.right() + 12.0;
     let inner =
         Rect::new(text_x, field.y, (field.right() - text_x).max(0.0), field.h);
-    let baseline = inner.y
-        + (inner.h + text.ascent(scale.title) - text.descent(scale.title))
-            * 0.5;
-    let used = text.draw(
-        canvas,
-        query,
-        inner.x,
-        baseline,
-        scale.title,
-        tokens.on_surface,
-    );
+    // 输入框内容与文件管理器、设置页的搜索框同属一个角色：正文一档。
+    let size = scale.role(TypeRole::Body);
+    let baseline =
+        inner.y + (inner.h + text.ascent(size) - text.descent(size)) * 0.5;
+    let used =
+        text.draw(canvas, query, inner.x, baseline, size, tokens.on_surface);
 
     // 占位文案排在光标之后：两者叠在一起时，先画字再画光标，光标压住
     // 首字的一角会显得脏。
@@ -483,7 +469,7 @@ fn draw_search(
             canvas,
             placeholder,
             Rect::new(x, inner.y, (inner.right() - x).max(0.0), inner.h),
-            scale.title,
+            size,
             tokens.on_surface_variant.with_alpha(0.55),
         );
     }
@@ -574,7 +560,7 @@ fn draw_clipboard(
             canvas,
             &single_line(entry),
             text_rect,
-            scale.body,
+            scale.role(TypeRole::Body),
             color,
         );
     }
@@ -643,7 +629,13 @@ fn draw_row(
             .next()
             .map(|ch| ch.to_uppercase().to_string())
             .unwrap_or_default();
-        text.draw_centered(canvas, &initial, avatar, scale.title, avatar_fg);
+        text.draw_centered(
+            canvas,
+            &initial,
+            avatar,
+            scale.role(TypeRole::SectionTitle),
+            avatar_fg,
+        );
     }
 
     let text_x = layout::row_text_x(content);
@@ -656,9 +648,9 @@ fn draw_row(
     let hit_color = tokens.primary;
 
     // 名字与描述两行整体垂直居中，只有名字时占满整行
-    let name_size = scale.title;
+    let name_size = scale.role(TypeRole::Body);
     let name_h = scale.line_height(name_size, true);
-    let comment_size = scale.caption;
+    let comment_size = scale.role(TypeRole::Caption);
     let comment_h = scale.line_height(comment_size, false);
     let has_comment = !entry.comment.is_empty();
     let total = match has_comment {
@@ -864,18 +856,18 @@ fn draw_start_head(
     trailing: &str,
 ) {
     let head = layout::start_head_rect();
-    let title_h = scale.line_height(scale.title, true);
+    let title_h = scale.line_height(scale.role(TypeRole::SectionTitle), true);
     text.draw_ellipsized(
         canvas,
         title,
         Rect::new(head.x + 4.0, head.y, head.w * 0.6, title_h),
-        scale.title,
+        scale.role(TypeRole::SectionTitle),
         tokens.on_surface,
     );
     if trailing.is_empty() {
         return;
     }
-    let size = scale.caption;
+    let size = scale.role(TypeRole::Caption);
     let w = text.measure(trailing, size);
     text.draw_ellipsized(
         canvas,
@@ -1026,7 +1018,7 @@ fn draw_start_tile(
     }
 
     let icon_side = 36.0;
-    let label_size = scale.caption;
+    let label_size = scale.role(TypeRole::Caption);
     let label_h = scale.line_height(label_size, false);
     let group_h = icon_side + 6.0 + label_h;
     let top = rect.y + (rect.h - group_h) * 0.5;
@@ -1051,7 +1043,13 @@ fn draw_start_tile(
             .next()
             .map(|ch| ch.to_uppercase().to_string())
             .unwrap_or_default();
-        text.draw_centered(canvas, &initial, icon_rect, scale.title, avatar_fg);
+        text.draw_centered(
+            canvas,
+            &initial,
+            icon_rect,
+            scale.role(TypeRole::SectionTitle),
+            avatar_fg,
+        );
     }
 
     let label_rect = Rect::new(
@@ -1091,7 +1089,13 @@ fn draw_start_footer(
         .next()
         .map(|ch| ch.to_uppercase().to_string())
         .unwrap_or_default();
-    text.draw_centered(canvas, &initial, avatar, scale.title, avatar_fg);
+    text.draw_centered(
+        canvas,
+        &initial,
+        avatar,
+        scale.role(TypeRole::SectionTitle),
+        avatar_fg,
+    );
 
     let name_x = avatar.right() + 10.0;
     let power = layout::start_power_rect();
@@ -1105,7 +1109,7 @@ fn draw_start_footer(
         canvas,
         name,
         name_rect,
-        scale.title,
+        scale.role(TypeRole::SectionTitle),
         tokens.on_surface,
     );
 
@@ -1136,7 +1140,7 @@ fn draw_calendar(
     canvas: &mut Canvas,
     text: &mut TextEngine,
     tokens: &Tokens,
-    shape: Shape,
+    _shape: Shape,
     scale: TypeScale,
     panel: &Panel,
     rows: &FeedbackSet,
@@ -1146,11 +1150,11 @@ fn draw_calendar(
         canvas,
         &panel.month.title(),
         Rect::new(head.x + 4.0, head.y, head.w - 110.0, head.h),
-        scale.display,
+        scale.role(TypeRole::Display),
         tokens.on_surface,
     );
     let (prev, next) = layout::cal_buttons();
-    let radii = radius_all(shape.pill(prev.h));
+    let radii = radius_all(widget::RADIUS.min(prev.h * 0.5));
     for (index, (rect, dir)) in [(prev, (-1.0, 0.0)), (next, (1.0, 0.0))]
         .into_iter()
         .enumerate()
@@ -1176,7 +1180,13 @@ fn draw_calendar(
             "六" | "日" => tokens.on_surface_variant.with_alpha(0.55),
             _ => tokens.on_surface_variant,
         };
-        text.draw_centered(canvas, name, rect, scale.caption, color);
+        text.draw_centered(
+            canvas,
+            name,
+            rect,
+            scale.role(TypeRole::Caption),
+            color,
+        );
     }
 
     let today = yl_core::civil::civil_from_days(panel.today);
@@ -1189,7 +1199,13 @@ fn draw_calendar(
             true => tokens.on_primary,
             false => tokens.on_surface,
         };
-        text.draw_centered(canvas, &day.to_string(), rect, scale.body, color);
+        text.draw_centered(
+            canvas,
+            &day.to_string(),
+            rect,
+            scale.role(TypeRole::Body),
+            color,
+        );
     }
 }
 
@@ -1262,7 +1278,13 @@ fn draw_audio(
             false => tokens.on_surface_variant.with_alpha(0.5),
         };
         // 右对齐：`9%` 变 `100%` 时只往左长，末尾的 `%` 原地不动。
-        text.draw_right(canvas, &label, value, scale.title, color);
+        text.draw_right(
+            canvas,
+            &label,
+            value,
+            scale.role(TypeRole::Body),
+            color,
+        );
     }
 
     // 说明行：动作结果优先；刚打开、状态还没采回来时说一声在读，
@@ -1276,7 +1298,7 @@ fn draw_audio(
         canvas,
         hint,
         layout::audio_notice(),
-        scale.caption,
+        scale.role(TypeRole::Caption),
         tokens.on_surface_variant.with_alpha(0.7),
     );
 }
@@ -1317,7 +1339,7 @@ fn draw_quick(
         let glyph = Rect::new(content.x, content.y, 26.0, 26.0);
         tile_icon(canvas, glyph, tile.action, fg.with_alpha(0.85));
 
-        let value_size = scale.caption;
+        let value_size = scale.role(TypeRole::Caption);
         let value_w = text.measure(&tile.value, value_size);
         let value_rect = Rect::new(
             (content.right() - value_w).max(content.x),
@@ -1337,14 +1359,15 @@ fn draw_quick(
             value_color,
         );
 
-        let label_h = scale.line_height(scale.title, true);
+        let label_size = scale.role(TypeRole::Body);
+        let label_h = scale.line_height(label_size, true);
         let label_rect = Rect::new(
             content.x,
             content.bottom() - label_h,
             content.w,
             label_h,
         );
-        text.draw_ellipsized(canvas, &tile.label, label_rect, scale.title, fg);
+        text.draw_ellipsized(canvas, &tile.label, label_rect, label_size, fg);
     }
 
     // 说明行：有动作结果就先显示结果，静默时显示磁贴用途。
@@ -1353,7 +1376,7 @@ fn draw_quick(
         canvas,
         hint,
         layout::quick_notice(),
-        scale.caption,
+        scale.role(TypeRole::Caption),
         tokens.on_surface_variant.with_alpha(0.7),
     );
 }
@@ -1447,7 +1470,7 @@ fn draw_network(
                 (false, None) => "没有检测到网卡",
             };
             let text_x = glyph.right() + 16.0;
-            let line_h = scale.line_height(scale.body, false);
+            let line_h = scale.line_height(scale.role(TypeRole::Body), false);
             text.draw_ellipsized(
                 canvas,
                 message,
@@ -1457,7 +1480,7 @@ fn draw_network(
                     (area.right() - 16.0 - text_x).max(0.0),
                     line_h,
                 ),
-                scale.body,
+                scale.role(TypeRole::Body),
                 tokens.on_surface_variant,
             );
         }
@@ -1491,12 +1514,15 @@ fn draw_network(
 
                 let text_x = glyph.right() + 16.0;
                 let top = rect.y + 12.0;
-                let title_h = scale.line_height(scale.title, true);
-                let line_h = scale.line_height(scale.caption, false);
+                let title_h =
+                    scale.line_height(scale.role(TypeRole::Body), true);
+                let line_h =
+                    scale.line_height(scale.role(TypeRole::Caption), false);
 
                 // 右列先算：左列宽度要给它让位，否则长地址会压到网卡名上。
                 let address = iface.primary().unwrap_or("无地址");
-                let address_w = text.measure(address, scale.body);
+                let address_w =
+                    text.measure(address, scale.role(TypeRole::Body));
                 let right = rect.right() - 16.0;
                 let address_rect = Rect::new(
                     (right - address_w).max(rect.center_x()),
@@ -1512,7 +1538,7 @@ fn draw_network(
                     canvas,
                     address,
                     address_rect,
-                    scale.body,
+                    scale.role(TypeRole::Body),
                     address_color,
                 );
 
@@ -1521,7 +1547,7 @@ fn draw_network(
                     canvas,
                     &iface.name,
                     Rect::new(text_x, top, left_w, title_h),
-                    scale.title,
+                    scale.role(TypeRole::Body),
                     tokens.on_surface,
                 );
 
@@ -1544,7 +1570,7 @@ fn draw_network(
                     canvas,
                     &state,
                     Rect::new(text_x, top + title_h + 2.0, left_w, line_h),
-                    scale.caption,
+                    scale.role(TypeRole::Caption),
                     state_color,
                 );
 
@@ -1552,7 +1578,8 @@ fn draw_network(
                 let Some(secondary) = iface.secondary() else {
                     continue;
                 };
-                let second_w = text.measure(secondary, scale.caption);
+                let second_w =
+                    text.measure(secondary, scale.role(TypeRole::Caption));
                 let second_rect = Rect::new(
                     (right - second_w).max(rect.center_x()),
                     top + title_h + 2.0,
@@ -1563,7 +1590,7 @@ fn draw_network(
                     canvas,
                     secondary,
                     second_rect,
-                    scale.caption,
+                    scale.role(TypeRole::Caption),
                     tokens.on_surface_variant.with_alpha(0.7),
                 );
             }
@@ -1576,7 +1603,7 @@ fn draw_network(
         canvas,
         hint,
         layout::net_notice(net.interfaces.len()),
-        scale.caption,
+        scale.role(TypeRole::Caption),
         tokens.on_surface_variant.with_alpha(0.7),
     );
 }
@@ -1609,7 +1636,7 @@ fn draw_wifi_list(
         icon::wifi(canvas, glyph, 0, tokens.on_surface_variant.with_alpha(0.6));
         let message = panel.wifi_note.as_deref().unwrap_or("没有扫描到热点");
         let text_x = glyph.right() + 16.0;
-        let line_h = scale.line_height(scale.body, false);
+        let line_h = scale.line_height(scale.role(TypeRole::Body), false);
         text.draw_ellipsized(
             canvas,
             message,
@@ -1619,14 +1646,14 @@ fn draw_wifi_list(
                 (area.right() - 16.0 - text_x).max(0.0),
                 line_h,
             ),
-            scale.body,
+            scale.role(TypeRole::Body),
             tokens.on_surface_variant,
         );
         text.draw_centered(
             canvas,
             notice.unwrap_or("Esc 返回网卡列表"),
             layout::wifi_notice(panel.wifi.len()),
-            scale.caption,
+            scale.role(TypeRole::Caption),
             tokens.on_surface_variant.with_alpha(0.7),
         );
         return;
@@ -1664,8 +1691,8 @@ fn draw_wifi_list(
         icon::wifi(canvas, glyph, wifi.level, icon_color);
 
         let text_x = glyph.right() + 14.0;
-        let title_h = scale.line_height(scale.title, true);
-        let line_h = scale.line_height(scale.caption, false);
+        let title_h = scale.line_height(scale.role(TypeRole::Body), true);
+        let line_h = scale.line_height(scale.role(TypeRole::Caption), false);
         let text_w = (content.right() - text_x).max(0.0);
         let top = content.center_y() - (title_h + line_h + 2.0) * 0.5;
 
@@ -1673,7 +1700,7 @@ fn draw_wifi_list(
             canvas,
             &wifi.ssid,
             Rect::new(text_x, top, text_w, title_h),
-            scale.title,
+            scale.role(TypeRole::Body),
             match wifi.connected {
                 true => tokens.primary,
                 false => tokens.on_surface,
@@ -1688,7 +1715,7 @@ fn draw_wifi_list(
             canvas,
             &wifi.summary(),
             Rect::new(text_x, top + title_h + 2.0, text_w, line_h),
-            scale.caption,
+            scale.role(TypeRole::Caption),
             summary_color,
         );
     }
@@ -1706,7 +1733,7 @@ fn draw_wifi_list(
         canvas,
         hint,
         layout::wifi_notice(panel.wifi.len()),
-        scale.caption,
+        scale.role(TypeRole::Caption),
         tokens.on_surface_variant.with_alpha(0.7),
     );
 }
@@ -1735,8 +1762,8 @@ fn draw_wifi_form(
     );
     icon::wifi(canvas, glyph, 3, tokens.primary);
 
-    let title_h = scale.line_height(scale.title, true);
-    let line_h = scale.line_height(scale.caption, false);
+    let title_h = scale.line_height(scale.role(TypeRole::Body), true);
+    let line_h = scale.line_height(scale.role(TypeRole::Caption), false);
     let text_x = glyph.right() + 14.0;
     let text_w = (head.right() - text_x).max(0.0);
     let top = head.center_y() - (title_h + line_h + 2.0) * 0.5;
@@ -1744,14 +1771,14 @@ fn draw_wifi_form(
         canvas,
         &edit.ssid,
         Rect::new(text_x, top, text_w, title_h),
-        scale.title,
+        scale.role(TypeRole::Body),
         tokens.on_surface,
     );
     text.draw_ellipsized(
         canvas,
         "输入密码后连接",
         Rect::new(text_x, top + title_h + 2.0, text_w, line_h),
-        scale.caption,
+        scale.role(TypeRole::Caption),
         tokens.on_surface_variant.with_alpha(0.75),
     );
 
@@ -1773,7 +1800,7 @@ fn draw_wifi_form(
         canvas,
         "密码",
         field.label,
-        scale.caption,
+        scale.role(TypeRole::Caption),
         tokens.primary,
     );
 
@@ -1784,18 +1811,13 @@ fn draw_wifi_form(
         ),
         false => (edit.masked(), tokens.on_surface),
     };
+    let field_size = scale.role(TypeRole::Body);
     let baseline = field.content.y
-        + (field.content.h + text.ascent(scale.title)
-            - text.descent(scale.title))
+        + (field.content.h + text.ascent(field_size)
+            - text.descent(field_size))
             * 0.5;
-    let used = text.draw(
-        canvas,
-        &shown,
-        field.content.x,
-        baseline,
-        scale.title,
-        color,
-    );
+    let used =
+        text.draw(canvas, &shown, field.content.x, baseline, field_size, color);
     if caret_on {
         // 空值时占位文案只是提示，光标必须停在起点，不能排到提示语后面。
         let x = match edit.password.is_empty() {
@@ -1822,7 +1844,7 @@ fn draw_wifi_form(
         canvas,
         hint,
         layout::wifi_form_notice(),
-        scale.caption,
+        scale.role(TypeRole::Caption),
         hint_color,
     );
 }
@@ -1876,9 +1898,10 @@ fn draw_net_form(
             false => tokens.on_surface_variant.with_alpha(0.8),
         };
         // 静止态标签就是占位，用正文大小；浮起后缩成小字让位给输入区。
+        let field_size = scale.role(TypeRole::Body);
         let label_size = match field_layout.floating {
-            true => scale.caption,
-            false => scale.title,
+            true => scale.role(TypeRole::Caption),
+            false => field_size,
         };
         text.draw_ellipsized(
             canvas,
@@ -1901,15 +1924,15 @@ fn draw_net_form(
             false => value,
         };
         let baseline = field_layout.content.y
-            + (field_layout.content.h + text.ascent(scale.title)
-                - text.descent(scale.title))
+            + (field_layout.content.h + text.ascent(field_size)
+                - text.descent(field_size))
                 * 0.5;
         let used = text.draw(
             canvas,
             shown,
             field_layout.content.x,
             baseline,
-            scale.title,
+            field_size,
             color,
         );
 
@@ -1943,7 +1966,7 @@ fn draw_net_form(
         canvas,
         hint,
         layout::net_form_notice(edit.mode),
-        scale.caption,
+        scale.role(TypeRole::Caption),
         color,
     );
 }
@@ -1956,19 +1979,16 @@ fn draw_net_form_head(
     canvas: &mut Canvas,
     text: &mut TextEngine,
     tokens: &Tokens,
-    shape: Shape,
+    _shape: Shape,
     scale: TypeScale,
     iface: Option<&Interface>,
 ) {
     let rect = layout::net_form_head();
-    canvas.fill_rounded_rect(
-        rect,
-        radius_all(shape.medium),
-        tokens.surface_container,
-    );
+    let radii = radius_all(widget::RADIUS);
+    canvas.fill_rounded_rect(rect, radii, tokens.surface_container);
     canvas.stroke_rounded_rect(
         rect,
-        radius_all(shape.medium),
+        radii,
         1.0,
         tokens.outline.with_alpha(0.35),
     );
@@ -1988,13 +2008,13 @@ fn draw_net_form_head(
     }
 
     let text_x = glyph.right() + 16.0;
-    let title_h = scale.line_height(scale.title, true);
-    let line_h = scale.line_height(scale.caption, false);
+    let title_h = scale.line_height(scale.role(TypeRole::Body), true);
+    let line_h = scale.line_height(scale.role(TypeRole::Caption), false);
     let top = rect.center_y() - (title_h + line_h + 2.0) * 0.5;
     let right = rect.right() - 18.0;
 
     let address = iface.and_then(|iface| iface.primary()).unwrap_or("无地址");
-    let address_w = text.measure(address, scale.body);
+    let address_w = text.measure(address, scale.role(TypeRole::Body));
     let address_rect = Rect::new(
         (right - address_w).max(rect.center_x()),
         top,
@@ -2005,7 +2025,7 @@ fn draw_net_form_head(
         canvas,
         address,
         address_rect,
-        scale.body,
+        scale.role(TypeRole::Body),
         tokens.on_surface,
     );
 
@@ -2015,7 +2035,7 @@ fn draw_net_form_head(
         canvas,
         name,
         Rect::new(text_x, top, left_w, title_h),
-        scale.title,
+        scale.role(TypeRole::Body),
         tokens.on_surface,
     );
 
@@ -2034,7 +2054,7 @@ fn draw_net_form_head(
         canvas,
         &state,
         Rect::new(text_x, top + title_h + 2.0, left_w, line_h),
-        scale.caption,
+        scale.role(TypeRole::Caption),
         tokens.on_surface_variant,
     );
 }
@@ -2060,7 +2080,7 @@ fn draw_net_segment(
         // 焦点环内缩一个线宽，让 2dp 描边完整落在胶囊内侧。
         canvas.stroke_rounded_rect(
             seg.shrink(1.0),
-            radius_all(shape.pill(seg.h)),
+            radius_all(widget::RADIUS.min(seg.h * 0.5)),
             2.0,
             tokens.primary,
         );
@@ -2075,7 +2095,13 @@ fn draw_net_segment(
             true => tokens.on_primary_container,
             false => tokens.on_surface_variant,
         };
-        text.draw_centered(canvas, label, *cell, scale.caption, color);
+        text.draw_centered(
+            canvas,
+            label,
+            *cell,
+            scale.role(TypeRole::Caption),
+            color,
+        );
     }
 }
 
@@ -2122,7 +2148,7 @@ fn draw_power(
         canvas,
         hint,
         layout::power_notice(),
-        scale.caption,
+        scale.role(TypeRole::Caption),
         tokens.on_surface_variant.with_alpha(0.7),
     );
 }
@@ -2174,14 +2200,15 @@ fn draw_power_rows(
         };
         icon(canvas, glyph, color);
 
-        let label_h = scale.line_height(scale.title, true);
+        let label_size = scale.role(TypeRole::Body);
+        let label_h = scale.line_height(label_size, true);
         let label_rect = Rect::new(
             glyph.right() + 16.0,
             rect.center_y() - label_h * 0.5,
             rect.w * 0.45,
             label_h,
         );
-        text.draw_ellipsized(canvas, label, label_rect, scale.title, color);
+        text.draw_ellipsized(canvas, label, label_rect, label_size, color);
 
         let hint_rect = Rect::new(
             label_rect.right(),
@@ -2193,7 +2220,7 @@ fn draw_power_rows(
             canvas,
             hint,
             hint_rect,
-            scale.caption,
+            scale.role(TypeRole::Caption),
             tokens.on_surface_variant.with_alpha(0.6),
         );
     }
@@ -2233,7 +2260,8 @@ fn draw_wall(
             true => tokens.primary,
             false => tokens.on_surface,
         };
-        let label_h = scale.line_height(scale.title, true);
+        let label_size = scale.role(TypeRole::Body);
+        let label_h = scale.line_height(label_size, true);
         let label_rect = Rect::new(
             rect.x + 20.0,
             rect.center_y() - label_h * 0.5,
@@ -2244,7 +2272,7 @@ fn draw_wall(
             canvas,
             style.label(),
             label_rect,
-            scale.title,
+            label_size,
             color,
         );
 
@@ -2262,7 +2290,7 @@ fn draw_wall(
             canvas,
             hint,
             hint_rect,
-            scale.caption,
+            scale.role(TypeRole::Caption),
             hint_color,
         );
     }
@@ -2272,7 +2300,7 @@ fn draw_wall(
         canvas,
         hint,
         layout::wall_notice(),
-        scale.caption,
+        scale.role(TypeRole::Caption),
         tokens.on_surface_variant.with_alpha(0.7),
     );
 }
@@ -2310,7 +2338,7 @@ pub enum Click {
 ///
 /// 判定走控件层的圆角命中：矩形四角是透明的，用纯矩形判定会出现
 /// 「点在透明角上也触发」的误触，和绘制形状对不上。
-pub fn hit_test(panel: &Panel, shape: Shape, x: f32, y: f32) -> Click {
+pub fn hit_test(panel: &Panel, _shape: Shape, x: f32, y: f32) -> Click {
     let inside =
         |rect: Rect, radius: f32| hit::hit_rounded_rect(rect, radius, x, y);
 
@@ -2321,7 +2349,7 @@ pub fn hit_test(panel: &Panel, shape: Shape, x: f32, y: f32) -> Click {
                 layout::result_rows(panel.hits.len(), panel.launcher.scroll);
             for (index, row) in rows.iter().enumerate() {
                 // 半行滚动时首尾两行会露到列表区外面，和绘制一样只认区内部分。
-                if inside(row.intersect(area), shape.small) {
+                if inside(row.intersect(area), widget::RADIUS) {
                     return Click::Row(index);
                 }
             }
@@ -2329,17 +2357,18 @@ pub fn hit_test(panel: &Panel, shape: Shape, x: f32, y: f32) -> Click {
         }
         View::Calendar => {
             let (prev, next) = layout::cal_buttons();
-            if inside(prev, shape.extra_small) {
+            let radius = widget::RADIUS.min(prev.h * 0.5);
+            if inside(prev, radius) {
                 return Click::PrevMonth;
             }
-            if inside(next, shape.extra_small) {
+            if inside(next, radius) {
                 return Click::NextMonth;
             }
             Click::Blank
         }
         View::Quick if panel.power_menu => {
             for (index, row) in layout::power_rows().iter().enumerate() {
-                if inside(*row, shape.small) {
+                if inside(*row, widget::RADIUS) {
                     return Click::Power(index);
                 }
             }
@@ -2348,16 +2377,15 @@ pub fn hit_test(panel: &Panel, shape: Shape, x: f32, y: f32) -> Click {
         View::Quick if panel.wall_menu => {
             let rows = layout::wall_rows(layout::wall_row_count());
             for (index, row) in rows.iter().enumerate() {
-                if inside(*row, shape.small) {
+                if inside(*row, widget::RADIUS) {
                     return Click::Wall(index);
                 }
             }
             Click::Blank
         }
         View::Quick => {
-            // 磁贴两种状态圆角不同：启用时是 `small`，未启用走卡片 `medium`。
-            // 命中按较大的那个算，保证两种状态下都不会漏点。
-            let radius = shape.small.max(shape.medium);
+            // 磁贴与卡片同一档圆角，命中按同一半径判定。
+            let radius = widget::RADIUS;
             for (index, tile) in layout::tiles().iter().enumerate() {
                 if inside(*tile, radius) {
                     return Click::Tile(index);
@@ -2367,10 +2395,10 @@ pub fn hit_test(panel: &Panel, shape: Shape, x: f32, y: f32) -> Click {
         }
         View::Audio => {
             for (index, row) in layout::audio_rows().iter().enumerate() {
-                if !inside(*row, shape.small) {
+                if !inside(*row, widget::RADIUS) {
                     continue;
                 }
-                if inside(layout::audio_mute(index), shape.small) {
+                if inside(layout::audio_mute(index), widget::RADIUS) {
                     return Click::Mute(index);
                 }
                 return Click::Row(index);
@@ -2383,7 +2411,7 @@ pub fn hit_test(panel: &Panel, shape: Shape, x: f32, y: f32) -> Click {
                 panel.clipboard.offset as f32,
             );
             for (index, row) in rows.iter().enumerate() {
-                if inside(*row, shape.small) {
+                if inside(*row, widget::RADIUS) {
                     return Click::Row(index);
                 }
             }
@@ -2402,7 +2430,7 @@ pub fn hit_test(panel: &Panel, shape: Shape, x: f32, y: f32) -> Click {
                     for (index, row) in
                         layout::net_form_rows(mode).iter().enumerate()
                     {
-                        if inside(*row, shape.small) {
+                        if inside(*row, widget::RADIUS) {
                             return Click::Row(index);
                         }
                     }
@@ -2410,7 +2438,7 @@ pub fn hit_test(panel: &Panel, shape: Shape, x: f32, y: f32) -> Click {
                 }
                 // 密码表单只有一行，点它就只是把焦点留在输入框。
                 NetStage::Password => match layout::wifi_form_rows().first() {
-                    Some(row) if inside(*row, shape.small) => Click::Row(0),
+                    Some(row) if inside(*row, widget::RADIUS) => Click::Row(0),
                     _ => Click::Blank,
                 },
                 // 热点列表：点某一行 = 选中并立即尝试连接。
@@ -2420,7 +2448,7 @@ pub fn hit_test(panel: &Panel, shape: Shape, x: f32, y: f32) -> Click {
                         layout::wifi_rows(panel.wifi.len()).iter().enumerate()
                     {
                         let row = row_clear_of_scroll(*row, gutter);
-                        if inside(row, shape.small) {
+                        if inside(row, widget::RADIUS) {
                             return Click::Row(panel.wifi_offset + position);
                         }
                     }
@@ -2432,7 +2460,7 @@ pub fn hit_test(panel: &Panel, shape: Shape, x: f32, y: f32) -> Click {
                             .iter()
                             .enumerate()
                     {
-                        if inside(*row, shape.small) {
+                        if inside(*row, widget::RADIUS) {
                             return Click::Row(index);
                         }
                     }
@@ -2451,7 +2479,7 @@ pub fn hit_test(panel: &Panel, shape: Shape, x: f32, y: f32) -> Click {
                 for (index, row) in
                     layout::start_power_rows().iter().enumerate()
                 {
-                    if inside(*row, shape.small) {
+                    if inside(*row, widget::RADIUS) {
                         return Click::StartPowerRow(index);
                     }
                 }
@@ -2462,7 +2490,7 @@ pub fn hit_test(panel: &Panel, shape: Shape, x: f32, y: f32) -> Click {
                 let rows = layout::start_rows(start.hits.len(), start.scroll);
                 for (index, row) in rows.iter().enumerate() {
                     // 半行滚动时首尾两行会露到区块外面，和绘制一样只认区内部分。
-                    if inside(row.intersect(area), shape.small) {
+                    if inside(row.intersect(area), widget::RADIUS) {
                         return Click::StartRow(index);
                     }
                 }
@@ -2473,7 +2501,7 @@ pub fn hit_test(panel: &Panel, shape: Shape, x: f32, y: f32) -> Click {
                     .iter()
                     .enumerate()
             {
-                if inside(tile.intersect(area), shape.medium) {
+                if inside(tile.intersect(area), widget::RADIUS) {
                     return Click::StartTile(index);
                 }
             }
@@ -2530,7 +2558,7 @@ mod tests {
         let scale = yl_ui::TypeScale::from_base(bar.font_size);
         let box_w = layout::audio_value(0).w;
         for label in ["100%", "静音"] {
-            let need = frame.text.measure(label, scale.title);
+            let need = frame.text.measure(label, scale.role(TypeRole::Body));
             assert!(
                 need <= box_w,
                 "{label} 需要 {need}px，文字框只有 {box_w}px"

@@ -1,16 +1,21 @@
 //! 本地时间。Linux 走 `localtime_r` 拿时区，其它平台回退到 UTC。
 //!
-//! 只用来在状态栏上显示时分，不引入 `chrono` / `time` 这类依赖。
+//! 只用来在状态栏上显示时分与日期，不引入 `chrono` / `time` 这类依赖。
 
 /// 唤醒时刻比跳变时刻多留的毫秒数，用来抵消 `poll` 提前返回的抖动。
 const SLACK_MS: u32 = 2;
 
-/// 一天中的时刻。
+/// 一天中的时刻，附带日期。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TimeOfDay {
     pub hour: u8,
     pub minute: u8,
     pub second: u8,
+    pub year: i32,
+    pub month: u8,
+    pub day: u8,
+    /// 星期几，0 表示周一，与 [`yl_core::civil::WEEKDAYS`] 的下标一致。
+    pub weekday: u8,
 }
 
 impl TimeOfDay {
@@ -23,6 +28,12 @@ impl TimeOfDay {
             ),
             false => format!("{:02}:{:02}", self.hour, self.minute),
         }
+    }
+
+    /// 格式化为 `12月21日 周日`：月日在前、星期在后，和中文习惯一致。
+    pub fn format_date(self) -> String {
+        let weekday = yl_core::civil::WEEKDAYS[(self.weekday as usize).min(6)];
+        format!("{}月{}日 周{weekday}", self.month, self.day)
     }
 }
 
@@ -69,6 +80,11 @@ pub fn local_now() -> TimeOfDay {
             hour: tm.tm_hour as u8,
             minute: tm.tm_min as u8,
             second: tm.tm_sec as u8,
+            year: tm.tm_year + 1900,
+            month: (tm.tm_mon + 1) as u8,
+            day: tm.tm_mday as u8,
+            // `tm_wday` 以周日为 0，转成周一起算。
+            weekday: ((tm.tm_wday + 6) % 7) as u8,
         },
     }
 }
@@ -80,10 +96,16 @@ fn utc_now() -> TimeOfDay {
         .map(|elapsed| elapsed.as_secs())
         .unwrap_or(0);
     let of_day = seconds % 86_400;
+    let days = (seconds / 86_400) as i64;
+    let (year, month, day) = yl_core::civil::civil_from_days(days);
     TimeOfDay {
         hour: (of_day / 3_600) as u8,
         minute: (of_day / 60 % 60) as u8,
         second: (of_day % 60) as u8,
+        year,
+        month: month as u8,
+        day: day as u8,
+        weekday: yl_core::civil::weekday(days) as u8,
     }
 }
 
@@ -97,9 +119,22 @@ mod tests {
             hour: 7,
             minute: 3,
             second: 9,
+            ..TimeOfDay::default()
         };
         assert_eq!(now.format(false), "07:03");
         assert_eq!(now.format(true), "07:03:09");
+    }
+
+    #[test]
+    fn format_date_uses_chinese_month_day_and_weekday() {
+        let now = TimeOfDay {
+            year: 2026,
+            month: 12,
+            day: 21,
+            weekday: 6,
+            ..TimeOfDay::default()
+        };
+        assert_eq!(now.format_date(), "12月21日 周日");
     }
 
     #[test]

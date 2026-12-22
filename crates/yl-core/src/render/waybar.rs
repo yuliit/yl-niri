@@ -61,7 +61,12 @@ pub fn render_jsonc(input: &RenderInput<'_>) -> String {
     let _ = writeln!(out, "  \"layer\": \"top\",");
     let _ = writeln!(out, "  \"position\": \"top\",");
     let _ = writeln!(out, "  \"height\": {},", bar.height);
-    let _ = writeln!(out, "  \"margin-top\": {},", bar.margin_top);
+    // waybar 的边距只收整数，小数按四舍五入落整。
+    let _ = writeln!(
+        out,
+        "  \"margin-top\": {},",
+        bar.margin_top.round() as i64
+    );
     let _ = writeln!(out, "  \"margin-left\": {},", bar.margin_side);
     let _ = writeln!(out, "  \"margin-right\": {},", bar.margin_side);
     let _ = writeln!(out, "  \"spacing\": 6,");
@@ -69,15 +74,13 @@ pub fn render_jsonc(input: &RenderInput<'_>) -> String {
     let _ = writeln!(out, "  \"modules-center\": [{}],", json_list(&center));
     let _ = writeln!(out, "  \"modules-right\": [{}],", json_list(&right));
     let _ = writeln!(out, "  \"clock\": {{");
-    let _ = writeln!(
-        out,
-        "    \"format\": \"{}\",",
-        if bar.clock_seconds {
-            "%H:%M:%S"
-        } else {
-            "%H:%M"
-        }
-    );
+    let format = match (bar.clock_date, bar.clock_seconds) {
+        (true, true) => "%m月%d日 %H:%M:%S",
+        (true, false) => "%m月%d日 %H:%M",
+        (false, true) => "%H:%M:%S",
+        (false, false) => "%H:%M",
+    };
+    let _ = writeln!(out, "    \"format\": \"{}\",", format);
     let _ = writeln!(out, "    \"tooltip-format\": \"%Y-%m-%d\"");
     let _ = writeln!(out, "  }},");
     if modules.tray {

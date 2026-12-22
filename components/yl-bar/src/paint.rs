@@ -1,10 +1,11 @@
-//! 状态栏绘制：先算三段几何，再把背景与内容画到画布上。
+//! 状态栏绘制：先算两组几何，再把背景与内容画到画布上。
 //!
-//! 左岛是「应用标题 + 窗口胶囊」，中岛是「工作区胶囊 + 时钟」，右岛是
-//! 「状态图标 + 电量」。胶囊与图标都先画反馈层再画内容，顺序与命中测试一致，
-//! 指针悬停时看到的高亮就是会响应的那块。
-
-use std::borrow::Cow;
+//! 起始组是「开始按钮 + 工作区胶囊 + 窗口胶囊」，末端组是「状态图标 +
+//! 电量」，时钟单独居中。胶囊与图标都先画反馈层再画内容，顺序与命中测试
+//! 一致，指针悬停时看到的高亮就是会响应的那块。
+//!
+//! 顶 / 底栏横向排布，左 / 右栏竖向排布：同一份几何在两种主轴下各画一遍，
+//! 竖条里没有关闭按钮（胶囊只有一格宽），右键关窗照样可用。
 
 use yl_core::generated::BarFile;
 use yl_ui::geom::Rect;
@@ -13,14 +14,13 @@ use yl_ui::widget;
 use yl_ui::Spacing;
 use yl_ui::TypeScale;
 use yl_ui::{
-    radius_all, Canvas, Color, Elevation, Feedback, Frame, Shape, TextEngine,
-    Tokens,
+    radius_all, Canvas, Color, Feedback, Frame, Shape, TextEngine,
+    Tokens, TypeRole,
 };
-use yl_wayland::WorkspaceInfo;
 
-use crate::flyout::{self, Flyout};
+use crate::flyout::{self, Flyout, Kind};
 use crate::layout::{
-    island_rect, BarLayout, Content, Region, CLOSE_GAP, CLOSE_SIZE, ISLAND_PAD,
+    island_rect, Axis, BarLayout, Content, Region, ISLAND_PAD, PILL_CROSS,
     PILL_PAD,
 };
 use crate::power::Battery;
@@ -28,26 +28,82 @@ use crate::state::BarState;
 use crate::status::TrayKind;
 use crate::tray;
 
-/// 电池与状态图标的边长。
-const ICON_SIZE: f32 = 16.0;
-/// 窗口胶囊里应用图标的边长；胶囊高度不够时再等比收一点。
+/// 状态图标的墨迹高度：一排图标都按这个值统一。
+///
+/// 图标按 24 网格画，四周留 2 单位安全边距，所以 16px 外框里墨迹只有 13px。
+/// 这里统一按「墨迹高 13px」换算画布：正方形图标的外框正好 16×16，长方形
+/// 图标的外框按自己的比例变宽。高度一致、宽窄有别，整体仍然是 16px 的尺寸，
+/// 不会像按墨迹撑满 16px 那样整排发胖。
+const GLYPH_HEIGHT: f32 = 13.0;
+/// 窗口胶囊里应用图标的边长；胶囊横截尺寸不够时再等比收一点。
 pub const WINDOW_ICON: f32 = 18.0;
 /// 电池图标与百分比之间的间距。
 const ICON_GAP: f32 = Spacing::standard().xxs;
-/// 左岛标题最多占表面宽度的比例。
-const TITLE_SHARE: f32 = 0.34;
-/// 单个胶囊文字的最大宽度，超长名字截断成省略号。
-const MAX_PILL_TEXT: f32 = 72.0;
+/// 选中工作区胶囊的长度，按胶囊高度（与状态图标同高）换算：约 2.2 倍。
+///
+/// 未选中胶囊取它的 2/3，于是选中项 29px、未选中项 19px（横截 13px）。如果
+/// 选中项只有 1.8 倍，未选中项就只剩 15.6px，圆角一收（半径是高度的一半）
+/// 看着几乎是个圆；把选中项拉长一档，两个胶囊才都读得出是横的。
+const ACTIVE_PILL_SHARE: f32 = 2.2;
+/// 未选中胶囊相对选中胶囊的长度比例：短三分之一左右，横向形态不变。
+const IDLE_SHARE: f32 = 2.0 / 3.0;
 /// 电量低于这个百分比时改用错误色。
 const LOW_PERCENT: u8 = 15;
-/// 标题为空时显示的占位品牌名。
-const WORDMARK: &str = "yl-niri";
 /// 胶囊悬停时主色淡染的透明度；按下再叠 0.6 倍。
 const PILL_TINT: f64 = 0.16;
 /// 岛屿悬停时的主色淡染：面积大，透明度比胶囊更低才不会糊成一片。
 const ISLAND_TINT: f64 = 0.10;
-/// 窗口关闭按钮悬停时的错误色淡染；按下再叠 0.6 倍。
+/// 窗口右键菜单里「关闭窗口」这一行悬停时的错误色淡染。
 const CLOSE_TINT: f64 = 0.20;
+/// 日期与时间之间的间距。
+const DATE_GAP: f32 = Spacing::standard().xs;
+
+/// 各类状态图标在 24 网格里的墨迹外框，与 `yl_ui::icon` 的构图一一对应。
+fn ink_of(kind: TrayKind) -> icon::Ink {
+    match kind {
+        TrayKind::Network => icon::WIFI_INK,
+        TrayKind::NetworkWired => icon::NETWORK_INK,
+        TrayKind::Bluetooth => icon::BLUETOOTH_INK,
+        TrayKind::Audio => icon::VOLUME_INK,
+        TrayKind::Ime => icon::KEYBOARD_INK,
+        TrayKind::Tray => icon::QUICK_INK,
+        TrayKind::TrayMore => icon::CHEVRON_INK,
+    }
+}
+
+/// 图标的画布：边长按墨迹高度反算，宽窄交给构图自己的比例。
+fn ink_box(ink: icon::Ink, cx: f32, cy: f32) -> Rect {
+    let side = ink.frame(GLYPH_HEIGHT);
+    Rect::new(cx - side * 0.5, cy - side * 0.5, side, side)
+}
+
+/// 图标在排布里占的宽度：至少一格方形，长方形按比例加一点。
+fn ink_slot(ink: icon::Ink) -> f32 {
+    ink.width(GLYPH_HEIGHT).max(GLYPH_HEIGHT)
+}
+
+/// 可见内容的矩形：从表面里让出 `margin_top` 的小数部分。
+///
+/// layer-shell 的边距只收整数，1.5px 拆成「1px 边距 + 表面内 0.5px 留白」。
+/// 表面因此比可见内容厚 1px（见 [`BarFile::surface_thickness`]），绘制时按
+/// 小数部分从贴屏幕的那条边内缩，多出来的透明部分落在另一端。
+fn content_rect(bar: &BarFile, bounds: Rect) -> Rect {
+    let frac = bar.margin_top.fract() as f32;
+    let extra = match frac > 0.0 {
+        true => 1.0,
+        false => 0.0,
+    };
+    // 贴屏幕边缘的那条边先让出 frac，剩下的透明留给另一端。
+    let inset = match bar.is_bottom() || bar.is_right() {
+        true => extra - frac,
+        false => frac,
+    };
+    let thickness = bar.height as f32;
+    match bar.is_vertical() {
+        true => Rect::new(bounds.x + inset, bounds.y, thickness, bounds.h),
+        false => Rect::new(bounds.x, bounds.y + inset, bounds.w, thickness),
+    }
+}
 
 /// 画一帧状态栏，并把本帧使用的布局交还给调用方。
 ///
@@ -64,27 +120,42 @@ pub fn draw(frame: &mut Frame, bar: &BarFile, state: &BarState) -> BarLayout {
 
     let scale = TypeScale::from_base(bar.font_size);
     let shape = Shape::from_bar(bar.island_radius, bar.chip_radius);
-    let surface = canvas.bounds();
-
-    // 标题与时钟只读，直接借用状态里的字符串，避免每帧克隆两份堆内存。
-    let title = match state.title.is_empty() {
-        true => WORDMARK,
-        false => state.title.as_str(),
+    let surface = content_rect(bar, canvas.bounds());
+    let axis = match bar.is_vertical() {
+        true => Axis::Vertical,
+        false => Axis::Horizontal,
     };
-    let title_w = text
-        .measure(title, scale.label)
-        .min(surface.w * TITLE_SHARE);
-    let clock = state.clock.as_str();
-    // 时钟宽度按「最宽的数字」算死，不按当前时刻实测：比例字体里 `1` 比
-    // `8` 窄不少，按当前字符串算的话每跳一分钟中岛就要重新居中一次，
-    // 左边的工作区胶囊会跟着左右抖。
-    let clock_w = clock_width(text, bar.clock_seconds, scale.label);
 
-    let labels = workspace_labels(&state.workspaces);
-    let pill_widths: Vec<f32> = labels
+    // 开始按钮是固定大小的四宫格，不再按标题文字量宽。
+    let start_w = ink_slot(icon::TILES_INK);
+    let clock = state.clock.as_str();
+    let date = state.date.as_str();
+    // 时钟长度按「最宽的数字」算死，不按当前时刻实测：比例字体里 `1` 比
+    // `8` 窄不少，按当前字符串算的话每跳一分钟末端组就要重新排一次，
+    // 左边的工作区胶囊会跟着左右抖。
+    let time_w =
+        clock_width(text, bar.clock_seconds, scale.role(TypeRole::Body));
+    // 竖条只有一格宽，放不下「日期 + 时间」并排，只显示时间。
+    let date_w = match date.is_empty() || axis.is_vertical() {
+        true => 0.0,
+        false => date_width(text, scale.role(TypeRole::Body)),
+    };
+    let clock_w = match date_w {
+        0.0 => time_w,
+        _ => date_w + DATE_GAP + time_w,
+    };
+
+    // 工作区胶囊不写序号：选中项一段长胶囊、未选中项一段短胶囊，长短
+    // 一眼就能分辨当前在哪。高度与状态图标同高，横竖条都按这个横截换算。
+    let pill_cross = PILL_CROSS;
+    let pill_active_w = pill_cross * ACTIVE_PILL_SHARE;
+    let pill_idle_w = pill_active_w * IDLE_SHARE;
+    let pill_widths: Vec<f32> = state
+        .workspaces
         .iter()
-        .map(|label| {
-            text.measure(label, scale.label).min(MAX_PILL_TEXT) + PILL_PAD * 2.0
+        .map(|workspace| match workspace.active {
+            true => pill_active_w,
+            false => pill_idle_w,
         })
         .collect();
     // 放不下时以激活工作区为中心截取，当前所在的工作区必须看得见。
@@ -93,35 +164,48 @@ pub fn draw(frame: &mut Frame, bar: &BarFile, state: &BarState) -> BarLayout {
         .iter()
         .position(|workspace| workspace.active)
         .unwrap_or(0);
-    // 窗口胶囊按 Win11 的做法只画应用图标，宽度固定。找不到图标时
+    // 窗口胶囊按 Win11 的做法只画应用图标，长度固定。找不到图标时
     // 退回与启动器一致的首字母头像，形状统一，不会一半文字一半图标。
-    // 右侧再留一格关闭按钮：没有标题栏的应用（客户端不画 CSD 的那些）
-    // 靠它关窗，不必记快捷键。
-    let window_widths: Vec<f32> =
-        vec![
-            PILL_PAD * 2.0 + WINDOW_ICON + CLOSE_GAP + CLOSE_SIZE;
-            state.windows.len()
-        ];
+    // 胶囊里不再有关闭按钮：左键整块都是「切换到这个窗口」，关窗走右键菜单。
+    let window_widths = vec![PILL_PAD * 2.0 + WINDOW_ICON; state.windows.len()];
     let window_focus = state
         .windows
         .iter()
         .position(|window| window.focused)
         .unwrap_or(0);
-    let icon_widths: Vec<f32> = vec![ICON_SIZE; state.tray.len()];
+    // 每个状态图标按自己的墨迹宽度占位：正方形占一格，长条形再宽一点，
+    // 一排下来高度一致、宽窄有别，不会有的挤有的空。
+    let icon_widths: Vec<f32> = state
+        .tray
+        .iter()
+        .map(|item| ink_slot(ink_of(item.kind)))
+        .collect();
 
     let battery_label = state.battery.map(|b| percent_label(b.percent));
+    let battery_ink = ink_slot(icon::BATTERY_INK);
     let battery_w = match &battery_label {
-        Some(label) => {
-            ICON_SIZE + ICON_GAP + text.measure(label, scale.label_small)
-        }
+        // 横排时图标与百分比并排；竖排时上下叠放，长度按两行的行高算。
+        Some(label) => match axis {
+            Axis::Horizontal => {
+                battery_ink
+                    + ICON_GAP
+                    + text.measure(label, scale.role(TypeRole::BodySmall))
+            }
+            Axis::Vertical => {
+                battery_ink
+                    + ICON_GAP
+                    + text.line_height(scale.role(TypeRole::BodySmall))
+            }
+        },
         None => 0.0,
     };
 
     let layout = BarLayout::compute(
         surface,
         ISLAND_PAD,
+        axis,
         Content {
-            title_w,
+            start_w,
             clock_w,
             pills: &pill_widths,
             windows: &window_widths,
@@ -131,49 +215,81 @@ pub fn draw(frame: &mut Frame, bar: &BarFile, state: &BarState) -> BarLayout {
             window_focus,
         },
     );
-    let left_bg = island_rect(layout.left, ISLAND_PAD);
-    let center_bg = island_rect(layout.center, ISLAND_PAD);
-    let right_bg = island_rect(layout.right, ISLAND_PAD);
+    let start_bg = island_rect(layout.start, ISLAND_PAD, axis);
+    let end_bg = island_rect(layout.end, ISLAND_PAD, axis);
+    let clock_bg = island_rect(layout.clock, ISLAND_PAD, axis);
 
     match bar.is_islands() {
         true => {
             // 岛屿是浮在壁纸上的，先铺投影再铺表面，才有「浮起」的层次。
-            draw_shadow(canvas, tokens, left_bg, shape.large);
-            draw_shadow(canvas, tokens, center_bg, shape.large);
-            if layout.right.w > 0.0 {
-                draw_shadow(canvas, tokens, right_bg, shape.large);
-            }
-            draw_island(canvas, tokens, left_bg, shape.large);
-            draw_island(canvas, tokens, center_bg, shape.large);
-            if layout.right.w > 0.0 {
-                draw_island(canvas, tokens, right_bg, shape.large);
-            }
+            // 时钟单独占中岛：读数在屏幕正中，两端各一组内容。
+            draw_shadow(canvas, tokens, start_bg, shape.large);
+            draw_shadow(canvas, tokens, clock_bg, shape.large);
+            draw_shadow(canvas, tokens, end_bg, shape.large);
+            draw_island(canvas, tokens, start_bg, shape.large);
+            draw_island(canvas, tokens, clock_bg, shape.large);
+            draw_island(canvas, tokens, end_bg, shape.large);
         }
-        false => draw_island(canvas, tokens, surface, shape.medium),
+        false => draw_island(
+            canvas,
+            tokens,
+            surface,
+            widget::RADIUS.min(surface.h * 0.5),
+        ),
     }
 
-    draw_feedback(canvas, tokens, &layout, shape, state, battery_w);
+    draw_feedback(canvas, tokens, &layout, shape, state);
 
-    text.draw_ellipsized(
-        canvas,
-        title,
-        layout.title,
-        scale.label,
-        tokens.on_surface,
+    // 开始按钮：四宫格图标，四格小方块与设置里的面板入口同源。
+    let start_rect = ink_box(
+        icon::TILES_INK,
+        layout.start_icon.center_x(),
+        layout.start_icon.center_y(),
     );
-    // 字号与标题、胶囊一致：状态栏只有一套正文层级，时钟不该单独放大。
-    text.draw_centered(
-        canvas,
-        clock,
-        layout.clock,
-        scale.label,
-        tokens.on_surface,
-    );
+    icon::panel_tiles(canvas, start_rect, tokens.on_surface);
+    // 字号与胶囊一致：状态栏只有一套正文层级，时钟不该单独放大。
+    // 日期用次级色，和时间的正文色拉开层级，宽度却不占额外一行。
+    match date_w {
+        0.0 => text.draw_centered(
+            canvas,
+            clock,
+            layout.clock,
+            scale.role(TypeRole::Body),
+            tokens.on_surface,
+        ),
+        _ => {
+            let date_rect = Rect::new(
+                layout.clock.x,
+                layout.clock.y,
+                date_w,
+                layout.clock.h,
+            );
+            let time_rect = Rect::new(
+                layout.clock.x + date_w + DATE_GAP,
+                layout.clock.y,
+                time_w,
+                layout.clock.h,
+            );
+            // 日期右对齐：时间块的左边缘因此钉死，日期位数变化只往左长。
+            text.draw_right(
+                canvas,
+                date,
+                date_rect,
+                scale.role(TypeRole::Body),
+                tokens.on_surface_variant,
+            );
+            text.draw_ellipsized(
+                canvas,
+                clock,
+                time_rect,
+                scale.role(TypeRole::Body),
+                tokens.on_surface,
+            );
+        }
+    }
     draw_windows(canvas, text, tokens, &layout, state, shape);
-    draw_workspaces(
-        canvas, text, tokens, &layout, &labels, state, scale, shape,
-    );
-    draw_tray(canvas, tokens, &layout, state);
+    draw_workspaces(canvas, tokens, &layout, state, shape);
+    draw_tray(canvas, tokens, bar, &layout, state);
 
     if let (Some(battery), Some(label)) = (state.battery, battery_label) {
         draw_battery(
@@ -181,6 +297,7 @@ pub fn draw(frame: &mut Frame, bar: &BarFile, state: &BarState) -> BarLayout {
             text,
             tokens,
             layout.battery,
+            axis,
             scale,
             battery,
             &label,
@@ -197,29 +314,28 @@ fn draw_feedback(
     layout: &BarLayout,
     shape: Shape,
     state: &BarState,
-    battery_w: f32,
 ) {
     widget::hover_tint(
         canvas,
-        island_rect(layout.left, ISLAND_PAD),
+        island_rect(layout.start, ISLAND_PAD, layout.axis),
         radius_all(shape.large),
         tokens.primary,
-        state.feedback_of(Region::Title),
+        state.feedback_of(Region::Start),
         ISLAND_TINT,
     );
     widget::hover_tint(
         canvas,
-        island_rect(layout.center, ISLAND_PAD),
+        island_rect(layout.clock, ISLAND_PAD, layout.axis),
         radius_all(shape.large),
         tokens.primary,
         state.feedback_of(Region::Clock),
         ISLAND_TINT,
     );
-    if battery_w > 0.0 {
+    if layout.battery.w > 0.0 && layout.battery.h > 0.0 {
         widget::hover_tint(
             canvas,
-            island_rect(layout.right, ISLAND_PAD),
-            radius_all(shape.large),
+            layout.battery,
+            radius_all(widget::RADIUS),
             tokens.primary,
             state.feedback_of(Region::Battery),
             ISLAND_TINT,
@@ -229,19 +345,20 @@ fn draw_feedback(
         widget::hover_tint(
             canvas,
             *pill,
-            radius_all(shape.pill(pill.h)),
+            radius_all(shape.pill(pill.h.min(pill.w))),
             tokens.primary,
             state.feedback_of(Region::Window(layout.window_start + index)),
             PILL_TINT,
         );
     }
-    for (index, pill) in layout.pills.iter().enumerate() {
+    for (index, pill) in layout.workspaces.iter().enumerate() {
         widget::hover_tint(
             canvas,
             *pill,
-            radius_all(shape.pill(pill.h)),
+            radius_all(shape.pill(pill.h.min(pill.w))),
             tokens.primary,
-            state.feedback_of(Region::Workspace(layout.pill_start + index)),
+            state
+                .feedback_of(Region::Workspace(layout.workspace_start + index)),
             PILL_TINT,
         );
     }
@@ -251,14 +368,14 @@ fn draw_feedback(
             tokens,
             *cell,
             state.feedback_of(Region::Tray(index)),
-            shape.small,
+            widget::RADIUS,
         );
     }
 }
 
 /// 托盘图标的悬停反馈：以图标为中心、随悬停进度长出来的圆角方块。
 ///
-/// 图标只有 16px，整格 16×30 铺 8% 白色几乎看不出来；这里换成主色淡染的
+/// 图标只有 13px 墨迹，整格 16×30 铺 8% 白色几乎看不出来；这里换成主色淡染的
 /// 方块加一圈主色描边：面积刚好包住图标，指针一放上去就有一块明确的
 /// 「可点」高亮。方块边长取「图标 + 6」，相邻图标间距 10px，满格时仍有
 /// 4px 缝隙，放大幅度不会顶到隔壁。
@@ -269,7 +386,7 @@ fn draw_tray_feedback(
     feedback: Feedback,
     radius_cap: f32,
 ) {
-    let side = ICON_SIZE + 6.0;
+    let side = GLYPH_HEIGHT + 6.0;
     let base = Rect::new(
         cell.center_x() - side * 0.5,
         cell.center_y() - side * 0.5,
@@ -309,11 +426,11 @@ fn draw_windows(
         };
         // 聚焦状态交给合成器的窗口边框：这里再铺一层容器色，会把状态栏的
         // 表面盖成一块实心灰，比边框本身还显眼。
-        // 图标按短边取方，胶囊太矮时收一点，保证四周留出内边距。
-        // 横向贴左：右边那一格留给关闭按钮。
-        let side = WINDOW_ICON.min(rect.h - 4.0).max(1.0);
+        // 图标按短边取方，胶囊横截不够时收一点，保证四周留出内边距。
+        // 横排时胶囊只有一格，图标水平居中；竖排时同样居中。
+        let side = WINDOW_ICON.min(rect.w.min(rect.h) - 4.0).max(1.0);
         let icon_rect = Rect::new(
-            rect.x + PILL_PAD + (WINDOW_ICON - side) * 0.5,
+            rect.center_x() - side * 0.5,
             rect.center_y() - side * 0.5,
             side,
             side,
@@ -376,31 +493,6 @@ fn draw_windows(
                 tokens.error,
             );
         }
-        // 关闭按钮：常驻不隐藏，悬停时换成错误色并铺一层浅底，鼠标一停
-        // 就知道这块是「关掉这个窗口」。按下态复用胶囊自己的反馈进度。
-        let Some(close) = layout.window_close.get(index) else {
-            continue;
-        };
-        let hovered = state.hover == Some(Region::WindowClose(window_index));
-        let feedback = state.feedback_of(Region::WindowClose(window_index));
-        widget::hover_tint(
-            canvas,
-            Rect::new(
-                close.x - CLOSE_GAP * 0.5,
-                rect.y + 3.0,
-                close.w + CLOSE_GAP,
-                rect.h - 6.0,
-            ),
-            radius_all(shape.pill(close.h)),
-            tokens.error,
-            feedback,
-            CLOSE_TINT,
-        );
-        let close_color = match hovered {
-            true => tokens.error,
-            false => tokens.on_surface_variant,
-        };
-        icon::close(canvas, *close, close_color);
     }
 }
 
@@ -410,44 +502,28 @@ fn window_icon(state: &BarState, index: usize) -> Option<&yl_core::png::Image> {
 }
 
 /// 工作区胶囊：激活项填主色，紧急项用错误色，其余用次级文字色。
-#[allow(clippy::too_many_arguments)]
+///
+/// 胶囊里不写任何文字：选中项是一段长胶囊、未选中项是它 2/3 长的短胶囊，
+/// 形态本身就说明了当前在哪，也省得为每个工作区量一遍字宽。
 fn draw_workspaces(
     canvas: &mut Canvas,
-    text: &mut TextEngine,
     tokens: &Tokens,
     layout: &BarLayout,
-    labels: &[Cow<'_, str>],
     state: &BarState,
-    scale: TypeScale,
     shape: Shape,
 ) {
-    for (index, rect) in layout.pills.iter().enumerate() {
-        let workspace_index = layout.pill_start + index;
-        let (Some(workspace), Some(label)) = (
-            state.workspaces.get(workspace_index),
-            labels.get(workspace_index),
-        ) else {
+    for (index, rect) in layout.workspaces.iter().enumerate() {
+        let workspace_index = layout.workspace_start + index;
+        let Some(workspace) = state.workspaces.get(workspace_index) else {
             continue;
         };
-        let color = match (workspace.active, workspace.urgent) {
-            (true, _) => {
-                canvas.fill_rounded_rect(
-                    *rect,
-                    radius_all(shape.pill(rect.h)),
-                    tokens.primary,
-                );
-                tokens.on_primary
-            }
+        let radius = radius_all(shape.pill(rect.h.min(rect.w)));
+        let fill = match (workspace.active, workspace.urgent) {
+            (true, _) => tokens.primary,
             (false, true) => tokens.error,
-            (false, false) => tokens.on_surface_variant,
+            (false, false) => tokens.outline_variant,
         };
-        let inner = Rect::new(
-            rect.x + PILL_PAD,
-            rect.y,
-            (rect.w - PILL_PAD * 2.0).max(0.0),
-            rect.h,
-        );
-        text.draw_ellipsized(canvas, label, inner, scale.label, color);
+        canvas.fill_rounded_rect(*rect, radius, fill);
     }
 }
 
@@ -456,6 +532,7 @@ fn draw_workspaces(
 fn draw_tray(
     canvas: &mut Canvas,
     tokens: &Tokens,
+    bar: &BarFile,
     layout: &BarLayout,
     state: &BarState,
 ) {
@@ -471,12 +548,16 @@ fn draw_tray(
         // 悬停时图标本身也向主色靠一点：底色方块是「可点」的信号，图标
         // 变色是「正在指它」的信号，两者叠起来反馈才够明确。
         let color = color.lerp(tokens.primary, 0.55 * feedback.hover);
-        let icon_rect = Rect::new(
-            rect.x,
-            rect.center_y() - ICON_SIZE * 0.5,
-            ICON_SIZE,
-            ICON_SIZE,
-        );
+        let ink = ink_of(item.kind);
+        let slot = ink_slot(ink);
+        let icon_rect = match layout.axis {
+            Axis::Horizontal => {
+                ink_box(ink, rect.x + slot * 0.5, rect.center_y())
+            }
+            Axis::Vertical => {
+                ink_box(ink, rect.center_x(), rect.y + slot * 0.5)
+            }
+        };
         match item.kind {
             TrayKind::Network => {
                 icon::wifi(canvas, icon_rect, item.level, color)
@@ -500,10 +581,12 @@ fn draw_tray(
                         .on_surface
                         .lerp(tokens.primary, 0.55 * feedback.hover),
                 );
-                let dot = ICON_SIZE * 0.16;
+                // 圆点挂在墨迹右上角，而不是画布右上角：画布比墨迹大一圈，
+                // 挂在画布上会离键帽太远，看着像飘在外面。
+                let dot = GLYPH_HEIGHT * 0.16;
                 canvas.fill_circle(
-                    icon_rect.right() - dot,
-                    icon_rect.y + dot,
+                    icon_rect.center_x() + ink.width(GLYPH_HEIGHT) * 0.5 - dot,
+                    icon_rect.center_y() - GLYPH_HEIGHT * 0.5 + dot,
                     dot * 0.5,
                     match item.active {
                         true => tokens.primary,
@@ -511,18 +594,25 @@ fn draw_tray(
                     },
                 );
             }
-            // 面板入口画成磁贴：与设置图标的滑杆区分开，一眼能看出是「面板」。
-            TrayKind::Tray => icon::panel_tiles(canvas, icon_rect, color),
-            // 应用托盘入口：Win11 的折叠箭头，浮层展开时翻向下，表示点一下收起。
-            TrayKind::TrayMore => icon::chevron_dir(
-                canvas,
-                icon_rect,
-                match state.tray_open {
-                    true => (0.0, 1.0),
-                    false => (0.0, -1.0),
-                },
-                color,
-            ),
+            // 面板入口画成拨动开关：面板里全是一排开关磁贴，开关最直白。
+            // 不能沿用开始菜单的 2×2 磁贴，否则两个入口在屏幕上会互相冒充。
+            TrayKind::Tray => icon::quick_toggle(canvas, icon_rect, color),
+            // 应用托盘入口：折叠箭头指向浮层要出来的方向——顶栏朝下、
+            // 底栏朝上、竖条朝侧边；浮层展开后翻转 180° 指回去。翻转走
+            // 旋转而不是换一张图：方向向量按进度转过去，中间能看到箭头
+            // 扫过侧面，比「啪」地一下换个朝向柔和得多。
+            TrayKind::TrayMore => {
+                let (dx, dy) =
+                    flyout::Slide::from_position(&bar.position).arrow(false);
+                let angle = dy.atan2(dx)
+                    + std::f32::consts::PI * state.tray_flip();
+                icon::chevron_dir(
+                    canvas,
+                    icon_rect,
+                    (angle.cos(), angle.sin()),
+                    color,
+                )
+            }
         }
     }
 }
@@ -532,35 +622,49 @@ fn draw_island(canvas: &mut Canvas, tokens: &Tokens, rect: Rect, radius: f32) {
     widget::glass(canvas, rect, radius, tokens.surface);
 }
 
-/// 岛屿投影：只画在轮廓之外，不会盖住表面本体。
-fn draw_shadow(canvas: &mut Canvas, tokens: &Tokens, rect: Rect, radius: f32) {
-    let shadow = Elevation::standard().level(2);
-    canvas.soft_shadow(
-        rect,
-        radius_all(radius),
-        shadow.blur,
-        shadow.offset_y,
-        tokens.shadow_color(shadow),
-    );
+/// 浮层卡片：岛屿底板上再描一圈 1px 的轮廓。
+///
+/// 浮层落在深色窗口上时，实心底板与窗口底色只差一档，轮廓看不出来，眼睛
+/// 会拿「里面第一行图标」当浮层的上缘，于是状态栏底下那 3px 的距离被看成
+/// 十几像素的空档。描边把卡片上缘画实，浮层离状态栏多远就一眼能量出来。
+fn draw_card(canvas: &mut Canvas, tokens: &Tokens, rect: Rect, radius: f32) {
+    widget::outlined(canvas, rect, radius, tokens, tokens.surface);
 }
 
-/// 右岛：电池图标 + 百分比。
+/// 岛屿投影：只画在轮廓之外，不会盖住表面本体。
+fn draw_shadow(canvas: &mut Canvas, tokens: &Tokens, rect: Rect, radius: f32) {
+    widget::shadow(canvas, rect, radius, tokens, 2);
+}
+
+/// 末端组的电量：电池图标 + 百分比。
+///
+/// 横排时两者并排，竖排时上下叠放——竖条只有一格宽，并排放不下。
+#[allow(clippy::too_many_arguments)]
 fn draw_battery(
     canvas: &mut Canvas,
     text: &mut TextEngine,
     tokens: &Tokens,
     area: Rect,
+    axis: Axis,
     scale: TypeScale,
     battery: Battery,
     label: &str,
 ) {
     let color = battery_color(tokens, battery);
-    let icon_rect = Rect::new(
-        area.x,
-        area.center_y() - ICON_SIZE * 0.5,
-        ICON_SIZE,
-        ICON_SIZE,
-    );
+    let battery_slot = ink_slot(icon::BATTERY_INK);
+    // 电池是横的：画布按墨迹高度反算后居中，墨迹右边缘正好接上百分比。
+    let icon_rect = match axis {
+        Axis::Horizontal => ink_box(
+            icon::BATTERY_INK,
+            area.x + battery_slot * 0.5,
+            area.center_y(),
+        ),
+        Axis::Vertical => ink_box(
+            icon::BATTERY_INK,
+            area.center_x(),
+            area.y + battery_slot * 0.5,
+        ),
+    };
     icon::battery(
         canvas,
         icon_rect,
@@ -568,25 +672,27 @@ fn draw_battery(
         battery.charging,
         color,
     );
-    let label_w = text.measure(label, scale.label_small);
-    let label_rect =
-        Rect::new(icon_rect.right() + ICON_GAP, area.y, label_w, area.h);
-    text.draw_centered(canvas, label, label_rect, scale.label_small, color);
-}
-
-/// 胶囊文字：名字为空时退回序号，保证每个工作区都有可见标识。
-///
-/// 有名字的工作区直接借用状态里的字符串，只有需要序号时才分配，
-/// 这样每帧最多只多出几条短 `String`，不会把所有名字都克隆一遍。
-fn workspace_labels(workspaces: &[WorkspaceInfo]) -> Vec<Cow<'_, str>> {
-    workspaces
-        .iter()
-        .enumerate()
-        .map(|(index, workspace)| match workspace.name.is_empty() {
-            true => Cow::Owned((index + 1).to_string()),
-            false => Cow::Borrowed(workspace.name.as_str()),
-        })
-        .collect()
+    let label_rect = match axis {
+        Axis::Horizontal => Rect::new(
+            area.x + battery_slot + ICON_GAP,
+            area.y,
+            text.measure(label, scale.role(TypeRole::BodySmall)),
+            area.h,
+        ),
+        Axis::Vertical => Rect::new(
+            area.x,
+            icon_rect.bottom() + ICON_GAP,
+            area.w,
+            text.line_height(scale.role(TypeRole::BodySmall)),
+        ),
+    };
+    text.draw_centered(
+        canvas,
+        label,
+        label_rect,
+        scale.role(TypeRole::BodySmall),
+        color,
+    );
 }
 
 /// 充电用主色，低电量用错误色，其余用次级文字色。
@@ -624,23 +730,114 @@ fn percent_label(percent: u8) -> String {
     format!("{percent}%")
 }
 
+/// 日期区域的固定宽度，对应 `12月21日 周日`。
+///
+/// 与 [`clock_width`] 同理：数字按最宽字位算，星期取七个字里最宽的一个，
+/// 这样换一天、换一个月时中岛宽度都不会跳。
+fn date_width(text: &mut TextEngine, size: f32) -> f32 {
+    let mut digit = 0.0_f32;
+    for value in 0..=9u8 {
+        digit = digit.max(text.measure(&value.to_string(), size));
+    }
+    let month = text.measure("月", size);
+    let day = text.measure("日", size);
+    let space = text.measure(" ", size);
+    let weekday = yl_core::civil::WEEKDAYS
+        .iter()
+        .map(|week| text.measure(&format!("周{week}"), size))
+        .fold(0.0_f32, f32::max);
+    digit * 4.0 + month + day + space + weekday
+}
+
 /// 画一帧应用托盘浮层：一块表面岛屿，里面按格子摆第三方图标。
 ///
 /// 浮层表面就是岛屿本身，不画投影——投影得画在表面之外，而表面之外
 /// 会被合成器裁掉，硬画只会得到一圈脏边。
 ///
-/// 进出场走抽屉：内容画在离屏层上，再整块沿 y 轴平移，滑出表面的部分被
-/// 自然裁掉。表面尺寸与格子矩形都不动，屏幕上看到的却是整块从状态栏底下
-/// 拉下来（或推回去），命中测试只需把同一段位移减回去。
+/// 进出场走抽屉：内容画在离屏层上，再整块沿状态栏那条边的方向平移，滑出
+/// 表面的部分被自然裁掉。表面尺寸与格子矩形都不动，屏幕上看到的却是整块
+/// 从状态栏底下拉下来（或推回去），命中测试只需把同一段位移减回去。
 pub fn draw_flyout(
     frame: &mut Frame,
     bar: &BarFile,
     flyout: &Flyout,
     icons: &[tray::Icon],
 ) {
-    frame.drawer((0.0, flyout.offset()), |canvas, text, tokens| {
-        draw_flyout_content(canvas, text, tokens, bar, flyout, icons)
+    frame.drawer(flyout.offset(), |canvas, text, tokens| match &flyout.kind {
+        Kind::Tray => {
+            draw_flyout_content(canvas, text, tokens, bar, flyout, icons)
+        }
+        Kind::Window { title, .. } => {
+            draw_menu_content(canvas, text, tokens, bar, flyout, title)
+        }
     });
+}
+
+/// 窗口胶囊的右键菜单：标题 + 「关闭窗口」一行。
+///
+/// 左键点胶囊只是切换窗口，关窗收进这里：平时看不到关闭按钮，也就不会
+/// 「想切过去、手一抖却把它关了」。悬停到这一行时图标与文字一起转成错误色，
+/// 明确告诉手指这一下会关掉窗口。
+fn draw_menu_content(
+    canvas: &mut Canvas,
+    text: &mut TextEngine,
+    tokens: &Tokens,
+    bar: &BarFile,
+    flyout: &Flyout,
+    title: &str,
+) {
+    canvas.clear(Color::TRANSPARENT);
+
+    let scale = TypeScale::from_base(bar.font_size);
+    let surface = canvas.bounds();
+    draw_card(canvas, tokens, surface, widget::RADIUS);
+
+    if let Some(header) = flyout.header {
+        text.draw_ellipsized(
+            canvas,
+            title,
+            header,
+            scale.role(TypeRole::BodySmall),
+            tokens.on_surface_variant,
+        );
+    }
+
+    let Some(row) = flyout.cells.first() else {
+        return;
+    };
+    let hovered = flyout.hover == Some(0);
+    widget::hover_tint(
+        canvas,
+        *row,
+        radius_all(widget::RADIUS),
+        tokens.error,
+        flyout.feedback(0),
+        CLOSE_TINT,
+    );
+    let color = match hovered {
+        true => tokens.error,
+        false => tokens.on_surface,
+    };
+    let icon_rect = Rect::new(
+        row.x + flyout::MENU_PAD,
+        row.center_y() - flyout::MENU_ICON * 0.5,
+        flyout::MENU_ICON,
+        flyout::MENU_ICON,
+    );
+    icon::close(canvas, icon_rect, color);
+    let label = Rect::new(
+        icon_rect.right() + flyout::MENU_GAP,
+        row.y,
+        (row.right() - icon_rect.right() - flyout::MENU_GAP).max(0.0),
+        row.h,
+    );
+    text.draw_ellipsized(
+        canvas,
+        flyout::CLOSE_LABEL,
+        label,
+        scale.role(TypeRole::Body),
+        color,
+    );
 }
 
 fn draw_flyout_content(
@@ -653,9 +850,8 @@ fn draw_flyout_content(
 ) {
     canvas.clear(Color::TRANSPARENT);
 
-    let shape = Shape::from_bar(bar.island_radius, bar.chip_radius);
     let surface = canvas.bounds();
-    draw_island(canvas, tokens, surface, shape.large);
+    draw_card(canvas, tokens, surface, widget::RADIUS);
 
     // 还没有应用注册时画一句话：空表面框看起来像画错了。
     if flyout.visible.is_empty() {
@@ -664,7 +860,7 @@ fn draw_flyout_content(
             canvas,
             flyout::EMPTY_TEXT,
             surface,
-            scale.label,
+            scale.role(TypeRole::Body),
             tokens.on_surface_variant,
         );
         return;
@@ -674,7 +870,7 @@ fn draw_flyout_content(
         widget::feedback_overlay(
             canvas,
             *cell,
-            radius_all(shape.small),
+            radius_all(widget::RADIUS),
             tokens,
             flyout.feedback(index),
         );
@@ -702,11 +898,11 @@ fn draw_flyout_content(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::TITLE_GAP;
     use crate::status::{TrayItem, TrayKind};
     use yl_core::niri::Window;
     use yl_ui::config::load_bar;
     use yl_ui::MotionSpec;
+    use yl_wayland::WorkspaceInfo;
 
     fn workspace(name: &str, active: bool) -> WorkspaceInfo {
         WorkspaceInfo {
@@ -740,12 +936,33 @@ mod tests {
         let mut state = BarState::new(MotionSpec::still());
         state.clock = String::from("12:00");
         let layout = draw(&mut frame, &bar, &state);
+        // 两端岛屿各自铺底，中间留空——这是把工作区分页移出中岛后的样子。
         assert!(frame.canvas.pixel(2, 16)[3] > 0);
-        assert!(frame.canvas.pixel(200, 16)[3] > 0);
+        assert!(frame.canvas.pixel(397, 16)[3] > 0);
         assert_eq!(frame.canvas.pixel(0, 0)[3], 0);
         // 交给调用方的布局必须落在表面内，命中测试才能用。
-        assert!(layout.center.center_x() > 0.0);
-        assert!(layout.center.center_x() < 400.0);
+        assert!(layout.start.x >= 0.0);
+        assert!(layout.end.right() <= 400.0);
+        assert!(layout.start.right() <= layout.end.x);
+    }
+
+    #[test]
+    fn date_widens_the_clock_block_inside_the_island() {
+        let bar = load_bar();
+        let mut state = BarState::new(MotionSpec::still());
+        state.clock = String::from("12:00");
+
+        let mut plain = frame();
+        let narrow = draw(&mut plain, &bar, &state).clock.w;
+
+        state.date = String::from("12月21日 周日");
+        let mut dated = frame();
+        let layout = draw(&mut dated, &bar, &state);
+        // 日期与时间共用一行，时钟块至少宽出一个间距。
+        assert!(layout.clock.w >= narrow + DATE_GAP);
+        // 时钟居中：加宽只会向两侧对称长出去，不会挪进两端岛屿。
+        assert_eq!(layout.clock.center_x(), 200.0);
+        assert!(layout.clock.right() < layout.end.x);
     }
 
     #[test]
@@ -770,12 +987,16 @@ mod tests {
             },
         ]);
         let layout = draw(&mut frame, &bar, &state);
-        assert_eq!(layout.pills.len(), 2);
+        assert_eq!(layout.workspaces.len(), 2);
         assert_eq!(layout.icons.len(), 2);
-        // 胶囊、图标、时钟都必须在同一份布局里互相让位。
-        assert!(layout.pills.last().unwrap().right() <= layout.clock.x);
+        // 胶囊在起点组、图标在末端组，两组互不重叠。起点组右缘是浮点累加
+        // 出来的，留半像素容差，免得最后一位舍入把边界判成越界。
+        assert!(
+            layout.workspaces.last().unwrap().right()
+                <= layout.start.right() + 0.5
+        );
         assert!(layout.icons.last().unwrap().right() <= layout.battery.x);
-        assert!(layout.center.right() <= layout.right.x);
+        assert!(layout.start.right() <= layout.end.x);
     }
 
     #[test]
@@ -785,7 +1006,7 @@ mod tests {
         let mut state = BarState::new(MotionSpec::still());
         state.set_workspaces(vec![workspace("1", true)]);
         let layout = draw(&mut frame, &bar, &state);
-        let pill = layout.pills[0];
+        let pill = layout.workspaces[0];
         let center = frame
             .canvas
             .pixel(pill.center_x() as u32, pill.center_y() as u32);
@@ -793,7 +1014,45 @@ mod tests {
     }
 
     #[test]
-    fn windows_paint_chips_beside_the_title() {
+    fn idle_pills_are_shorter_than_the_active_one() {
+        let bar = load_bar();
+        let mut frame = frame();
+        let mut state = BarState::new(MotionSpec::still());
+        state.set_workspaces(vec![
+            workspace("1", true),
+            workspace("2", false),
+            workspace("3", false),
+        ]);
+        let layout = draw(&mut frame, &bar, &state);
+        let active = layout.workspaces[0];
+        for pill in &layout.workspaces[1..] {
+            assert!(
+                pill.w < active.w,
+                "未选中胶囊 {} 不该比选中胶囊 {} 长",
+                pill.w,
+                active.w
+            );
+            // 未选中胶囊是横向的：宽度必须大于高度，不能缩成一个竖点。
+            assert!(pill.w > pill.h, "未选中胶囊应保持横向形态");
+            // 只比选中项短三分之一左右，不是缩成一小截。
+            let ratio = pill.w / active.w;
+            assert!(
+                (ratio - 2.0 / 3.0).abs() < 0.02,
+                "未选中胶囊应为选中项的 2/3 长，实际 {ratio}"
+            );
+        }
+        // 胶囊高度与状态图标的墨迹同高。
+        assert_eq!(active.h, PILL_CROSS);
+        // 未选中胶囊也要铺一层底色：没有文字的短胶囊全靠形状被看见。
+        let idle = layout.workspaces[1];
+        let center = frame
+            .canvas
+            .pixel(idle.center_x() as u32, idle.center_y() as u32);
+        assert!(center[3] > 0, "未选中胶囊必须有不透明底色");
+    }
+
+    #[test]
+    fn windows_paint_chips_after_the_start_button() {
         let bar = load_bar();
         let mut frame = frame();
         let mut state = BarState::new(MotionSpec::still());
@@ -805,7 +1064,8 @@ mod tests {
         // 400 宽的测试表面放不下两个胶囊时按聚焦项截取，至少得留下一个。
         assert!(!layout.windows.is_empty());
         assert_eq!(layout.window_start, 0);
-        assert_eq!(layout.windows[0].x, layout.title.right() + TITLE_GAP);
+        // 胶囊排在开始按钮之后，不再挨着标题文字。
+        assert!(layout.windows[0].x >= layout.start_icon.right());
         // 聚焦不再铺底色（那会把状态栏的表面盖成一块实心灰），改由
         // 图标配色表达；胶囊中心一定落在图标笔画或首字母上，像素非透明即可。
         let focused = layout.windows[0];
@@ -813,29 +1073,30 @@ mod tests {
             .canvas
             .pixel(focused.center_x() as u32, focused.center_y() as u32);
         assert!(pixel[3] > 0, "聚焦窗口胶囊必须有不透明底色");
-        assert!(layout.left.right() <= layout.center.x);
+        assert!(layout.windows.last().unwrap().right() <= layout.start.right());
     }
 
     #[test]
-    fn hovering_the_close_button_tints_that_corner() {
+    fn hovering_a_window_chip_tints_it() {
         let bar = load_bar();
         let mut state = BarState::new(MotionSpec::still());
         state.set_windows(vec![window(1, "code", true)]);
 
         let mut plain = frame();
         let layout = draw(&mut plain, &bar, &state);
-        let close = layout.window_close[0];
-        // 取关闭按钮底板上、图标笔画之外的一点：只有悬停底色会改变它。
-        let probe = (close.x + 1.5, close.center_y());
+        let chip = layout.windows[0];
+        // 取胶囊右缘内侧、竖直中线上的点：胶囊是整圆角，靠角落的点落在
+        // 圆角之外；中线上的点一定在胶囊里，又在居中图标之外。
+        let probe = (chip.right() - 3.0, chip.center_y());
         let before = plain.canvas.pixel(probe.0 as u32, probe.1 as u32);
 
-        state.set_hover(Some(Region::WindowClose(0)));
+        state.set_hover(Some(Region::Window(0)));
         state.sync(std::time::Instant::now());
         let mut hovered = frame();
         let layout = draw(&mut hovered, &bar, &state);
         let after = hovered.canvas.pixel(probe.0 as u32, probe.1 as u32);
         assert_eq!(layout.windows.len(), 1);
-        assert_ne!(before, after, "悬停关闭按钮必须画出错误色底板");
+        assert_ne!(before, after, "悬停窗口胶囊必须画出高亮底色");
     }
 
     #[test]
@@ -854,7 +1115,9 @@ mod tests {
         let cell = layout.icons[0];
         // 取图标下沿外、悬停方块之内的点：图标本身画不到这里，只有悬停底色
         // 会改变它，正好能区分「方块跟着悬停长出来」和「图标自己的笔画」。
-        let probe = (cell.center_x(), cell.center_y() + 9.5);
+        // 方块边长是「图标 + 6」，表面还要按 `margin_top` 的小数部分内缩半
+        // 像素，所以取样点离中心留一点余量，别贴着方块下沿。
+        let probe = (cell.center_x(), cell.center_y() + 7.5);
         let before = plain.canvas.pixel(probe.0 as u32, probe.1 as u32);
 
         state.set_hover(Some(Region::Tray(0)));
@@ -878,15 +1141,16 @@ mod tests {
         let bar = load_bar();
         let mut text = yl_ui::text_engine_for(&bar.font);
         let scale = TypeScale::from_base(bar.font_size);
-        let sample = clock_width(&mut text, true, scale.label);
+        let sample = clock_width(&mut text, true, scale.role(TypeRole::Body));
         for clock in ["01:02:03", "11:11:11", "19:48:59", "00:00:00"] {
             assert!(
-                text.measure(clock, scale.label) <= sample + 0.01,
+                text.measure(clock, scale.role(TypeRole::Body))
+                    <= sample + 0.01,
                 "{clock} 比预留宽度还宽"
             );
         }
         // 秒开与秒关两种格式各有一套宽度，后者明显更窄。
-        let short = clock_width(&mut text, false, scale.label);
+        let short = clock_width(&mut text, false, scale.role(TypeRole::Body));
         assert!(short < sample);
     }
 }

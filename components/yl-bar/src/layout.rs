@@ -1,86 +1,99 @@
-//! 三段式状态栏的几何：左、中、右三块内容矩形，纯计算不碰画布。
+//! 状态栏的几何：沿主轴分成「起始组」「时钟」「末端组」三块内容矩形，纯计算不碰画布。
 //!
-//! 中岛里再切一刀：工作区胶囊在前、时钟在后；右岛里再切一刀：托盘图标在前、
-//! 电池在后；左岛同样一切两段：应用标题在前、已打开窗口的胶囊在后。所有子
-//! 矩形都算在这里，绘制与命中测试共用同一份结果。
+//! 横向（顶 / 底）时起始组贴左、末端组贴右，时钟居中；竖向（左 / 右）时起始组
+//! 贴上、末端组贴下，时钟居中。起始组里依次是「开始按钮 → 工作区胶囊 → 窗口
+//! 胶囊」，末端组里依次是「状态图标 → 电量」。时钟单独占中段：读数在屏幕正中，
+//! 视线不必往角落找，两端各一组也让中段互不挤压。
+//!
+//! 所有子矩形都算在这里，绘制与命中测试共用同一份结果。
 
 use yl_ui::geom::Rect;
 use yl_ui::Spacing;
 
-/// 岛屿之间的最小间隙。
+/// 两组之间的最小间隙。
 pub const ISLAND_GAP: f32 = 6.0;
-/// 岛屿内左右留白，与卡片内边距同档。
+/// 组内沿主轴方向的留白，与卡片内边距同档。
 pub const ISLAND_PAD: f32 = Spacing::standard().card_pad();
 /// 工作区胶囊之间的间隙。
 pub const PILL_GAP: f32 = 4.0;
-/// 工作区胶囊内左右留白。
+/// 工作区胶囊内沿主轴方向的留白。
 pub const PILL_PAD: f32 = 8.0;
-/// 工作区胶囊与时钟之间的间隙。
-pub const CLOCK_GAP: f32 = 10.0;
-/// 标题与窗口胶囊之间的间隙。
+/// 开始按钮与后面内容之间的间隙。
 pub const TITLE_GAP: f32 = 10.0;
-/// 窗口胶囊里关闭按钮的边长。
-pub const CLOSE_SIZE: f32 = 12.0;
-/// 应用图标与关闭按钮之间的间隙。
-pub const CLOSE_GAP: f32 = 4.0;
-/// 关闭按钮命中区向外扩出的量：按钮本身只有 12 像素，不放大很难点中。
-const CLOSE_HIT_PAD: f32 = 3.0;
-/// 左岛最多占表面宽度的比例：再宽就会挤到中岛。
-const LEFT_SHARE: f32 = 0.40;
+/// 起始组里工作区胶囊最多占的份额，剩下的留给窗口胶囊。
+const PILL_SHARE: f32 = 0.75;
 /// 托盘图标之间的间隙。
 pub const TRAY_GAP: f32 = 10.0;
-/// 胶囊高度占状态栏高度的比例：比岛屿略矮，形成内嵌的层次。
-const PILL_HEIGHT_SHARE: f32 = 0.72;
-/// 胶囊高度的上下限，避免状态栏过矮时胶囊糊成一团。
-const PILL_HEIGHT_MIN: f32 = 18.0;
-const PILL_HEIGHT_MAX: f32 = 30.0;
-
-/// 一帧里各段的自然宽度，由绘制层按文本实测后传进来。
+/// 胶囊横截尺寸占状态栏横截尺寸的比例：比整条略矮，形成内嵌的层次。
+const PILL_CROSS_SHARE: f32 = 0.72;
+/// 胶囊横截尺寸的上下限，避免状态栏过窄时胶囊糊成一团。
+const PILL_CROSS_MIN: f32 = 18.0;
+const PILL_CROSS_MAX: f32 = 30.0;
+/// 工作区胶囊的横截尺寸。
 ///
-/// 几何只吃宽度，不关心内容是什么，因此可以脱离字体引擎单独测试。
+/// 状态图标的墨迹统一高 13px（16px 外框里的安全区），胶囊是实心块，比
+/// 描边图标显眼，所以直接取墨迹高度：两者视觉上一样高，胶囊不会显得更粗。
+/// 未选中胶囊按 2/3 缩短后仍有约 19px 宽，明显是横的。
+pub const PILL_CROSS: f32 = 13.0;
+
+/// 主轴方向：横向条（顶 / 底）与竖向条（左 / 右）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+impl Axis {
+    pub fn is_vertical(self) -> bool {
+        matches!(self, Axis::Vertical)
+    }
+}
+
+/// 一帧里各段的自然长度，由绘制层按文本实测后传进来。
+///
+/// 几何只吃长度，不关心内容是什么，因此可以脱离字体引擎单独测试。
 #[derive(Clone, Copy, Debug)]
 pub struct Content<'a> {
-    pub title_w: f32,
+    /// 开始按钮占的长度。
+    pub start_w: f32,
     pub clock_w: f32,
-    /// 每个工作区胶囊的宽度。
+    /// 每个工作区胶囊的长度。
     pub pills: &'a [f32],
-    /// 每个窗口胶囊的宽度。
+    /// 每个窗口胶囊的长度。
     pub windows: &'a [f32],
-    /// 每个托盘图标的宽度。
+    /// 每个托盘图标的长度。
     pub icons: &'a [f32],
     pub battery_w: f32,
-    /// 当前激活的工作区下标：放不下时以它为中心截取窗口。
+    /// 当前激活的工作区下标：放不下时以它为中心截取。
     pub focus: usize,
-    /// 当前聚焦的窗口下标：左岛放不下时同样以它为中心截取。
+    /// 当前聚焦的窗口下标：放不下时同样以它为中心截取。
     pub window_focus: usize,
 }
 
 /// 一帧状态栏的布局结果。
 ///
-/// `left` / `center` / `right` 是**内容**矩形，左右已经让出内边距；
-/// 岛屿背景由 [`island_rect`] 反推，整条式背景直接用 [`surface`](Self::surface)。
+/// `start` / `end` 是**内容**矩形，沿主轴两端已经让出内边距；组背景由
+/// [`island_rect`] 反推，整条式背景直接用 [`surface`](Self::surface)。
 #[derive(Clone, Debug, PartialEq)]
 pub struct BarLayout {
     pub surface: Rect,
-    /// 左岛内容：标题加窗口胶囊的合框。
-    pub left: Rect,
-    /// 左岛里的标题部分。
-    pub title: Rect,
-    /// 中岛内容：工作区胶囊加时钟的合框。
-    pub center: Rect,
-    /// 中岛里的时钟部分；没有工作区时与 `center` 重合。
+    pub axis: Axis,
+    /// 起始组内容：开始按钮、工作区胶囊、窗口胶囊的合框。
+    pub start: Rect,
+    /// 起始组里的开始按钮。
+    pub start_icon: Rect,
+    /// 末端组内容：状态图标与电量的合框。
+    pub end: Rect,
+    /// 居中的时钟；读数的宽窄变化只影响它自己，不挪动两端内容。
     pub clock: Rect,
-    pub right: Rect,
-    /// 右岛里的电池部分；托盘图标全部排布在它左侧。
+    /// 末端组里的电量；没有电池时宽度为 0。
     pub battery: Rect,
     /// 工作区胶囊，按显示顺序排列。
-    pub pills: Vec<Rect>,
+    pub workspaces: Vec<Rect>,
     /// 第一个胶囊对应的工作区下标；胶囊过多时前面会被截掉。
-    pub pill_start: usize,
+    pub workspace_start: usize,
     /// 窗口胶囊，按显示顺序排列。
     pub windows: Vec<Rect>,
-    /// 每个窗口胶囊右侧的关闭按钮，与 `windows` 一一对应。
-    pub window_close: Vec<Rect>,
     /// 第一个胶囊对应的窗口下标；放不下时前面会被截掉。
     pub window_start: usize,
     /// 托盘图标，按模块顺序排列。
@@ -88,110 +101,229 @@ pub struct BarLayout {
 }
 
 impl BarLayout {
-    /// 按内容宽度排布三段：左右贴边、中间居中，中岛不与两侧重叠。
-    pub fn compute(surface: Rect, pad: f32, content: Content<'_>) -> Self {
+    /// 按位置排布两组：起始组贴主轴起点、末端组贴主轴终点，中间留白。
+    pub fn compute(
+        surface: Rect,
+        pad: f32,
+        axis: Axis,
+        content: Content<'_>,
+    ) -> Self {
+        match axis {
+            Axis::Horizontal => Self::horizontal(surface, pad, content),
+            Axis::Vertical => Self::vertical(surface, pad, content),
+        }
+    }
+
+    fn horizontal(surface: Rect, pad: f32, content: Content<'_>) -> Self {
+        // 末端组：状态图标 → 电量，右缘贴住表面。时钟不在这组里，它单独居中。
         let icons_w = row_width(content.icons, TRAY_GAP);
-        // 图标与电量之间才需要间隙：没有电量时右岛就只剩一排图标。
         let icons_gap = gap_for(
-            content.icons.is_empty() || content.battery_w == 0.0,
+            content.icons.is_empty() || content.battery_w <= 0.0,
             TRAY_GAP,
         );
-        let right_w = icons_w + icons_gap + content.battery_w;
-        let right = Rect::new(
-            surface.right() - pad - right_w,
+        let end_w = icons_w + icons_gap + content.battery_w;
+        let end = Rect::new(
+            surface.right() - pad - end_w,
             surface.y,
-            right_w,
+            end_w,
             surface.h,
         );
 
-        // 左岛：标题在前、窗口胶囊在后，总宽封顶在 LEFT_SHARE，
-        // 免得窗口一多就把中岛挤走。
-        let windows_gap = gap_for(content.windows.is_empty(), TITLE_GAP);
-        let budget =
-            (surface.w * LEFT_SHARE - content.title_w - windows_gap).max(0.0);
+        // 时钟钉在整条正中：读数的宽窄变化只会让它自己变长变短，不会挪位置。
+        let clock = Rect::new(
+            surface.center_x() - content.clock_w * 0.5,
+            surface.y,
+            content.clock_w,
+            surface.h,
+        );
+
+        // 起始组：开始按钮 → 工作区 → 窗口，可用长度到时钟岛的左缘为止
+        // （两侧各让出组内边距，中间再留一道组间隙），放不下就截断。
+        let available =
+            (clock.x - pad * 2.0 - ISLAND_GAP - (surface.x + pad)).max(0.0);
+        let pill_budget = ((available - content.start_w) * PILL_SHARE).max(0.0);
+        let (workspace_start, workspaces) =
+            fit_pills(content.pills, pill_budget, content.focus);
+        let workspaces_w = row_width(&workspaces, PILL_GAP);
+        let windows_budget = (available
+            - content.start_w
+            - gap_for(workspaces.is_empty(), TITLE_GAP)
+            - workspaces_w
+            - gap_for(content.windows.is_empty(), TITLE_GAP))
+        .max(0.0);
         let (window_start, windows) =
-            fit_pills(content.windows, budget, content.window_focus);
+            fit_pills(content.windows, windows_budget, content.window_focus);
         let windows_w = row_width(&windows, PILL_GAP);
-        let left_w = content.title_w
+        let start_w = content.start_w
+            + gap_for(workspaces.is_empty(), TITLE_GAP)
+            + workspaces_w
             + gap_for(windows.is_empty(), TITLE_GAP)
             + windows_w;
-        let left = Rect::new(surface.x + pad, surface.y, left_w, surface.h);
-        let title = Rect::new(left.x, left.y, content.title_w, left.h);
+        let start = Rect::new(surface.x + pad, surface.y, start_w, surface.h);
+        let start_icon = Rect::new(start.x, start.y, content.start_w, start.h);
 
-        // 中岛可用宽度：两侧岛屿之外，各留一份间隙。
-        let available = right.x - left.right() - ISLAND_GAP * 2.0;
-        let (pill_start, pills) = fit_pills(
-            content.pills,
-            available - content.clock_w - CLOCK_GAP,
-            content.focus,
-        );
-        let pills_w = row_width(&pills, PILL_GAP);
-        let clock_gap = gap_for(pills.is_empty(), CLOCK_GAP);
-        let center_w = pills_w + clock_gap + content.clock_w;
-        let center = center_rect(surface, center_w, left.right(), right.x);
-
-        let pill_h = (surface.h * PILL_HEIGHT_SHARE)
-            .clamp(PILL_HEIGHT_MIN, PILL_HEIGHT_MAX);
-        let pill_y = center.y + (center.h - pill_h) * 0.5;
-        let mut pills_rects = Vec::with_capacity(pills.len());
-        let mut x = center.x;
-        for width in &pills {
-            pills_rects.push(Rect::new(x, pill_y, *width, pill_h));
-            x += *width + PILL_GAP;
+        let chip_cross = cross_size(surface);
+        let pill_y = start.y + (start.h - PILL_CROSS) * 0.5;
+        let chip_y = start.y + (start.h - chip_cross) * 0.5;
+        let mut cursor = start_icon.right();
+        let mut workspace_rects = Vec::with_capacity(workspaces.len());
+        if !workspaces.is_empty() {
+            cursor += TITLE_GAP;
+            for width in &workspaces {
+                workspace_rects
+                    .push(Rect::new(cursor, pill_y, *width, PILL_CROSS));
+                cursor += *width + PILL_GAP;
+            }
+            cursor -= PILL_GAP;
         }
-
-        let clock = Rect::new(
-            center.x + pills_w + clock_gap,
-            center.y,
-            content.clock_w,
-            center.h,
-        );
-
         let mut windows_rects = Vec::with_capacity(windows.len());
-        let mut close_rects = Vec::with_capacity(windows.len());
-        let mut x = title.right() + gap_for(windows.is_empty(), TITLE_GAP);
-        let close_side = CLOSE_SIZE.min(pill_h - 6.0).max(1.0);
-        for width in &windows {
-            let rect = Rect::new(x, pill_y, *width, pill_h);
-            windows_rects.push(rect);
-            close_rects.push(Rect::new(
-                rect.right() - PILL_PAD - close_side,
-                rect.center_y() - close_side * 0.5,
-                close_side,
-                close_side,
-            ));
-            x += *width + PILL_GAP;
+        if !windows.is_empty() {
+            cursor += TITLE_GAP;
+            for width in &windows {
+                windows_rects
+                    .push(Rect::new(cursor, chip_y, *width, chip_cross));
+                cursor += *width + PILL_GAP;
+            }
         }
 
         let mut icons_rects = Vec::with_capacity(content.icons.len());
-        let mut x = right.x;
+        let mut x = end.x;
         for width in content.icons {
-            icons_rects.push(Rect::new(x, right.y, *width, right.h));
+            icons_rects.push(Rect::new(x, end.y, *width, end.h));
             x += *width + TRAY_GAP;
         }
         let battery = Rect::new(
-            right.x + icons_w + icons_gap,
-            right.y,
+            end.x + icons_w + icons_gap,
+            end.y,
             content.battery_w,
-            right.h,
+            end.h,
         );
 
         Self {
             surface,
-            left,
-            title,
-            center,
+            axis: Axis::Horizontal,
+            start,
+            start_icon,
+            end,
             clock,
-            right,
             battery,
-            pills: pills_rects,
-            pill_start,
+            workspaces: workspace_rects,
+            workspace_start,
             windows: windows_rects,
-            window_close: close_rects,
             window_start,
             icons: icons_rects,
         }
     }
+
+    fn vertical(surface: Rect, pad: f32, content: Content<'_>) -> Self {
+        // 末端组贴下：状态图标 → 电量，从下往上排。时钟不在这组里。
+        let icons_h = row_width(content.icons, TRAY_GAP);
+        let icons_gap = gap_for(
+            content.icons.is_empty() || content.battery_w <= 0.0,
+            TRAY_GAP,
+        );
+        let end_h = icons_h + icons_gap + content.battery_w;
+        let end = Rect::new(
+            surface.x,
+            surface.bottom() - pad - end_h,
+            surface.w,
+            end_h,
+        );
+
+        // 时钟钉在整列正中，上下留白对称，读数的长短变化不会让它挪位置。
+        let clock = Rect::new(
+            surface.x,
+            surface.center_y() - content.clock_w * 0.5,
+            surface.w,
+            content.clock_w,
+        );
+
+        // 起始组可用高度到时钟岛的上缘为止（两侧各让出组内边距，
+        // 中间再留一道组间隙）。
+        let available =
+            (clock.y - pad * 2.0 - ISLAND_GAP - (surface.y + pad)).max(0.0);
+        let pill_budget = ((available - content.start_w) * PILL_SHARE).max(0.0);
+        let (workspace_start, workspaces) =
+            fit_pills(content.pills, pill_budget, content.focus);
+        let workspaces_h = row_width(&workspaces, PILL_GAP);
+        let windows_budget = (available
+            - content.start_w
+            - gap_for(workspaces.is_empty(), TITLE_GAP)
+            - workspaces_h
+            - gap_for(content.windows.is_empty(), TITLE_GAP))
+        .max(0.0);
+        let (window_start, windows) =
+            fit_pills(content.windows, windows_budget, content.window_focus);
+        let windows_h = row_width(&windows, PILL_GAP);
+        let start_h = content.start_w
+            + gap_for(workspaces.is_empty(), TITLE_GAP)
+            + workspaces_h
+            + gap_for(windows.is_empty(), TITLE_GAP)
+            + windows_h;
+        let start = Rect::new(surface.x, surface.y + pad, surface.w, start_h);
+        let start_icon = Rect::new(start.x, start.y, start.w, content.start_w);
+
+        let chip_cross = cross_size(surface);
+        let pill_x = surface.x + (surface.w - PILL_CROSS) * 0.5;
+        let chip_x = surface.x + (surface.w - chip_cross) * 0.5;
+        let mut cursor = start_icon.bottom();
+        let mut workspace_rects = Vec::with_capacity(workspaces.len());
+        if !workspaces.is_empty() {
+            cursor += TITLE_GAP;
+            for height in &workspaces {
+                workspace_rects
+                    .push(Rect::new(pill_x, cursor, PILL_CROSS, *height));
+                cursor += *height + PILL_GAP;
+            }
+            cursor -= PILL_GAP;
+        }
+        let mut windows_rects = Vec::with_capacity(windows.len());
+        if !windows.is_empty() {
+            cursor += TITLE_GAP;
+            for height in &windows {
+                windows_rects
+                    .push(Rect::new(chip_x, cursor, chip_cross, *height));
+                cursor += *height + PILL_GAP;
+            }
+        }
+
+        let mut icons_rects = Vec::with_capacity(content.icons.len());
+        let mut y = end.y;
+        for height in content.icons {
+            icons_rects.push(Rect::new(chip_x, y, chip_cross, *height));
+            y += *height + TRAY_GAP;
+        }
+        let battery = Rect::new(
+            chip_x,
+            end.y + icons_h + icons_gap,
+            chip_cross,
+            content.battery_w,
+        );
+
+        Self {
+            surface,
+            axis: Axis::Vertical,
+            start,
+            start_icon,
+            end,
+            clock,
+            battery,
+            workspaces: workspace_rects,
+            workspace_start,
+            windows: windows_rects,
+            window_start,
+            icons: icons_rects,
+        }
+    }
+}
+
+/// 胶囊的横截尺寸：横向条里是高度，竖向条里是宽度。
+///
+/// 取两条边里较短的那条，横竖两种排布共用同一套比例。工作区胶囊的长短也按
+/// 它换算，横竖切换时同一段胶囊的比例才不会变。
+pub fn cross_size(surface: Rect) -> f32 {
+    let cross = surface.w.min(surface.h);
+    (cross * PILL_CROSS_SHARE).clamp(PILL_CROSS_MIN, PILL_CROSS_MAX)
 }
 
 /// 状态栏上可点击的区域。
@@ -200,46 +332,32 @@ impl BarLayout {
 /// 因此不会出现「看得到高亮但点不动」的错位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Region {
-    /// 左岛：应用标题，点击唤起启动器。
-    Title,
-    /// 左岛的窗口胶囊，点击聚焦该窗口。
+    /// 起始组的开始按钮，点击唤起开始菜单。
+    Start,
+    /// 起始组的窗口胶囊，点击聚焦该窗口、右键弹出关闭菜单。
     Window(usize),
-    /// 窗口胶囊右侧的关闭按钮，点击关闭该窗口。
-    WindowClose(usize),
-    /// 中岛的工作区胶囊，点击切换工作区。
+    /// 起始组的工作区胶囊，点击切换工作区。
     Workspace(usize),
-    /// 中岛的时钟，点击唤起日历。
+    /// 居中的时钟，点击唤起日历。
     Clock,
-    /// 右岛的托盘图标，点击唤起快捷设置。
+    /// 末端组的状态图标，点击唤起对应面板。
     Tray(usize),
-    /// 右岛的电量，点击唤起快捷设置。
+    /// 末端组的电量，点击唤起快捷设置。
     Battery,
 }
 
 /// 命中某个区域。
 ///
-/// 胶囊与图标落在岛屿内部，必须先判，否则会被岛屿整体吞掉。
+/// 胶囊与图标落在组内部，必须先判，否则会被组整体吞掉。
 pub fn hit(layout: &BarLayout, pad: f32, x: f32, y: f32) -> Option<Region> {
-    // 关闭按钮压在胶囊内部，必须先判，否则永远只会命中整块胶囊。
-    for (index, rect) in layout.window_close.iter().enumerate() {
-        let target = Rect::new(
-            rect.x - CLOSE_HIT_PAD,
-            rect.y - CLOSE_HIT_PAD,
-            rect.w + CLOSE_HIT_PAD * 2.0,
-            rect.h + CLOSE_HIT_PAD * 2.0,
-        );
-        if target.contains(x, y) {
-            return Some(Region::WindowClose(layout.window_start + index));
-        }
-    }
     for (index, rect) in layout.windows.iter().enumerate() {
         if rect.contains(x, y) {
             return Some(Region::Window(layout.window_start + index));
         }
     }
-    for (index, rect) in layout.pills.iter().enumerate() {
+    for (index, rect) in layout.workspaces.iter().enumerate() {
         if rect.contains(x, y) {
-            return Some(Region::Workspace(layout.pill_start + index));
+            return Some(Region::Workspace(layout.workspace_start + index));
         }
     }
     for (index, rect) in layout.icons.iter().enumerate() {
@@ -247,26 +365,40 @@ pub fn hit(layout: &BarLayout, pad: f32, x: f32, y: f32) -> Option<Region> {
             return Some(Region::Tray(index));
         }
     }
-    if island_rect(layout.left, pad).contains(x, y) {
-        Some(Region::Title)
-    } else if island_rect(layout.center, pad).contains(x, y) {
-        Some(Region::Clock)
-    } else if layout.right.w > 0.0
-        && island_rect(layout.right, pad).contains(x, y)
+    if layout.battery.w > 0.0
+        && layout.battery.h > 0.0
+        && layout.battery.contains(x, y)
     {
-        // 右岛一个图标都没有时整块不画，也就不该可点。
-        Some(Region::Battery)
+        return Some(Region::Battery);
+    }
+    if island_rect(layout.start_icon, pad, layout.axis).contains(x, y) {
+        Some(Region::Start)
+    } else if island_rect(layout.clock, pad, layout.axis).contains(x, y) {
+        Some(Region::Clock)
     } else {
         None
     }
 }
 
-/// 内容矩形向左右各扩出一份内边距，得到岛屿背景。
-pub fn island_rect(content: Rect, pad: f32) -> Rect {
-    Rect::new(content.x - pad, content.y, content.w + pad * 2.0, content.h)
+/// 内容矩形沿主轴两端各扩出一份内边距，得到组背景。
+pub fn island_rect(content: Rect, pad: f32, axis: Axis) -> Rect {
+    match axis {
+        Axis::Horizontal => Rect::new(
+            content.x - pad,
+            content.y,
+            content.w + pad * 2.0,
+            content.h,
+        ),
+        Axis::Vertical => Rect::new(
+            content.x,
+            content.y - pad,
+            content.w,
+            content.h + pad * 2.0,
+        ),
+    }
 }
 
-/// 一排子项的总宽：各宽度之和加上项间间隙。
+/// 一排子项的总长：各长度之和加上项间间隙。
 fn row_width(widths: &[f32], gap: f32) -> f32 {
     let sum: f32 = widths.iter().sum();
     match widths.is_empty() {
@@ -283,10 +415,10 @@ fn gap_for(empty: bool, gap: f32) -> f32 {
     }
 }
 
-/// 按可用宽度截取胶囊窗口，返回（起始下标，各胶囊宽度）。
+/// 按可用长度截取胶囊窗口，返回（起始下标，各胶囊长度）。
 ///
 /// 全部放得下就整排显示；放不下时以激活项为中心向两侧扩张，保证当前
-/// 工作区一定看得见，剩下的宁可少显示也不挤进右岛。
+/// 工作区一定看得见，剩下的宁可少显示也不挤进末端组。
 fn fit_pills(widths: &[f32], max: f32, focus: usize) -> (usize, Vec<f32>) {
     if widths.is_empty() {
         return (0, Vec::new());
@@ -296,7 +428,7 @@ fn fit_pills(widths: &[f32], max: f32, focus: usize) -> (usize, Vec<f32>) {
     }
     let focus = focus.min(widths.len() - 1);
     if widths[focus] > max {
-        // 连一个胶囊都放不下时干脆不显示，免得压到右岛。
+        // 连一个胶囊都放不下时干脆不显示，免得压到末端组。
         return (0, Vec::new());
     }
     let mut start = focus;
@@ -327,23 +459,6 @@ fn fit_pills(widths: &[f32], max: f32, focus: usize) -> (usize, Vec<f32>) {
     (start, widths[start..end].to_vec())
 }
 
-/// 中岛尽量居中；空间不够时贴住左岛，保证间隙不被吃掉。
-fn center_rect(
-    surface: Rect,
-    width: f32,
-    left_edge: f32,
-    right_edge: f32,
-) -> Rect {
-    let ideal = surface.x + (surface.w - width) * 0.5;
-    let min_x = left_edge + ISLAND_GAP;
-    let max_x = right_edge - ISLAND_GAP - width;
-    let x = match max_x >= min_x {
-        true => ideal.clamp(min_x, max_x),
-        false => min_x,
-    };
-    Rect::new(x, surface.y, width, surface.h)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,7 +472,7 @@ mod tests {
         icons: &'static [f32],
     ) -> Content<'static> {
         Content {
-            title_w: 60.0,
+            start_w: 24.0,
             clock_w: 50.0,
             pills,
             windows: &[],
@@ -369,77 +484,94 @@ mod tests {
     }
 
     fn plain() -> BarLayout {
-        BarLayout::compute(surface(), 12.0, content(&[], &[]))
+        BarLayout::compute(surface(), 12.0, Axis::Horizontal, content(&[], &[]))
     }
 
-    /// 宽屏表面：左岛额度够放两个窗口胶囊。
+    /// 宽屏表面：起始组额度够放两个窗口胶囊。
     fn wide_surface() -> Rect {
         Rect::new(0.0, 0.0, 800.0, 32.0)
     }
 
-    /// 窗口胶囊的实际宽度：两段内边距 + 图标 + 关闭按钮。
+    /// 竖向表面：38 宽、1000 高。
+    fn tall_surface() -> Rect {
+        Rect::new(0.0, 0.0, 38.0, 1000.0)
+    }
+
+    /// 窗口胶囊的实际长度：两段内边距 + 图标。
     fn chip() -> f32 {
-        PILL_PAD * 2.0 + 18.0 + CLOSE_GAP + CLOSE_SIZE
+        PILL_PAD * 2.0 + 18.0
     }
 
     /// 胶囊里图标那一格的中心。
-    ///
-    /// 关闭按钮占住胶囊右端，胶囊正中落在两者之间的间隙上，命中测试会先
-    /// 命中关闭按钮，所以点图标要往左偏一点。
     fn icon_center(rect: Rect) -> (f32, f32) {
-        (rect.x + PILL_PAD + 9.0, rect.center_y())
+        (rect.center_x(), rect.center_y())
     }
 
     #[test]
-    fn center_is_centered_when_there_is_room() {
+    fn start_group_is_flush_left_and_end_group_flush_right() {
         let layout = plain();
-        assert_eq!(layout.center.center_x(), 200.0);
-    }
-
-    #[test]
-    fn islands_stay_flush_with_edges() {
-        let layout = plain();
-        assert_eq!(island_rect(layout.left, 12.0).x, 0.0);
-        assert_eq!(island_rect(layout.right, 12.0).right(), 400.0);
-    }
-
-    #[test]
-    fn hit_maps_islands_to_regions() {
-        let layout = plain();
-        let left = island_rect(layout.left, 12.0);
+        assert_eq!(island_rect(layout.start, 12.0, Axis::Horizontal).x, 0.0);
         assert_eq!(
-            hit(&layout, 12.0, left.center_x(), left.center_y()),
-            Some(Region::Title)
+            island_rect(layout.end, 12.0, Axis::Horizontal).right(),
+            400.0
         );
-        let center = island_rect(layout.center, 12.0);
+        assert_eq!(layout.start_icon.x, layout.start.x);
+        // 中间留白：起始组不越过末端组的左缘。
+        assert!(layout.start.right() <= layout.end.x - ISLAND_GAP);
+    }
+
+    #[test]
+    fn hit_maps_groups_to_regions() {
+        let layout = plain();
+        let start = island_rect(layout.start_icon, 12.0, Axis::Horizontal);
         assert_eq!(
-            hit(&layout, 12.0, center.center_x(), center.center_y()),
+            hit(&layout, 12.0, start.center_x(), start.center_y()),
+            Some(Region::Start)
+        );
+        let clock = island_rect(layout.clock, 12.0, Axis::Horizontal);
+        assert_eq!(
+            hit(&layout, 12.0, clock.center_x(), clock.center_y()),
             Some(Region::Clock)
         );
-        let right = island_rect(layout.right, 12.0);
+        let battery = layout.battery;
         assert_eq!(
-            hit(&layout, 12.0, right.center_x(), right.center_y()),
+            hit(&layout, 12.0, battery.center_x(), battery.center_y()),
             Some(Region::Battery)
         );
         // 表面之外不命中任何区域。
         assert_eq!(hit(&layout, 12.0, 200.0, -1.0), None);
+        // 起始岛与中岛之间的空白也不该可点。
+        let start_island =
+            island_rect(layout.start_icon, 12.0, Axis::Horizontal);
+        let clock_island = island_rect(layout.clock, 12.0, Axis::Horizontal);
+        let middle = (start_island.right() + clock_island.x) * 0.5;
+        assert_eq!(hit(&layout, 12.0, middle, 16.0), None);
     }
 
     #[test]
-    fn pills_sit_inside_center_and_are_hittable() {
-        let layout =
-            BarLayout::compute(surface(), 12.0, content(&[24.0, 24.0], &[]));
-        assert_eq!(layout.pills.len(), 2);
-        assert_eq!(layout.pills[0].x, layout.center.x);
-        assert_eq!(layout.pills[1].x, layout.pills[0].right() + PILL_GAP);
-        // 胶囊必须整块落在中岛内容框内。
-        assert!(layout.pills[1].right() <= layout.clock.x);
+    fn pills_sit_inside_the_start_group_and_are_hittable() {
+        let layout = BarLayout::compute(
+            surface(),
+            12.0,
+            Axis::Horizontal,
+            content(&[24.0, 24.0], &[]),
+        );
+        assert_eq!(layout.workspaces.len(), 2);
+        assert_eq!(
+            layout.workspaces[0].x,
+            layout.start_icon.right() + TITLE_GAP
+        );
+        assert_eq!(
+            layout.workspaces[1].x,
+            layout.workspaces[0].right() + PILL_GAP
+        );
+        assert!(layout.workspaces[1].right() <= layout.start.right());
         assert_eq!(
             hit(
                 &layout,
                 12.0,
-                layout.pills[0].center_x(),
-                layout.pills[0].center_y()
+                layout.workspaces[0].center_x(),
+                layout.workspaces[0].center_y()
             ),
             Some(Region::Workspace(0))
         );
@@ -447,22 +579,23 @@ mod tests {
             hit(
                 &layout,
                 12.0,
-                layout.pills[1].center_x(),
-                layout.pills[1].center_y()
+                layout.workspaces[1].center_x(),
+                layout.workspaces[1].center_y()
             ),
             Some(Region::Workspace(1))
         );
     }
 
     #[test]
-    fn pills_are_truncated_instead_of_pushing_into_right_island() {
-        // 可用宽度远小于 12 个胶囊，只能留前面几个。
+    fn pills_are_truncated_instead_of_pushing_into_the_end_group() {
+        // 可用长度远小于 12 个胶囊，只能留一部分。
         let widths = [40.0; 12];
         let layout = BarLayout::compute(
             surface(),
             12.0,
+            Axis::Horizontal,
             Content {
-                title_w: 120.0,
+                start_w: 24.0,
                 clock_w: 50.0,
                 pills: &widths,
                 windows: &[],
@@ -472,10 +605,10 @@ mod tests {
                 window_focus: 0,
             },
         );
-        assert!(layout.pills.len() < widths.len());
-        assert!(layout.center.right() <= layout.right.x - ISLAND_GAP);
-        for pill in &layout.pills {
-            assert!(pill.right() <= layout.center.right());
+        assert!(layout.workspaces.len() < widths.len());
+        assert!(layout.start.right() <= layout.end.x - ISLAND_GAP);
+        for pill in &layout.workspaces {
+            assert!(pill.right() <= layout.start.right());
         }
     }
 
@@ -485,8 +618,9 @@ mod tests {
         let layout = BarLayout::compute(
             surface(),
             12.0,
+            Axis::Horizontal,
             Content {
-                title_w: 120.0,
+                start_w: 24.0,
                 clock_w: 50.0,
                 pills: &widths,
                 windows: &[],
@@ -496,11 +630,11 @@ mod tests {
                 window_focus: 0,
             },
         );
-        assert!(layout.pill_start > 0);
+        assert!(layout.workspace_start > 0);
         // 激活项必须落在窗口内，并且整块可点。
-        assert!(layout.pill_start <= 11);
-        assert!(11 < layout.pill_start + layout.pills.len());
-        let last = layout.pills.last().unwrap();
+        assert!(layout.workspace_start <= 11);
+        assert!(11 < layout.workspace_start + layout.workspaces.len());
+        let last = layout.workspaces.last().unwrap();
         assert_eq!(
             hit(&layout, 12.0, last.center_x(), last.center_y()),
             Some(Region::Workspace(11))
@@ -508,11 +642,15 @@ mod tests {
     }
 
     #[test]
-    fn icons_sit_left_of_battery() {
-        let layout =
-            BarLayout::compute(surface(), 12.0, content(&[], &[16.0, 16.0]));
+    fn icons_sit_between_end_edge_and_battery() {
+        let layout = BarLayout::compute(
+            surface(),
+            12.0,
+            Axis::Horizontal,
+            content(&[], &[16.0, 16.0]),
+        );
         assert_eq!(layout.icons.len(), 2);
-        assert_eq!(layout.icons[0].x, layout.right.x);
+        assert_eq!(layout.icons[0].x, layout.end.x);
         assert_eq!(layout.icons[1].x, layout.icons[0].right() + TRAY_GAP);
         assert_eq!(layout.battery.x, layout.icons[1].right() + TRAY_GAP);
         assert_eq!(
@@ -524,6 +662,8 @@ mod tests {
             ),
             Some(Region::Tray(0))
         );
+        // 时钟钉在整条正中，读数宽度变化不会让它左右挪。
+        assert_eq!(layout.clock.center_x(), surface().center_x());
     }
 
     #[test]
@@ -531,8 +671,9 @@ mod tests {
         let layout = BarLayout::compute(
             surface(),
             12.0,
+            Axis::Horizontal,
             Content {
-                title_w: 60.0,
+                start_w: 24.0,
                 clock_w: 50.0,
                 pills: &[],
                 windows: &[],
@@ -542,39 +683,25 @@ mod tests {
                 window_focus: 0,
             },
         );
-        assert_eq!(layout.right.w, 16.0);
         assert_eq!(layout.battery.w, 0.0);
-    }
-
-    #[test]
-    fn empty_right_island_is_not_hittable() {
-        let layout = BarLayout::compute(
-            surface(),
-            12.0,
-            Content {
-                title_w: 60.0,
-                clock_w: 50.0,
-                pills: &[],
-                windows: &[],
-                icons: &[],
-                battery_w: 0.0,
-                focus: 0,
-                window_focus: 0,
-            },
+        // 没有电量时末端组只剩图标，右缘仍贴住表面。
+        assert_eq!(
+            island_rect(layout.end, 12.0, Axis::Horizontal).right(),
+            400.0
         );
-        assert_eq!(layout.right.w, 0.0);
-        assert_eq!(hit(&layout, 12.0, 396.0, 16.0), None);
+        assert_eq!(layout.icons[0].right(), layout.end.right());
     }
 
     #[test]
-    fn windows_sit_right_of_title_and_are_hittable() {
+    fn windows_sit_right_of_pills_and_are_hittable() {
         let layout = BarLayout::compute(
             wide_surface(),
             12.0,
+            Axis::Horizontal,
             Content {
-                title_w: 60.0,
+                start_w: 24.0,
                 clock_w: 50.0,
-                pills: &[],
+                pills: &[24.0],
                 windows: &[chip(), chip()],
                 icons: &[],
                 battery_w: 60.0,
@@ -583,20 +710,25 @@ mod tests {
             },
         );
         assert_eq!(layout.windows.len(), 2);
-        assert_eq!(layout.title.x, layout.left.x);
-        assert_eq!(layout.windows[0].x, layout.title.right() + TITLE_GAP);
+        assert_eq!(
+            layout.windows[0].x,
+            layout.workspaces[0].right() + TITLE_GAP
+        );
         assert_eq!(layout.windows[1].x, layout.windows[0].right() + PILL_GAP);
         let (x, y) = icon_center(layout.windows[1]);
         assert_eq!(hit(&layout, 12.0, x, y), Some(Region::Window(1)));
     }
 
     #[test]
-    fn close_button_sits_inside_the_chip_and_is_hittable() {
+    fn window_chip_is_one_hittable_cell() {
+        // 胶囊里不再有独立的关闭按钮：整块都是「切换窗口」的命中区，
+        // 右端那一点也是，点下去只会聚焦，不会误关。
         let layout = BarLayout::compute(
             wide_surface(),
             12.0,
+            Axis::Horizontal,
             Content {
-                title_w: 60.0,
+                start_w: 24.0,
                 clock_w: 50.0,
                 pills: &[],
                 windows: &[chip(), chip()],
@@ -606,28 +738,23 @@ mod tests {
                 window_focus: 0,
             },
         );
-        assert_eq!(layout.window_close.len(), layout.windows.len());
-        for (close, window) in layout.window_close.iter().zip(&layout.windows) {
-            // 关闭按钮必须整块落在胶囊里，否则会盖到下一格或左岛边缘。
-            assert!(close.right() <= window.right());
-            assert!(close.x >= window.x + PILL_PAD + 18.0);
-        }
-        let close = layout.window_close[1];
+        let window = layout.windows[1];
         assert_eq!(
-            hit(&layout, 12.0, close.center_x(), close.center_y()),
-            Some(Region::WindowClose(1))
+            hit(&layout, 12.0, window.right() - 1.0, window.center_y()),
+            Some(Region::Window(1))
         );
     }
 
     #[test]
-    fn windows_never_squeeze_the_center_island() {
-        // 十六个窗口远超左岛额度，必须截断而不是把中岛挤到右边。
+    fn windows_never_squeeze_the_end_group() {
+        // 十六个窗口远超起始组额度，必须截断而不是把末端组挤走。
         let widths = [chip(); 16];
         let layout = BarLayout::compute(
             surface(),
             12.0,
+            Axis::Horizontal,
             Content {
-                title_w: 60.0,
+                start_w: 24.0,
                 clock_w: 50.0,
                 pills: &[24.0, 24.0],
                 windows: &widths,
@@ -638,11 +765,10 @@ mod tests {
             },
         );
         assert!(layout.windows.len() < widths.len());
-        assert!(layout.left.right() <= layout.center.x - ISLAND_GAP);
+        assert!(layout.start.right() <= layout.end.x - ISLAND_GAP);
         for rect in &layout.windows {
-            assert!(rect.right() <= layout.left.right());
+            assert!(rect.right() <= layout.start.right());
         }
-        assert!(layout.center.right() <= layout.right.x - ISLAND_GAP);
     }
 
     #[test]
@@ -651,8 +777,9 @@ mod tests {
         let layout = BarLayout::compute(
             surface(),
             12.0,
+            Axis::Horizontal,
             Content {
-                title_w: 60.0,
+                start_w: 24.0,
                 clock_w: 50.0,
                 pills: &[],
                 windows: &widths,
@@ -670,22 +797,110 @@ mod tests {
     }
 
     #[test]
-    fn center_keeps_gap_to_side_islands() {
+    fn vertical_stacks_modules_along_the_tall_axis() {
         let layout = BarLayout::compute(
-            surface(),
+            tall_surface(),
             12.0,
+            Axis::Vertical,
             Content {
-                title_w: 170.0,
+                start_w: 24.0,
                 clock_w: 60.0,
-                pills: &[],
-                windows: &[],
-                icons: &[],
-                battery_w: 60.0,
+                pills: &[24.0, 24.0],
+                windows: &[27.0],
+                icons: &[16.0, 16.0],
+                battery_w: 34.0,
                 focus: 0,
                 window_focus: 0,
             },
         );
-        assert_eq!(layout.center.x, layout.left.right() + ISLAND_GAP);
-        assert!(layout.center.right() <= layout.right.x - ISLAND_GAP);
+        assert_eq!(layout.axis, Axis::Vertical);
+        // 起始组贴顶，末端组贴底。
+        assert_eq!(layout.start.y, 12.0);
+        assert_eq!(layout.end.bottom(), 1000.0 - 12.0);
+        // 竖排：开始按钮在最上，工作区依次往下，窗口再往下。
+        assert_eq!(layout.start_icon.y, layout.start.y);
+        assert_eq!(
+            layout.workspaces[0].y,
+            layout.start_icon.bottom() + TITLE_GAP
+        );
+        assert_eq!(
+            layout.windows[0].y,
+            layout.workspaces[1].bottom() + TITLE_GAP
+        );
+        // 竖条里的窗口胶囊只有一格，整格都是命中区。
+        let (x, y) =
+            (layout.windows[0].center_x(), layout.windows[0].center_y());
+        assert_eq!(hit(&layout, 12.0, x, y), Some(Region::Window(0)));
+        // 图标与电量落在末端组里；时钟单独居中，不再贴着末端组。
+        assert_eq!(layout.icons[0].y, layout.end.y);
+        assert_eq!(layout.battery.y, layout.icons[1].bottom() + TRAY_GAP);
+        assert_eq!(layout.clock.center_y(), tall_surface().center_y());
+        assert!(layout.clock.bottom() < layout.end.y);
+        for rect in &layout.icons {
+            assert_eq!(rect.w, cross_size(tall_surface()));
+        }
+        for rect in &layout.workspaces {
+            assert_eq!(rect.w, PILL_CROSS);
+        }
+    }
+
+    #[test]
+    fn vertical_hit_maps_cells_to_regions() {
+        let layout = BarLayout::compute(
+            tall_surface(),
+            12.0,
+            Axis::Vertical,
+            Content {
+                start_w: 24.0,
+                clock_w: 60.0,
+                pills: &[24.0],
+                windows: &[],
+                icons: &[16.0],
+                battery_w: 34.0,
+                focus: 0,
+                window_focus: 0,
+            },
+        );
+        let icon = layout.icons[0];
+        assert_eq!(
+            hit(&layout, 12.0, icon.center_x(), icon.center_y()),
+            Some(Region::Tray(0))
+        );
+        let pill = layout.workspaces[0];
+        assert_eq!(
+            hit(&layout, 12.0, pill.center_x(), pill.center_y()),
+            Some(Region::Workspace(0))
+        );
+        let start = island_rect(layout.start_icon, 12.0, Axis::Vertical);
+        assert_eq!(
+            hit(&layout, 12.0, start.center_x(), start.center_y()),
+            Some(Region::Start)
+        );
+        let clock = island_rect(layout.clock, 12.0, Axis::Vertical);
+        assert_eq!(
+            hit(&layout, 12.0, clock.center_x(), clock.center_y()),
+            Some(Region::Clock)
+        );
+    }
+
+    #[test]
+    fn vertical_keeps_a_gap_between_groups() {
+        let layout = BarLayout::compute(
+            tall_surface(),
+            12.0,
+            Axis::Vertical,
+            Content {
+                start_w: 24.0,
+                clock_w: 60.0,
+                pills: &[24.0; 12],
+                windows: &[],
+                icons: &[16.0; 6],
+                battery_w: 34.0,
+                focus: 0,
+                window_focus: 0,
+            },
+        );
+        assert!(layout.start.bottom() <= layout.end.y - ISLAND_GAP);
+        assert!(layout.workspaces.len() < 12);
     }
 }

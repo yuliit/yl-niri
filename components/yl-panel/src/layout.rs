@@ -127,14 +127,22 @@ pub const START_AVATAR: f32 = 32.0;
 /// 底栏右侧电源按钮边长。
 pub const START_POWER: f32 = 36.0;
 
-/// 内容区左上角在表面里的位置：投影边距 + 外内边距。
-pub const ORIGIN: f32 = SHADOW + PAD;
+/// 表面顶部留给投影的边距。
+///
+/// 面板是从状态栏底下挂出来的浮层：顶缘贴着状态栏，两者之间只有那一档
+/// 窗口间距，没有地方再让投影。表面顶缘就是面板本体顶缘，投影只往两侧和
+/// 下面投，往上那一圈裁在表面之外，不会把本体往下推。
+pub const SHADOW_TOP: f32 = 0.0;
+/// 内容区左上角在表面里的横坐标：投影边距 + 外内边距。
+pub const ORIGIN_X: f32 = SHADOW + PAD;
+/// 内容区左上角在表面里的纵坐标：顶部投影边距 + 外内边距。
+pub const ORIGIN_Y: f32 = SHADOW_TOP + PAD;
 /// 内容区宽度。
 pub const INNER: f32 = (WIDTH as f32) - PAD * 2.0;
 
 /// 搜索框。
 pub const fn search_rect() -> Rect {
-    Rect::new(ORIGIN, ORIGIN, INNER, SEARCH_H)
+    Rect::new(ORIGIN_X, ORIGIN_Y, INNER, SEARCH_H)
 }
 
 /// 表面宽度：面板本体 + 两侧投影边距。
@@ -170,7 +178,7 @@ pub fn height(panel: &Panel) -> u32 {
         },
         View::Start => start_height(),
     };
-    (SHADOW * 2.0 + PAD * 2.0 + content).ceil() as u32
+    (SHADOW_TOP + SHADOW + PAD * 2.0 + content).ceil() as u32
 }
 
 fn list_height() -> f32 {
@@ -202,8 +210,8 @@ pub fn power_rows() -> Vec<Rect> {
     (0..3)
         .map(|index| {
             Rect::new(
-                ORIGIN,
-                ORIGIN + index as f32 * (POWER_ROW_H + GAP),
+                ORIGIN_X,
+                ORIGIN_Y + index as f32 * (POWER_ROW_H + GAP),
                 INNER,
                 POWER_ROW_H,
             )
@@ -215,7 +223,7 @@ pub fn power_rows() -> Vec<Rect> {
 pub fn power_notice() -> Rect {
     let rows = power_rows();
     let last = rows[rows.len() - 1];
-    Rect::new(ORIGIN, last.bottom() + GAP, INNER, QUICK_NOTICE_H)
+    Rect::new(ORIGIN_X, last.bottom() + GAP, INNER, QUICK_NOTICE_H)
 }
 
 /// 壁纸菜单高度：一行一种风格 + 说明行。
@@ -237,8 +245,8 @@ pub fn wall_rows(count: usize) -> Vec<Rect> {
     (0..count)
         .map(|index| {
             Rect::new(
-                ORIGIN,
-                ORIGIN + index as f32 * (WALL_ROW_H + GAP),
+                ORIGIN_X,
+                ORIGIN_Y + index as f32 * (WALL_ROW_H + GAP),
                 INNER,
                 WALL_ROW_H,
             )
@@ -250,7 +258,7 @@ pub fn wall_rows(count: usize) -> Vec<Rect> {
 pub fn wall_notice() -> Rect {
     let rows = wall_rows(wall_row_count());
     let last = rows[rows.len() - 1];
-    Rect::new(ORIGIN, last.bottom() + GAP, INNER, QUICK_NOTICE_H)
+    Rect::new(ORIGIN_X, last.bottom() + GAP, INNER, QUICK_NOTICE_H)
 }
 
 /// 网络视图高度：`count` 块网卡的行 + 说明行。
@@ -271,8 +279,8 @@ pub fn net_rows(count: usize) -> Vec<Rect> {
     (0..net_row_count(count))
         .map(|index| {
             Rect::new(
-                ORIGIN,
-                ORIGIN + index as f32 * (NET_ROW_H + GAP),
+                ORIGIN_X,
+                ORIGIN_Y + index as f32 * (NET_ROW_H + GAP),
                 INNER,
                 NET_ROW_H,
             )
@@ -284,7 +292,7 @@ pub fn net_rows(count: usize) -> Vec<Rect> {
 pub fn net_notice(count: usize) -> Rect {
     let rows = net_rows(count);
     let last = rows[rows.len() - 1];
-    Rect::new(ORIGIN, last.bottom() + GAP, INNER, QUICK_NOTICE_H)
+    Rect::new(ORIGIN_X, last.bottom() + GAP, INNER, QUICK_NOTICE_H)
 }
 
 /// IP 设置页高度：信息卡片 + 分配方式分段 + 字段行 + 说明行。
@@ -305,21 +313,23 @@ fn net_form_height(mode: IpMode) -> f32 {
 
 /// IP 设置页顶部的网卡信息卡片。
 pub fn net_form_head() -> Rect {
-    Rect::new(ORIGIN, ORIGIN, INNER, NET_HEAD_H)
+    Rect::new(ORIGIN_X, ORIGIN_Y, INNER, NET_HEAD_H)
 }
 
 /// 分配方式分段控件的整块矩形。
 pub fn net_form_segment() -> Rect {
-    Rect::new(ORIGIN, ORIGIN + NET_HEAD_H + GAP, INNER, NET_SEG_H)
+    Rect::new(ORIGIN_X, ORIGIN_Y + NET_HEAD_H + GAP, INNER, NET_SEG_H)
 }
 
 /// 分段控件里两段的矩形，左「自动」右「手动」。
+///
+/// 与 [`yl_ui::widget::segmented`] 内部的选中块算法一致：先在轨道内缩
+/// 一档留白，再等分，文字因此永远落在高亮块正中。
 pub fn net_segment_cells() -> [Rect; 2] {
-    let seg = net_form_segment();
-    let half = seg.w / 2.0;
+    let inner = net_form_segment().shrink(yl_ui::widget::SEGMENT_PAD);
     [
-        Rect::new(seg.x, seg.y, half, seg.h),
-        Rect::new(seg.x + half, seg.y, half, seg.h),
+        yl_ui::widget::segment_rect(inner, 0, 2),
+        yl_ui::widget::segment_rect(inner, 1, 2),
     ]
 }
 
@@ -336,7 +346,7 @@ pub fn net_form_rows(mode: IpMode) -> Vec<Rect> {
         .map(|(index, _)| match index {
             0 => seg,
             _ => Rect::new(
-                ORIGIN,
+                ORIGIN_X,
                 first + (index - 1) as f32 * (NET_FIELD_H + GAP),
                 INNER,
                 NET_FIELD_H,
@@ -349,7 +359,7 @@ pub fn net_form_rows(mode: IpMode) -> Vec<Rect> {
 pub fn net_form_notice(mode: IpMode) -> Rect {
     let rows = net_form_rows(mode);
     let last = rows[rows.len() - 1];
-    Rect::new(ORIGIN, last.bottom() + GAP, INNER, QUICK_NOTICE_H)
+    Rect::new(ORIGIN_X, last.bottom() + GAP, INNER, QUICK_NOTICE_H)
 }
 
 /// WiFi 列表高度：可见热点行 + 说明行。
@@ -370,8 +380,8 @@ pub fn wifi_rows(count: usize) -> Vec<Rect> {
     (0..wifi_row_count(count))
         .map(|index| {
             Rect::new(
-                ORIGIN,
-                ORIGIN + index as f32 * (WIFI_ROW_H + GAP),
+                ORIGIN_X,
+                ORIGIN_Y + index as f32 * (WIFI_ROW_H + GAP),
                 INNER,
                 WIFI_ROW_H,
             )
@@ -383,7 +393,7 @@ pub fn wifi_rows(count: usize) -> Vec<Rect> {
 pub fn wifi_notice(count: usize) -> Rect {
     let rows = wifi_rows(count);
     let last = rows[rows.len() - 1];
-    Rect::new(ORIGIN, last.bottom() + GAP, INNER, QUICK_NOTICE_H)
+    Rect::new(ORIGIN_X, last.bottom() + GAP, INNER, QUICK_NOTICE_H)
 }
 
 /// WiFi 密码表单高度：热点名行 + 密码行 + 说明行。
@@ -393,14 +403,14 @@ fn wifi_form_height() -> f32 {
 
 /// 密码表单顶部的热点名行。
 pub fn wifi_form_head() -> Rect {
-    Rect::new(ORIGIN, ORIGIN, INNER, WIFI_HEAD_H)
+    Rect::new(ORIGIN_X, ORIGIN_Y, INNER, WIFI_HEAD_H)
 }
 
 /// 密码表单的输入行，只有一行。
 pub fn wifi_form_rows() -> Vec<Rect> {
     vec![Rect::new(
-        ORIGIN,
-        ORIGIN + WIFI_HEAD_H + GAP,
+        ORIGIN_X,
+        ORIGIN_Y + WIFI_HEAD_H + GAP,
         INNER,
         NET_FIELD_H,
     )]
@@ -410,7 +420,7 @@ pub fn wifi_form_rows() -> Vec<Rect> {
 pub fn wifi_form_notice() -> Rect {
     let rows = wifi_form_rows();
     let last = rows[rows.len() - 1];
-    Rect::new(ORIGIN, last.bottom() + GAP, INNER, QUICK_NOTICE_H)
+    Rect::new(ORIGIN_X, last.bottom() + GAP, INNER, QUICK_NOTICE_H)
 }
 
 /// 结果行的矩形，按可见条数截断。
@@ -419,7 +429,7 @@ pub fn wifi_form_notice() -> Rect {
 /// 才是连续滚动。半行状态下顶端会多露出半条被裁掉的行，因此多排一行，由
 /// 绘制层按列表区裁掉露头的部分。
 pub fn result_rows(count: usize, scroll: f32) -> Vec<Rect> {
-    rows_at(ORIGIN + SEARCH_H + GAP, count, scroll, VISIBLE_ROWS)
+    rows_at(ORIGIN_Y + SEARCH_H + GAP, count, scroll, VISIBLE_ROWS)
 }
 
 /// 从 `top` 起铺一串半行偏移的结果行，一屏最多 `visible` 行。
@@ -438,7 +448,7 @@ fn rows_at(top: f32, count: usize, scroll: f32, visible: usize) -> Vec<Rect> {
     (0..shown.min(cap))
         .map(|index| {
             Rect::new(
-                ORIGIN,
+                ORIGIN_X,
                 top + index as f32 * ROW_H - shift * ROW_H,
                 INNER,
                 ROW_H,
@@ -450,14 +460,14 @@ fn rows_at(top: f32, count: usize, scroll: f32, visible: usize) -> Vec<Rect> {
 /// 底部提示条，固定在面板底端。
 pub fn footer_rect() -> Rect {
     let h = list_height();
-    Rect::new(ORIGIN, ORIGIN + h - FOOTER_H, INNER, FOOTER_H)
+    Rect::new(ORIGIN_X, ORIGIN_Y + h - FOOTER_H, INNER, FOOTER_H)
 }
 
 /// 列表区（搜索框之下、提示条之上），空状态与结果行都排在这块里。
 pub fn empty_area() -> Rect {
     Rect::new(
-        ORIGIN,
-        ORIGIN + SEARCH_H + GAP,
+        ORIGIN_X,
+        ORIGIN_Y + SEARCH_H + GAP,
         INNER,
         VISIBLE_ROWS as f32 * ROW_H,
     )
@@ -465,12 +475,12 @@ pub fn empty_area() -> Rect {
 
 /// 开始菜单的搜索框，钉在面板顶端。
 pub fn start_search_rect() -> Rect {
-    Rect::new(ORIGIN, ORIGIN, INNER, SEARCH_H)
+    Rect::new(ORIGIN_X, ORIGIN_Y, INNER, SEARCH_H)
 }
 
 /// 开始菜单的分区标题（「已固定」或「搜索结果」）。
 pub fn start_head_rect() -> Rect {
-    Rect::new(ORIGIN, ORIGIN + SEARCH_H + GAP, INNER, START_HEAD_H)
+    Rect::new(ORIGIN_X, ORIGIN_Y + SEARCH_H + GAP, INNER, START_HEAD_H)
 }
 
 /// 开始菜单的网格 / 结果列表区。
@@ -479,8 +489,8 @@ pub fn start_head_rect() -> Rect {
 /// 切换时只有内容变，面板边界不动。
 pub fn start_body_rect() -> Rect {
     Rect::new(
-        ORIGIN,
-        ORIGIN + SEARCH_H + GAP + START_HEAD_H + GAP,
+        ORIGIN_X,
+        ORIGIN_Y + SEARCH_H + GAP + START_HEAD_H + GAP,
         INNER,
         START_BODY_H,
     )
@@ -489,7 +499,7 @@ pub fn start_body_rect() -> Rect {
 /// 开始菜单底栏：左边用户名，右边电源按钮。
 pub fn start_footer_rect() -> Rect {
     let h = start_height();
-    Rect::new(ORIGIN, ORIGIN + h - START_FOOTER_H, INNER, START_FOOTER_H)
+    Rect::new(ORIGIN_X, ORIGIN_Y + h - START_FOOTER_H, INNER, START_FOOTER_H)
 }
 
 /// 底栏左侧的头像。
@@ -540,7 +550,7 @@ pub fn start_tiles(count: usize, page: f32) -> Vec<Rect> {
             let row = index / START_COLS;
             let col = index % START_COLS;
             Rect::new(
-                ORIGIN + col as f32 * (width + GAP),
+                ORIGIN_X + col as f32 * (width + GAP),
                 top + row as f32 * (START_TILE_H + GAP)
                     - shift * (START_TILE_H + GAP),
                 width,
@@ -567,7 +577,7 @@ pub fn start_power_rows() -> Vec<Rect> {
     (0..3)
         .map(|index| {
             Rect::new(
-                ORIGIN,
+                ORIGIN_X,
                 top + index as f32 * (START_POWER_ROW_H + GAP),
                 INNER,
                 START_POWER_ROW_H,
@@ -616,12 +626,12 @@ pub fn wifi_area(count: usize) -> Rect {
 /// 快捷设置磁贴。
 pub fn tiles() -> Vec<Rect> {
     let tile_w = (INNER - (TILE_COLS as f32 - 1.0) * GAP) / TILE_COLS as f32;
-    let top = ORIGIN;
+    let top = ORIGIN_Y;
     let mut out = Vec::with_capacity(TILE_COLS * 2);
     for row in 0..2 {
         for col in 0..TILE_COLS {
             out.push(Rect::new(
-                ORIGIN + col as f32 * (tile_w + GAP),
+                ORIGIN_X + col as f32 * (tile_w + GAP),
                 top + row as f32 * (TILE_H + GAP),
                 tile_w,
                 TILE_H,
@@ -635,7 +645,7 @@ pub fn tiles() -> Vec<Rect> {
 pub fn quick_notice() -> Rect {
     let tiles = tiles();
     let last = tiles[tiles.len() - 1];
-    Rect::new(ORIGIN, last.bottom() + GAP, INNER, QUICK_NOTICE_H)
+    Rect::new(ORIGIN_X, last.bottom() + GAP, INNER, QUICK_NOTICE_H)
 }
 
 /// 音量视图的两行：输出在前，麦克风在后。
@@ -643,8 +653,8 @@ pub fn audio_rows() -> Vec<Rect> {
     (0..2)
         .map(|index| {
             Rect::new(
-                ORIGIN,
-                ORIGIN + index as f32 * (AUDIO_ROW_H + GAP),
+                ORIGIN_X,
+                ORIGIN_Y + index as f32 * (AUDIO_ROW_H + GAP),
                 INNER,
                 AUDIO_ROW_H,
             )
@@ -687,12 +697,12 @@ pub fn audio_value(index: usize) -> Rect {
 pub fn audio_notice() -> Rect {
     let rows = audio_rows();
     let last = rows[rows.len() - 1];
-    Rect::new(ORIGIN, last.bottom() + GAP, INNER, QUICK_NOTICE_H)
+    Rect::new(ORIGIN_X, last.bottom() + GAP, INNER, QUICK_NOTICE_H)
 }
 
 /// 日历标题区（含左右翻页按钮）。
 pub fn cal_head() -> Rect {
-    Rect::new(ORIGIN, ORIGIN, INNER, CAL_HEAD_H)
+    Rect::new(ORIGIN_X, ORIGIN_Y, INNER, CAL_HEAD_H)
 }
 
 /// 翻页按钮：标题区右端的两个方块。
@@ -708,13 +718,13 @@ pub fn cal_buttons() -> (Rect, Rect) {
 /// 星期标题行的七个单元。
 pub fn cal_weekdays() -> Vec<(Rect, &'static str)> {
     let cell = INNER / 7.0;
-    let top = ORIGIN + CAL_HEAD_H;
+    let top = ORIGIN_Y + CAL_HEAD_H;
     WEEKDAYS
         .iter()
         .enumerate()
         .map(|(index, name)| {
             (
-                Rect::new(ORIGIN + index as f32 * cell, top, cell, CAL_WEEK_H),
+                Rect::new(ORIGIN_X + index as f32 * cell, top, cell, CAL_WEEK_H),
                 *name,
             )
         })
@@ -726,7 +736,7 @@ pub fn cal_weekdays() -> Vec<(Rect, &'static str)> {
 /// 返回 `(矩形, 日号)`，日号从 1 起。
 pub fn cal_cells(month: YearMonth) -> Vec<(Rect, u32)> {
     let cell_w = INNER / 7.0;
-    let top = ORIGIN + CAL_HEAD_H + CAL_WEEK_H;
+    let top = ORIGIN_Y + CAL_HEAD_H + CAL_WEEK_H;
     let first = month.first_weekday() as usize;
     let days = month.days();
     let mut out = Vec::with_capacity(CAL_ROWS * 7);
@@ -734,7 +744,7 @@ pub fn cal_cells(month: YearMonth) -> Vec<(Rect, u32)> {
         let row = index / 7;
         let col = index % 7;
         let rect = Rect::new(
-            ORIGIN + col as f32 * cell_w,
+            ORIGIN_X + col as f32 * cell_w,
             top + row as f32 * CAL_CELL_H,
             cell_w,
             CAL_CELL_H,
@@ -834,7 +844,7 @@ mod tests {
     #[test]
     fn tiles_fit_inside_panel() {
         for tile in tiles() {
-            assert!(tile.x >= ORIGIN - 0.01);
+            assert!(tile.x >= ORIGIN_X - 0.01);
             assert!(tile.right() <= SHADOW + WIDTH as f32 - PAD + 0.01);
         }
     }
@@ -865,7 +875,7 @@ mod tests {
         let rows = power_rows();
         assert_eq!(rows.len(), 3);
         for row in &rows {
-            assert!(row.x >= ORIGIN - 0.01);
+            assert!(row.x >= ORIGIN_X - 0.01);
             assert!(row.right() <= SHADOW + WIDTH as f32 - PAD + 0.01);
         }
         let notice = power_notice();
@@ -877,7 +887,7 @@ mod tests {
         panel.power_menu = true;
         let menu_h = height(&panel);
         assert!(menu_h < tiles_h, "{menu_h} 应小于磁贴版 {tiles_h}");
-        assert!(power_height() >= notice.bottom() - ORIGIN);
+        assert!(power_height() >= notice.bottom() - ORIGIN_Y);
     }
 
     #[test]
@@ -887,7 +897,7 @@ mod tests {
         let notice = quick_notice();
         assert!(notice.y >= last.bottom());
         assert!(notice.right() <= SHADOW + WIDTH as f32 - PAD + 0.01);
-        assert!(quick_height() >= notice.bottom() - ORIGIN);
+        assert!(quick_height() >= notice.bottom() - ORIGIN_Y);
     }
 
     #[test]
@@ -929,7 +939,7 @@ mod tests {
         // 说明行必须落在最后一行之下，且不超出面板底边。
         let notice = wifi_notice(WIFI_MAX_ROWS);
         assert!(notice.y >= rows[rows.len() - 1].bottom());
-        assert!(wifi_height(WIFI_MAX_ROWS) >= notice.bottom() - ORIGIN);
+        assert!(wifi_height(WIFI_MAX_ROWS) >= notice.bottom() - ORIGIN_Y);
     }
 
     #[test]
@@ -940,7 +950,7 @@ mod tests {
         assert!(rows[0].y >= head.bottom());
         let notice = wifi_form_notice();
         assert!(notice.y >= rows[0].bottom());
-        assert!(wifi_form_height() >= notice.bottom() - ORIGIN);
+        assert!(wifi_form_height() >= notice.bottom() - ORIGIN_Y);
     }
 
     #[test]

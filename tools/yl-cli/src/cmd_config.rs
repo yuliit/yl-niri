@@ -44,7 +44,7 @@ source = "builtin"
 path = "~/Pictures/Wallpapers/default.png"
 dir = "~/Pictures/Wallpapers"
 # 内置壁纸风格，选 "builtin" 时使用；文件模式下图片缺失也拿它兜底。
-# 可选 "aurora" / "dusk" / "grid" / "blocks" / "dune" / "mist" / "deepsea" / "rivernight" / "winter"，写 "none" 关闭。
+# 可选 "aurora" / "dusk" / "dune" / "mist" / "deepsea" / "rivernight"，写 "none" 关闭。
 generate = "aurora"
 auto_rotate = false
 rotate_minutes = 10
@@ -91,8 +91,13 @@ size = 24
 backend = "yl-bar"
 # "islands" 三段胶囊，"fullbar" 整条通栏。
 style = "islands"
+# "top" / "bottom" / "left" / "right"：顶底为横向条，左右为竖向条。
+position = "top"
 height = 38
-margin_top = 8
+# 栏与屏幕边缘的间距；收小数，1.5 表示半像素。
+margin_top = 2.0
+# 窗口、浮层与栏之间的间距，可与上面那档分开调。
+window_gap = 3.0
 margin_side = 12
 island_radius = 20
 chip_radius = 14
@@ -102,6 +107,8 @@ font = "Adwaita Sans"
 font_size = 13
 # 时钟显示到秒；只改秒时状态栏只提交时钟岛屿那一小块脏区，代价可以忽略。
 clock_seconds = true
+# 时钟左侧显示日期（12月21日 周日）。
+clock_date = true
 # "always" / "autohide" / "hidden"
 dock = "always"
 
@@ -316,6 +323,17 @@ pub fn render(dry_run: bool) -> anyhow::Result<()> {
             println!("{}", file.contents);
         }
         return Ok(());
+    }
+
+    // 采样结果与派生配置一起落盘：各组件读它来「跟随壁纸」，命令行自己渲染时
+    // 也必须把它写对，否则没有 `yld` 在跑的场景下界面会退回默认种子色。
+    match support::wallpaper_sample(&config, None) {
+        Some(sample) => {
+            if let Err(error) = yl_core::sample_state::save(sample) {
+                eprintln!("写入壁纸采样失败：{error}");
+            }
+        }
+        None => yl_core::sample_state::clear(),
     }
 
     write_all(&files)?;

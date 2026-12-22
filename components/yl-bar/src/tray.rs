@@ -576,10 +576,7 @@ mod imp {
     }
 
     fn reply(conn: &mut Conn, call: &Message, body: Vec<Value>) {
-        let mut message = Message::method_return(call.serial);
-        message.destination = call.sender.clone();
-        message.body = body;
-        let _ = conn.send(&mut message);
+        let _ = conn.send(&mut Message::reply_to(call, body));
     }
 
     fn text(value: &Value) -> Option<String> {

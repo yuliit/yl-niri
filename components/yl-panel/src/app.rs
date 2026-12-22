@@ -5,11 +5,12 @@ use std::time::Instant;
 use yl_core::audio;
 use yl_core::generated::BarFile;
 use yl_core::keymap::{self, NamedKey};
+use yl_core::proc::reap;
 use yl_ipc::transport::{dismiss, Listener};
 use yl_ipc::{Anchor, Component, ComponentRequest, Request, Response};
 use yl_ui::{
-    hit, load_bar, text_engine_for, DrawerTransition, FeedbackSet, Frame,
-    FrameUpload, MotionSpec, Shape, TextEngine, Tokens, ValueSet,
+    caret_lit, hit, load_bar, text_engine_for, DrawerTransition, FeedbackSet,
+    Frame, FrameUpload, MotionSpec, Shape, TextEngine, Tokens, ValueSet,
 };
 use yl_wayland::{
     App, Event, InputEvent, Keyboard, LayerOptions, PointerButton, SurfaceId,
@@ -33,11 +34,6 @@ const TICK_ANIM_MS: u32 = 16;
 const CLIPBOARD_LIMIT: usize = 200;
 /// 磁贴动作结果在说明行上停留的时长。
 const NOTICE_MS: u64 = 2500;
-/// 搜索框光标的闪烁间隔：亮 1 秒、灭 1 秒，每秒翻一次。
-///
-/// 原来 500ms 翻转一次，亮灭一轮只要一秒，看上去闪得太急；用户要求统一
-/// 改成 1 秒，这里就把翻转间隔本身定为 1 秒。
-const CARET_BLINK_MS: u128 = 1000;
 /// 音量视图里滚轮一格调整的百分比。
 const AUDIO_STEP: i32 = 5;
 /// 列表视图里滚轮一格滚动的行数。
@@ -423,10 +419,7 @@ impl PanelApp {
     /// 面板可见时本来就每 [`TICK_VISIBLE_MS`] 醒一次，这里只借这次唤醒算相位，
     /// 不额外增加唤醒次数。
     fn sync_caret(&mut self, now: Instant) -> bool {
-        let lit = (now.duration_since(self.shown_at).as_millis()
-            / CARET_BLINK_MS)
-            % 2
-            == 0;
+        let lit = caret_lit(now.duration_since(self.shown_at).as_millis());
         if self.panel.caret_on == lit {
             return false;
         }
@@ -2033,16 +2026,10 @@ fn main_loop() -> Result<(), String> {
                         dirty = true;
                         continue;
                     }
-                    // 左缘对齐（开始菜单）没有「右侧距离」的概念，日志里
-                    // 分开写，否则排查贴边问题时会被一个无意义的数字误导。
-                    let edge = match anchor.left {
-                        true => String::from("左缘"),
-                        false => format!("右侧 {}", anchor.right),
-                    };
                     eprintln!(
-                        "[yl-panel] 显示 {} 视图，贴靠{}，顶部 {}",
+                        "[yl-panel] 显示 {} 视图，贴靠中线 {}，顶部 {}",
                         target.name(),
-                        edge,
+                        anchor.center,
                         anchor.top
                     );
                     state.anchor = Some(anchor);
@@ -2218,7 +2205,7 @@ fn main_loop() -> Result<(), String> {
                 state.anchor
             ));
             let created =
-                create_layer(&mut app, wanted, state.anchor, keyboard)?;
+                create_layer(&mut app, &state.bar, wanted, state.anchor, keyboard)?;
             trace(format!("表面已建好：{created}"));
             surface = Some(created);
             // 新表面要重新等合成器把键盘焦点交过来。
@@ -2271,9 +2258,11 @@ fn main_loop() -> Result<(), String> {
 
 /// 建一个浮层：有锚点时贴边，没有时交给合成器居中。
 ///
-/// 贴右缘还是贴左缘由锚点决定：托盘图标那排贴右缘，开始菜单贴左缘。
+/// 横向把面板中线对准锚点记的目标中线：点哪个图标，面板就从哪个图标正
+/// 下方掉出来，和 Win11 / macOS / DMS 的状态栏弹出位置一致。
 fn create_layer(
     app: &mut App,
+    bar: &BarFile,
     height: u32,
     anchor: Option<Anchor>,
     keyboard: Keyboard,
@@ -2281,23 +2270,31 @@ fn create_layer(
     let width = layout::surface_width();
     let options = match anchor {
         Some(anchor) => {
-            let right = clamp_right(anchor, width);
-            match anchor.left {
-                true => LayerOptions::panel_at_left(
-                    width,
-                    height,
-                    anchor.screen - width as i32 - right,
-                    anchor.top,
-                ),
-                false => {
-                    LayerOptions::panel_at(width, height, right, anchor.top)
-                }
-            }
+            let left = clamp_left(anchor, width);
+            LayerOptions::panel_at_left(
+                width,
+                height,
+                left,
+                anchored_margin_top(anchor.top, bar),
+            )
         }
         None => LayerOptions::panel(width, height),
     };
     app.create_layer(&options.with_keyboard(keyboard))
         .map_err(|error| error.to_string())
+}
+
+/// 锚点给的是面板本体上缘的屏幕坐标，layer 边距却不是从屏幕顶缘量起的。
+///
+/// 状态栏报了 exclusive zone 之后，合成器先把它连同栏自己的边距一起从
+/// 可用区里切走（见 [`BarFile::usable_inset`]），再按 layer 的边距往里摆。
+/// 于是同一个 3px 边距，浮层会整体比应用窗口多缩进一整个栏厚，和状态栏
+/// 之间凭空多出一道几十像素的空档——这正是「设成 3px 却像隔了 30px」的
+/// 来源。这里把切口减掉，本体上缘才真正落在锚点要的位置。
+///
+/// 表面顶部不再为投影留白（[`layout::SHADOW_TOP`]），因此不用再补那一圈。
+fn anchored_margin_top(top: i32, bar: &BarFile) -> i32 {
+    (top - bar.usable_inset() - layout::SHADOW_TOP as i32).max(0)
 }
 
 /// 视图该用哪种键盘交互。
@@ -2311,53 +2308,42 @@ fn keyboard_for(_panel: &Panel) -> Keyboard {
     Keyboard::Exclusive
 }
 
-/// 把「距屏幕右缘的距离」夹进屏幕：面板比屏幕还宽或图标太靠左时，
-/// 宁可让面板贴住左缘，也不能让它的右半截跑到屏幕外。
+/// 把面板左缘夹进屏幕：面板比屏幕还宽或图标贴着边缘时，宁可让面板贴住
+/// 屏幕边，也不能让半截跑到屏幕外。
 ///
-/// 左缘对齐时锚点记的是面板左缘距右缘的距离，先换算成右缘距离再夹取，
-/// 两种对齐共用同一套边界判断。
-fn clamp_right(anchor: Anchor, width: u32) -> i32 {
+/// 锚点记的是目标中线，先减半个面板宽得到左缘，再夹进 `0..屏幕宽-面板宽`。
+fn clamp_left(anchor: Anchor, width: u32) -> i32 {
     let max = (anchor.screen - width as i32).max(0);
-    let right = match anchor.left {
-        true => anchor.right - width as i32,
-        false => anchor.right,
-    };
-    right.clamp(0, max)
+    (anchor.center - width as i32 / 2).clamp(0, max)
 }
 
-/// 解析命令行：位置参数是视图名，`--right/--top/--screen` 组成贴靠点，
-/// `--left` 表示改成左缘对齐。
+/// 解析命令行：位置参数是视图名，`--center/--top/--screen` 组成贴靠点。
 ///
 /// 三个数缺一不可：只给一部分算不出完整锚点，按居中处理更安全。
 fn parse_args(args: Vec<String>) -> (Option<String>, Option<Anchor>) {
     let mut view = None;
-    let mut right = None;
+    let mut center = None;
     let mut top = None;
     let mut screen = None;
-    let mut left = false;
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
-            "--right" => right = iter.next().and_then(|v| v.parse().ok()),
+            "--center" => center = iter.next().and_then(|v| v.parse().ok()),
             "--top" => top = iter.next().and_then(|v| v.parse().ok()),
             "--screen" => screen = iter.next().and_then(|v| v.parse().ok()),
-            "--left" => left = true,
             other if !other.starts_with("--") && view.is_none() => {
                 view = Some(other.to_string());
             }
             _ => {}
         }
     }
-    let anchor =
-        right
-            .zip(top)
-            .zip(screen)
-            .map(|((right, top), screen)| Anchor {
-                right,
-                top,
-                screen,
-                left,
-            });
+    let anchor = center.zip(top).zip(screen).map(|((center, top), screen)| {
+        Anchor {
+            center,
+            top,
+            screen,
+        }
+    });
     (view, anchor)
 }
 
@@ -2527,16 +2513,6 @@ fn launch(entry: &AppEntry) {
         Ok(child) => reap(child),
         Err(error) => eprintln!("[yl-panel] 启动 {} 失败：{error}", entry.name),
     }
-}
-
-/// 后台等子进程退出，把它收掉。
-///
-/// 不回收的话，关掉窗口就会在进程表里留一个 `<defunct>`，攒多了占满 PID
-/// 表。放到独立线程里等，面板本身不必为此阻塞。
-fn reap(mut child: std::process::Child) {
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
 }
 
 /// 进入某块网卡的 IP 设置页。
@@ -2728,7 +2704,7 @@ mod tests {
     #[test]
     fn args_carry_view_and_anchor() {
         let args =
-            ["quick", "--right", "40", "--top", "48", "--screen", "1920"]
+            ["quick", "--center", "960", "--top", "48", "--screen", "1920"]
                 .iter()
                 .map(|value| value.to_string())
                 .collect();
@@ -2737,32 +2713,16 @@ mod tests {
         assert_eq!(
             anchor,
             Some(Anchor {
-                right: 40,
+                center: 960,
                 top: 48,
                 screen: 1920,
-                left: false,
             })
         );
     }
 
     #[test]
-    fn left_flag_switches_the_alignment() {
-        // 开始菜单：`--left` 让面板左缘对齐标题，而不是右缘。
-        let args = [
-            "launcher", "--right", "1900", "--top", "48", "--screen", "1920",
-            "--left",
-        ]
-        .iter()
-        .map(|value| value.to_string())
-        .collect();
-        let (view, anchor) = parse_args(args);
-        assert_eq!(view.as_deref(), Some("launcher"));
-        assert!(anchor.is_some_and(|anchor| anchor.left));
-    }
-
-    #[test]
     fn incomplete_anchor_falls_back_to_centering() {
-        let args = ["launcher", "--right", "40"]
+        let args = ["launcher", "--center", "40"]
             .iter()
             .map(|value| value.to_string())
             .collect();
@@ -2772,36 +2732,45 @@ mod tests {
     }
 
     #[test]
-    fn anchor_is_clamped_inside_the_screen() {
+    fn panel_center_follows_the_icon_and_stays_on_screen() {
         let width = layout::surface_width();
+        // 中线对得上：面板左右各让出半个宽度，正好把中线压在图标中线上。
         let anchor = Anchor {
-            right: 3000,
+            center: 1400,
             top: 48,
             screen: 1920,
-            left: false,
         };
-        assert_eq!(clamp_right(anchor, width), 1920 - width as i32);
+        assert_eq!(clamp_left(anchor, width), 1400 - width as i32 / 2);
+        // 靠右的图标：夹在屏幕内，右缘贴住屏幕右缘。
         let anchor = Anchor {
-            right: -20,
+            center: 1910,
             top: 48,
             screen: 1920,
-            left: false,
         };
-        assert_eq!(clamp_right(anchor, width), 0);
+        assert_eq!(clamp_left(anchor, width), 1920 - width as i32);
+        // 开始按钮贴着左缘：夹到 0，等于左缘对齐。
+        let anchor = Anchor {
+            center: 20,
+            top: 48,
+            screen: 1920,
+        };
+        assert_eq!(clamp_left(anchor, width), 0);
     }
 
     #[test]
-    fn left_aligned_anchor_pins_the_panel_to_the_title() {
-        // 标题在屏幕左缘 8px 处：锚点记的是左缘距右缘的距离，
-        // 换算出右缘距离后正好让面板左缘落在 8px，贴住标题。
-        let width = layout::surface_width();
-        let anchor = Anchor {
-            right: 1920 - 8,
-            top: 48,
-            screen: 1920,
-            left: true,
-        };
-        assert_eq!(clamp_right(anchor, width), 1920 - 8 - width as i32);
+    fn anchored_surface_lifts_the_exclusive_zone() {
+        // 锚点说的是本体上缘的屏幕坐标；layer 边距从可用区切口量起，得把
+        // 栏切走的那一圈减掉，本体才真的落在锚点要的位置。
+        let bar = load_bar();
+        let top = bar.panel_top();
+        let margin = anchored_margin_top(top, &bar);
+        assert!(margin >= 0);
+        // 反推回去：切口 + 边距 + 顶部投影留白，正好是本体上缘。栏的边距
+        // 大到目标比切口还高时表面只能贴住切口，本体跟着落在切口上。
+        let placed = bar.usable_inset() + margin + layout::SHADOW_TOP as i32;
+        assert_eq!(placed, top.max(bar.usable_inset()));
+        // 贴着屏幕顶的任务：切口比目标还大，表面只能压到 0，别跑到屏幕外。
+        assert_eq!(anchored_margin_top(4, &bar), 0);
     }
 
     #[test]

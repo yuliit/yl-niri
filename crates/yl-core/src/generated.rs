@@ -70,9 +70,16 @@ pub struct BarModules {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BarFile {
     pub style: String,
+    /// 贴在屏幕哪一侧：`top` / `bottom` / `left` / `right`。
+    /// 老派生文件里没有这一项，缺省按顶部处理。
+    #[serde(default = "default_bar_position")]
+    pub position: String,
     pub dock: String,
     pub height: u32,
-    pub margin_top: u32,
+    pub margin_top: f64,
+    /// 窗口、浮层与栏之间的间距。老派生文件里没有这一项，缺省按 3px 处理。
+    #[serde(default = "default_window_gap")]
+    pub window_gap: f64,
     pub margin_side: u32,
     pub island_radius: u32,
     pub chip_radius: u32,
@@ -81,6 +88,9 @@ pub struct BarFile {
     pub font: String,
     pub font_size: u32,
     pub clock_seconds: bool,
+    /// 时钟旁是否显示日期。老派生文件里没有这一项，缺省按开启处理。
+    #[serde(default = "yes")]
+    pub clock_date: bool,
     pub modules: BarModules,
     pub colors: BarColors,
 }
@@ -91,10 +101,81 @@ impl BarFile {
         self.style == "islands"
     }
 
-    /// 顶部预留高度 = 高度 + 上边距，由状态栏的 exclusive zone 一次性扣掉。
-    pub fn reserved_height(&self) -> u32 {
-        self.height + self.margin_top
+    /// 竖向条（左 / 右）：模块沿竖直方向排布。
+    pub fn is_vertical(&self) -> bool {
+        matches!(self.position.as_str(), "left" | "right")
     }
+
+    /// 贴在屏幕底边：纵向排列时模块从下往上长。
+    pub fn is_bottom(&self) -> bool {
+        self.position == "bottom"
+    }
+
+    /// 贴在屏幕右缘：竖条里 `margin_side` 记的是距右缘的距离。
+    pub fn is_right(&self) -> bool {
+        self.position == "right"
+    }
+
+    /// layer-shell 的 exclusive zone 能表达的整数预留高度。
+    ///
+    /// 边距收小数（1.5px），而预留只能报整数，因此向上取整：宁可让工作区
+    /// 多让开半像素，也不能让窗口压到栏上。
+    pub fn reserved_height(&self) -> u32 {
+        self.height + self.margin_top.ceil() as u32
+    }
+
+    /// 工作区边缘的目标位置：栏到屏幕边缘一档，窗口到栏另一档。
+    ///
+    /// 栏与屏幕边缘的间距是 `margin_top`，窗口与栏的间距是 `window_gap`，
+    /// 因此从屏幕边缘算到窗口的总距离是「边距 + 厚度 + 窗口间距」。niri 的
+    /// struts 按它把工作区收回来，窗口才不会离栏空出一道 `gaps`。
+    pub fn content_top(&self) -> f64 {
+        self.height as f64 + self.margin_top + self.window_gap
+    }
+
+    /// 浮层本体上缘距屏幕顶缘的距离（像素），与栏之间的留白是 `window_gap`。
+    ///
+    /// 浮层与窗口顶缘对齐，弹出时离栏的距离和应用窗口一致。layer-shell 的
+    /// 边距只收整数，这里就近取整：浮层自己还有一圈阴影留白，半像素的差
+    /// 落在透明区域里，看不出来。
+    pub fn panel_top(&self) -> i32 {
+        self.content_top().round() as i32
+    }
+
+    /// 栏的 exclusive zone 把可用区切掉的那一圈厚度。
+    ///
+    /// 合成器按「表面外缘 + 厚度 + 同一侧边距」把这一圈从可用区里切走，再
+    /// 让别的 layer 从切口开始按自己的边距往里摆。别的浮层若把屏幕坐标直接
+    /// 当边距，就会整体多缩进这一圈：状态栏设了 3px 间距，浮层却像隔了
+    /// 三十几像素。实测顶栏 `margin_top = 2`、厚 30 时切口在 34，改成 22 后
+    /// 在 74，两处都等于 `2 × 边距 + 厚度`。
+    ///
+    /// 竖条同理，切的是左右那一侧，厚度换成栏宽。
+    pub fn usable_inset(&self) -> i32 {
+        self.surface_thickness() as i32 + self.layer_margin() * 2
+    }
+
+    /// 表面厚度：可见厚度加上为小数边距让出的那 1px。
+    ///
+    /// layer-shell 的边距只收整数，1.5px 只能拆成「整数边距 + 表面内部
+    /// 半像素留白」。表面因此比可见内容高 1px，多出来的透明部分在另一端，
+    /// 由绘制层按 `margin_top` 的小数部分内缩。
+    pub fn surface_thickness(&self) -> u32 {
+        self.height + u32::from(self.margin_top.fract() > 0.0)
+    }
+
+    /// layer-shell 边距能表达的整数部分。
+    pub fn layer_margin(&self) -> i32 {
+        self.margin_top.floor() as i32
+    }
+}
+
+fn default_bar_position() -> String {
+    "top".into()
+}
+
+fn default_window_gap() -> f64 {
+    3.0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -201,8 +282,11 @@ mod tests {
             toml::from_str(&text).expect("yl-bar.toml 必须能被解析");
         assert_eq!(parsed.height, config.bar.height);
         assert_eq!(parsed.margin_top, config.bar.margin_top);
+        assert_eq!(parsed.window_gap, config.bar.window_gap);
         assert!(parsed.is_islands());
-        assert_eq!(parsed.reserved_height(), 46);
+        assert_eq!(parsed.reserved_height(), 40);
+        assert_eq!(parsed.surface_thickness(), 38);
+        assert_eq!(parsed.panel_top(), 43);
         assert_eq!(parsed.modules.window, config.bar.modules.window);
         assert_eq!(parsed.colors.surface, palette.surface.to_hex());
     }

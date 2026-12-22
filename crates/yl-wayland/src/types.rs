@@ -226,6 +226,47 @@ impl LayerOptions {
         }
     }
 
+    /// 底栏：贴底、左右拉满、固定高度、预留空间。
+    ///
+    /// 与 [`top_bar`](Self::top_bar) 只差锚定的那条边：状态栏摆在屏幕底部时，
+    /// 工作区要让出来的是下边距加高度。
+    pub fn bottom_bar(
+        height: u32,
+        margin_bottom: i32,
+        margin_side: i32,
+    ) -> Self {
+        Self {
+            anchors: Anchors::BOTTOM.with(Anchors::HORIZONTAL),
+            margin: Margin::new(0, margin_side, margin_bottom, margin_side),
+            ..Self::top_bar(height, 0, margin_side)
+        }
+    }
+
+    /// 左侧栏：贴左、上下拉满、固定宽度、预留空间。
+    ///
+    /// 竖条里 `height` 这个参数换成了宽度：合成器按上下锚点把表面拉满屏幕，
+    /// 只有厚度需要状态栏自己定。
+    pub fn left_bar(width: u32, margin_left: i32, margin_side: i32) -> Self {
+        Self {
+            anchors: Anchors::LEFT.with(Anchors::VERTICAL),
+            width,
+            height: 0,
+            margin: Margin::new(margin_side, 0, margin_side, margin_left),
+            ..Self::top_bar(0, 0, margin_side)
+        }
+    }
+
+    /// 右侧栏：贴右、上下拉满、固定宽度、预留空间。
+    pub fn right_bar(width: u32, margin_right: i32, margin_side: i32) -> Self {
+        Self {
+            anchors: Anchors::RIGHT.with(Anchors::VERTICAL),
+            width,
+            height: 0,
+            margin: Margin::new(margin_side, margin_right, margin_side, 0),
+            ..Self::top_bar(0, 0, margin_side)
+        }
+    }
+
     /// 壁纸：四边全锚、铺满、不预留、置于最底层。
     pub fn wallpaper() -> Self {
         Self {
@@ -326,35 +367,11 @@ impl LayerOptions {
         }
     }
 
-    /// 贴边弹出的浮层：右上角锚定，由调用方给出距顶、距右的距离。
-    ///
-    /// 锚点取右上角而不是左上角，是因为状态栏的图标都排在右边；浮层右边缘
-    /// 对齐被点击的图标，点哪个就从哪个下面掉出来——M3 菜单的锚点跟随触发
-    /// 它的控件，缩放原点也落在那个角上。
-    pub fn panel_at(
-        width: u32,
-        height: u32,
-        margin_right: i32,
-        margin_top: i32,
-    ) -> Self {
-        Self {
-            layer: Layer::Overlay,
-            anchors: Anchors::TOP.with(Anchors::RIGHT),
-            width,
-            height,
-            margin: Margin::new(margin_top, margin_right, 0, 0),
-            exclusive: false,
-            keyboard: Keyboard::Exclusive,
-            namespace: String::from("yl-panel"),
-            reserved: 0,
-            output: None,
-        }
-    }
-
     /// 贴边弹出的浮层：左上角锚定，由调用方给出距顶、距左的距离。
     ///
-    /// 与 [`panel_at`](Self::panel_at) 只差对齐的那条边：开始菜单从左上角
-    /// 的标题下面掉出来，左缘必须对齐标题，右缘对齐会把它推到屏幕中间。
+    /// 状态栏点出来的面板都走这条：横向位置由「目标中线减半个面板宽」算出，
+    /// 面板就落在被点图标的正下方——Win11 / macOS / DMS 的状态栏弹出都是
+    /// 这个位置关系。贴右缘会从图标右侧往左展开，看着像把图标推开了。
     pub fn panel_at_left(
         width: u32,
         height: u32,
@@ -375,33 +392,6 @@ impl LayerOptions {
         }
     }
 
-    /// 应用托盘浮层：右上角、固定尺寸、挂在状态栏下方。
-    ///
-    /// 键盘级别与 [`panel_at`](Self::panel_at) 一致，都是 `Exclusive`：
-    /// M3 菜单一出现就拿走键盘焦点，于是「焦点被拿走」只可能是用户点了
-    /// 别的窗口，浮层据此收起；按需抓取做不到这一点——
-    /// 合成器会在映射阶段自行重分配焦点，浮层刚出现就收到一条 `FocusLost`，
-    /// 看起来就是闪一下没了。
-    pub fn tray_flyout(
-        width: u32,
-        height: u32,
-        margin_right: i32,
-        margin_top: i32,
-    ) -> Self {
-        Self {
-            layer: Layer::Overlay,
-            anchors: Anchors::TOP.with(Anchors::RIGHT),
-            width,
-            height,
-            margin: Margin::new(margin_top, margin_right, 0, 0),
-            exclusive: false,
-            keyboard: Keyboard::Exclusive,
-            namespace: String::from("yl-bar-tray"),
-            reserved: 0,
-            output: None,
-        }
-    }
-
     /// 终端窗口：与普通窗口同级，居中，独占键盘。
     pub fn terminal(width: u32, height: u32) -> Self {
         Self {
@@ -413,22 +403,6 @@ impl LayerOptions {
             exclusive: false,
             keyboard: Keyboard::Exclusive,
             namespace: String::from("yl-term"),
-            reserved: 0,
-            output: None,
-        }
-    }
-
-    /// 锁屏：覆盖层铺满全屏、独占键盘。
-    pub fn lock_screen() -> Self {
-        Self {
-            layer: Layer::Overlay,
-            anchors: Anchors::ALL,
-            width: 0,
-            height: 0,
-            margin: Margin::default(),
-            exclusive: false,
-            keyboard: Keyboard::Exclusive,
-            namespace: String::from("yl-lock"),
             reserved: 0,
             output: None,
         }
@@ -721,13 +695,13 @@ mod tests {
     }
 
     #[test]
-    fn anchored_panel_sticks_to_the_top_right() {
-        let options = LayerOptions::panel_at(644, 520, 24, 52);
+    fn anchored_panel_sticks_to_the_top_left() {
+        let options = LayerOptions::panel_at_left(644, 520, 24, 52);
         assert!(options.anchors.top);
-        assert!(options.anchors.right);
+        assert!(options.anchors.left);
         assert!(!options.anchors.stretches_horizontally());
         assert_eq!(options.margin.top, 52);
-        assert_eq!(options.margin.right, 24);
+        assert_eq!(options.margin.left, 24);
         assert_eq!(options.width, 644);
     }
 

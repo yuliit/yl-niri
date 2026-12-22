@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 use super::{hex_a, RenderInput};
 use crate::config::{
-    BarBackend, CenterColumn, DockMode, NotifyBackend, Toggle,
+    BarBackend, BarPosition, CenterColumn, DockMode, NotifyBackend, Toggle,
 };
 use crate::paths;
 
@@ -187,10 +187,28 @@ fn render_layout(out: &mut String, input: &RenderInput<'_>) {
     let _ = writeln!(out, "        spread 5");
     let _ = writeln!(out, "        color \"{}\"", hex_a(palette.surface, 0x70));
     let _ = writeln!(out, "    }}");
-    // 这里刻意不写 `layout.struts`：状态栏是 layer-shell 表面，exclusive zone
-    // 已经把「高度 + 上边距」从工作区里扣掉一次了；再叠一份 struts 会让顶部
-    // 预留翻倍（30+6 变成 72），窗口离屏幕顶边空出一大截，看起来就是「状态栏
-    // 特别高」。struts 只适合不用 exclusive zone 的外部栏，yl-bar 不需要。
+    // 状态栏的 exclusive zone 让出的是整数预留，而窗口顶缘还会再加一道
+    // `gaps`；此外 niri 算可用区时把 layer 的 margin 也算进去，那一像素
+    // 边距要一起收掉。struts 正好补这几截：按「窗口顶缘 = 边距 + 厚度 +
+    // 窗口间距」倒推，写成负数就是把工作区顶缘收回来。收小数是 niri 独有
+    // 的能力，半像素才落得下去。
+    let reserved = cfg.bar.height + cfg.bar.margin_top.ceil() as u32;
+    let strut = cfg.bar.margin_top + cfg.bar.window_gap
+        + cfg.bar.height as f64
+        - f64::from(reserved)
+        - cfg.bar.margin_top.floor()
+        - cfg.layout.gaps as f64;
+    if strut != 0.0 {
+        let side = match cfg.bar.position {
+            BarPosition::Top => "top",
+            BarPosition::Bottom => "bottom",
+            BarPosition::Left => "left",
+            BarPosition::Right => "right",
+        };
+        let _ = writeln!(out, "    struts {{");
+        let _ = writeln!(out, "        {side} {strut}");
+        let _ = writeln!(out, "    }}");
+    }
     let _ = writeln!(out, "}}");
     out.push('\n');
 
@@ -725,10 +743,23 @@ mod tests {
     }
 
     #[test]
-    fn top_area_is_reserved_once_by_exclusive_zone() {
+    fn workspace_edge_sits_one_gap_below_the_bar() {
+        // 工作区顶缘 = 边距 + 厚度 + 窗口间距：exclusive zone 报的是整数预留，
+        // struts 把 gaps、layer margin 那一像素与向上取整多出来的半像素
+        // 一起收回。
         let kdl = render_default();
-        // 预留交给 layer-shell 的 exclusive zone，配置里不能再写 struts。
-        assert!(!kdl.contains("struts"));
+        let margin = Config::default().bar.margin_top;
+        let window_gap = Config::default().bar.window_gap;
+        let height = Config::default().bar.height;
+        let gaps = Config::default().layout.gaps;
+        let reserved = height + margin.ceil() as u32;
+        let strut = margin + window_gap + height as f64
+            - f64::from(reserved)
+            - margin.floor()
+            - gaps as f64;
+        assert_eq!(margin, 2.0);
+        assert_eq!(window_gap, 3.0);
+        assert!(kdl.contains(&format!("        top {strut}")), "{kdl}");
     }
 
     fn render_with(config: &Config) -> String {

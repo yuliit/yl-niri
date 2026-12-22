@@ -7,10 +7,14 @@ use yl_core::generated::BarFile;
 use yl_core::icons;
 use yl_core::keymap::{self, NamedKey};
 use yl_core::niri::{self, Window};
+use yl_core::proc::sibling;
 use yl_ipc::transport::{dismiss, Listener};
 use yl_ipc::{Anchor, Component, ComponentRequest};
+use yl_ui::geom::Rect;
+use yl_ui::pace;
 use yl_ui::{
-    load_bar, load_config, text_engine, Frame, FrameUpload, MotionSpec, Tokens,
+    load_bar, load_config, text_engine, Frame, FrameUpload, MotionSpec,
+    TextEngine, Tokens,
 };
 use yl_wayland::{
     App, Event, InputEvent, LayerOptions, PointerButton, SurfaceId,
@@ -24,8 +28,6 @@ use crate::state::BarState;
 use crate::status::{TrayItem, TrayKind};
 use crate::tray::Tray;
 
-/// 反馈动画期间的单帧等待上限：约 60fps，收敛后立刻回到阻塞。
-const ANIM_WAIT_MS: u32 = 16;
 /// 动作执行后等一小会儿再采样：`wpctl` 之类的命令改的是系统状态，
 /// 立刻采样会读到旧值，画面看起来就像「点了没反应」。
 const ACTION_SETTLE_MS: u64 = 12;
@@ -35,10 +37,6 @@ const VOLUME_STEP: i32 = 5;
 const SAMPLE_WAIT_MS: u32 = 1000;
 /// 内置图标的采样间隔：`wpctl` 每次调用都是一次进程启动，不必每秒都问。
 const TRAY_SAMPLE_MS: u64 = 3000;
-/// 浮层贴靠时向右多探出的距离：让面板看起来「挂」在图标下方而不是悬空。
-const PANEL_ANCHOR_INSET: i32 = 8;
-/// 浮层与状态栏底边之间的留白。
-const PANEL_ANCHOR_GAP: i32 = 2;
 
 /// 上一次提交画面的特征，用它判断这一帧是否需要重画。
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +44,7 @@ struct Painted {
     width: u32,
     height: u32,
     clock: String,
+    date: String,
     battery: Option<Battery>,
     windows: Vec<Window>,
     workspaces: Vec<WorkspaceInfo>,
@@ -115,21 +114,15 @@ fn main_loop() -> Result<(), String> {
         // 按系统时钟在秒内的毫秒偏移算剩余等待，而不是固定 1000ms：
         // 固定值会让每次唤醒都晚一点点，攒几次就整秒跳过，看起来像卡住。
         let clock_wait = clock::millis_until_tick(bar.clock_seconds);
-        // 动画期间跟着合成器节拍走：上一帧真的上屏了，就等它回报帧事件再
-        // 画下一帧（最长 `ANIM_WAIT_MS` 兜底）；上一帧没提交出内容时退回
-        // 定时器节拍，免得白转。不在动画里就只等到下一次时钟跳变。
-        let wait = match (state.is_animating(), committed) {
-            (true, true) => {
-                clock_wait.min(app.frame_wait(Some(surface), ANIM_WAIT_MS))
-            }
-            (true, false) => clock_wait.min(ANIM_WAIT_MS),
-            (false, _) => clock_wait,
-        };
+        // 不在动画里就只等到下一次时钟跳变。
+        let wait = pace::cap_ms(clock_wait, state.is_animating(), committed, || {
+            app.frame_wait(Some(surface), pace::ANIM_WAIT_MS)
+        });
         // 托盘图标来自别的进程，等太久就会「注册了却看不见」。
         let wait = wait.min(SAMPLE_WAIT_MS);
         // 浮层正在做反馈动画时按帧醒着，否则动画会一格一格地跳。
         let wait = match flyout.as_ref() {
-            Some(open) if open.is_animating() => wait.min(ANIM_WAIT_MS),
+            Some(open) if open.is_animating() => wait.min(pace::ANIM_WAIT_MS),
             _ => wait,
         };
         let events = app.pump(wait).map_err(|error| error.to_string())?;
@@ -250,12 +243,26 @@ fn main_loop() -> Result<(), String> {
                             &bar,
                             spec,
                             &builtins,
-                            effect.anchor,
+                            effect.tray_icon,
                         );
                         flyout_dirty = true;
                     }
                     if effect.close_tray {
                         dirty |= close_tray(&mut flyout, &mut state);
+                    }
+                    // 窗口胶囊右键：弹出一份只装「关闭窗口」的菜单。
+                    if let Some(index) = effect.window_menu {
+                        dirty |= open_window_menu(
+                            &mut app,
+                            &mut flyout,
+                            &mut state,
+                            &bar,
+                            spec,
+                            index,
+                            layout.as_ref(),
+                            frame.as_mut().map(|frame| &mut frame.text),
+                        );
+                        flyout_dirty = true;
                     }
                     // 动过系统状态就稍等片刻再采样，否则本帧读到的还是旧值。
                     // 采样计时器一并清零：否则这次动作要等到下一个 3 秒周期
@@ -288,7 +295,12 @@ fn main_loop() -> Result<(), String> {
                     if let Some(open) =
                         flyout.as_mut().filter(|open| open.surface == *id)
                     {
-                        flyout_dirty |= on_flyout_input(open, event, &tray);
+                        let effect = on_flyout_input(open, event, &tray);
+                        flyout_dirty |= effect.dirty;
+                        // 菜单选完一项就收起；走和托盘一样的退场动画。
+                        if effect.close {
+                            dirty |= close_tray(&mut flyout, &mut state);
+                        }
                     }
                 }
                 _ => {}
@@ -317,6 +329,10 @@ fn main_loop() -> Result<(), String> {
             width: frame.canvas.width(),
             height: frame.canvas.height(),
             clock: now.format(bar.clock_seconds),
+            date: match bar.clock_date {
+                true => now.format_date(),
+                false => String::new(),
+            },
             battery: power::read(),
             windows: tracker.windows(),
             workspaces: state.workspaces.clone(),
@@ -335,6 +351,7 @@ fn main_loop() -> Result<(), String> {
         }
 
         state.clock = current.clock.clone();
+        state.date = current.date.clone();
         state.battery = current.battery;
         if state.set_windows(current.windows.clone()) {
             let app_ids: Vec<String> = state
@@ -405,7 +422,7 @@ fn main_loop() -> Result<(), String> {
 }
 
 /// 一次指针操作的结果。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Effect {
     /// 需要重绘状态栏。
     dirty: bool,
@@ -415,8 +432,12 @@ struct Effect {
     toggle_tray: bool,
     /// 要收起应用托盘浮层：点开别的浮层时不该让它继续挂着。
     close_tray: bool,
+    /// 要弹出的窗口右键菜单对应的窗口下标。
+    window_menu: Option<usize>,
     /// 展开浮层时要贴靠的位置。
     anchor: Option<Anchor>,
+    /// 展开托盘浮层时贴靠的图标格：浮层按它对齐，方向跟着状态栏走。
+    tray_icon: Option<Rect>,
 }
 
 /// 指针事件：悬停高亮、按下反馈、松开触发动作、滚轮调音量。
@@ -461,7 +482,13 @@ fn on_input(
                     return Effect::default();
                 }
                 let region = region_at(*x, *y);
+                // 窗口胶囊的右键不是「立刻关窗」，而是弹出一份菜单：左键
+                // 只想切换窗口的人不会再因为手抖点掉一个正在用的窗口。
                 Effect {
+                    window_menu: match region {
+                        Some(Region::Window(index)) => Some(index),
+                        _ => None,
+                    },
                     acted: secondary(region, state),
                     ..Effect::default()
                 }
@@ -487,7 +514,18 @@ fn on_input(
                             Some(layout) => panel_anchor(released, layout, bar),
                             None => None,
                         };
-                        activate(released, state, app, anchor)
+                        let mut effect = activate(released, state, app, anchor);
+                        // 托盘入口的格子就是浮层的贴靠点：图标在屏幕上的
+                        // 位置直接来自这一帧的布局，不用再换算一次。
+                        if effect.toggle_tray {
+                            effect.tray_icon = match (layout, released) {
+                                (Some(layout), Region::Tray(index)) => {
+                                    layout.icons.get(index).copied()
+                                }
+                                _ => None,
+                            };
+                        }
+                        effect
                     }
                     _ => Effect::default(),
                 };
@@ -550,16 +588,6 @@ fn activate(
                 ..Effect::default()
             };
         }
-        Region::WindowClose(index) => {
-            let acted = match state.windows.get(index) {
-                Some(window) => yl_core::niri::close_window(window.id).is_ok(),
-                None => false,
-            };
-            return Effect {
-                acted,
-                ..Effect::default()
-            };
-        }
         Region::Workspace(index) => {
             switch_workspace(state, app, index);
             // 切工作区不弹面板，但开着的浮层该顺手收起来。
@@ -605,7 +633,7 @@ fn activate(
     let view = match region {
         // 左上角标题是开始菜单入口：整块网格从标题下面掉出来，
         // 居中的启动器仍然由 Dock 里的图标呼出，两个入口各管一件事。
-        Region::Title => "start",
+        Region::Start => "start",
         Region::Clock => "calendar",
         Region::Tray(index) => {
             match state.tray.get(index).map(|item| item.kind) {
@@ -623,62 +651,54 @@ fn activate(
     }
 }
 
-/// 面板贴靠点：右缘对齐被点图标，顶缘落在状态栏下方。
+/// 面板贴靠点：面板中线对准被点图标的中线，本体上缘落在状态栏下方
+/// `window_gap` 处——与应用窗口的顶缘同一条线。
 ///
-/// 托盘图标、时钟、电量这三类「从状态栏里点出来」的入口右缘对齐被点的
-/// 图标，点哪个就从哪个下面掉出来；左上角的标题没有左邻居，右缘对齐会
-/// 把开始菜单推到屏幕中间，所以它改成左缘对齐、贴着标题下面弹出。
+/// Win11 / macOS / DMS 的状态栏弹出都是「点哪儿出哪儿」：面板从被点的那个
+/// 图标正下方掉出来，中线对齐图标中线。开始按钮在最左边，中线对齐后左半
+/// 边会出屏，面板自己会把它夹回屏幕内，于是自然贴住左缘。
 ///
 /// 状态栏表面本身左右各让出了 `margin_side`，因此屏幕宽度要把它补回来，
 /// 否则面板会整体偏左一个边距的量。
+///
+/// 浮层协议只能表达「距顶缘」，横向靠「中线位置」自己算边距，所以贴边
+/// 弹出只对顶栏成立：底栏与竖条退回合成器居中，比弹到屏幕外或压在状态栏
+/// 上更自然。
 fn panel_anchor(
     region: Region,
     layout: &BarLayout,
     bar: &BarFile,
 ) -> Option<Anchor> {
+    if bar.position != "top" {
+        return None;
+    }
     let margin_side = bar.margin_side as i32;
     let screen = layout.surface.w.round() as i32 + margin_side * 2;
-    let top = bar.margin_top as i32 + bar.height as i32 + PANEL_ANCHOR_GAP;
-    // 开始菜单：左缘对齐标题，从标题下面整块掉出来。
-    if region == Region::Title {
-        let left = layout.title.x.round() as i32 + margin_side;
-        return Some(Anchor {
-            right: (screen - left).max(0),
-            top,
-            screen,
-            left: true,
-        });
-    }
     let target = match region {
+        Region::Start => layout.start_icon,
         Region::Tray(index) => *layout.icons.get(index)?,
         Region::Clock => layout.clock,
         Region::Battery => layout.battery,
         _ => return None,
     };
-    // 图标右缘在屏幕坐标系下的位置，再减去面板探出的那一截。
-    let icon_right = target.right().round() as i32 + margin_side;
+    let center = target.center_x().round() as i32 + margin_side;
     Some(Anchor {
-        right: (screen - icon_right - PANEL_ANCHOR_INSET).max(0),
-        top,
+        center,
+        top: bar.panel_top(),
         screen,
-        left: false,
     })
 }
 
-/// 右键动作：窗口胶囊关窗，音量图标切麦克风静音。
+/// 右键动作：音量图标切麦克风静音。
 ///
-/// 左键点胶囊是「切到该窗口」，右键才是「关掉它」，与任务栏的通用语义
-/// 一致。这条路径也是没有标题栏时的兜底：客户端不画 CSD（比如只认 CSD 的
-/// 终端被要求无装饰）时，状态栏仍然能把窗口关掉，不用记快捷键。
+/// 窗口胶囊的右键不再直接关窗，而是弹出菜单（见 [`open_window_menu`]）；
+/// 菜单里再点一下「关闭窗口」才真的关掉。这条路径仍然是没有标题栏时的兜底：
+/// 客户端不画 CSD（比如只认 CSD 的终端被要求无装饰）时，状态栏照样能把窗口
+/// 关掉，不用记快捷键。
 ///
 /// 返回是否动过系统状态。
 fn secondary(region: Option<Region>, state: &BarState) -> bool {
     match region {
-        Some(Region::Window(index) | Region::WindowClose(index)) => {
-            state.windows.get(index).is_some_and(|window| {
-                yl_core::niri::close_window(window.id).is_ok()
-            })
-        }
         Some(Region::Tray(index)) => {
             state.tray.get(index).is_some_and(|item| {
                 item.kind == TrayKind::Audio
@@ -731,7 +751,7 @@ fn toggle_tray(
     bar: &BarFile,
     spec: MotionSpec,
     builtins: &[TrayItem],
-    anchor: Option<Anchor>,
+    icon: Option<Rect>,
 ) -> bool {
     if let Some(open) = slot.as_mut() {
         // 退场还没跑完时又点了一次箭头：把抽屉推回去，比「点了没反应」自然。
@@ -744,13 +764,20 @@ fn toggle_tray(
     }
     // 没有可贴靠的图标（比如状态栏还没布局出来）就不展开：
     // 弹出个不知道在哪的浮层，比不弹更让人困惑。
-    let Some(anchor) = anchor else {
+    let Some(icon) = icon else {
         return false;
     };
     // 没有图标也照常展开：里面会画一句「暂无托盘应用」，比点不动更明确。
     let icons = app_indices(&state.tray_icons, builtins);
-    let top = flyout::margin_top(bar.margin_top, bar.height);
-    match flyout::open(app, top, anchor.right, icons, spec) {
+    let size = flyout::size(icons.len());
+    let options = flyout::options(bar, icon, size, flyout::Align::Right);
+    match flyout::open(
+        app,
+        options,
+        flyout::Slide::from_position(&bar.position),
+        icons,
+        spec,
+    ) {
         Ok(open) => {
             *slot = Some(open);
             // 面板可能正开着（比如刚从开始菜单点出来）：两块浮层都独占
@@ -778,17 +805,95 @@ fn close_tray(slot: &mut Option<Flyout>, state: &mut BarState) -> bool {
     state.set_tray_open(false)
 }
 
+/// 弹出窗口胶囊的右键菜单；返回状态栏是否需要重画。
+///
+/// 菜单只装一件事：「关闭窗口」。左键点胶囊是切换窗口，关窗收进右键菜单后
+/// 就不会再出现「想切过去、手一抖却把它关了」。
+#[allow(clippy::too_many_arguments)]
+fn open_window_menu(
+    app: &mut App,
+    slot: &mut Option<Flyout>,
+    state: &mut BarState,
+    bar: &BarFile,
+    spec: MotionSpec,
+    index: usize,
+    layout: Option<&BarLayout>,
+    text: Option<&mut TextEngine>,
+) -> bool {
+    let (Some(layout), Some(text)) = (layout, text) else {
+        return false;
+    };
+    // 窗口与胶囊都对得上才弹菜单：胶囊被截掉时右键也不该弹到别处。
+    let (id, title) = match state.windows.get(index) {
+        Some(window) => {
+            let title = match window.title.trim().is_empty() {
+                true => window.short_name(),
+                false => window.title.clone(),
+            };
+            (window.id, title)
+        }
+        None => return false,
+    };
+    let Some(chip) = index
+        .checked_sub(layout.window_start)
+        .and_then(|local| layout.windows.get(local))
+    else {
+        return false;
+    };
+    let size = flyout::menu_size(text, bar.font_size, &title);
+    // 状态栏只挂一块浮层：托盘浮层正开着就先拆掉它，否则两块都独占键盘，
+    // 后弹出的菜单拿不到焦点。
+    let had_tray = match slot.take() {
+        Some(open) => {
+            app.destroy_surface(open.surface);
+            true
+        }
+        None => false,
+    };
+    // 左缘对齐胶囊：菜单挂在胶囊下面往右展开，不会因为胶囊靠左而伸出屏幕。
+    let options = flyout::options(bar, *chip, size, flyout::Align::Left);
+    let slide = flyout::Slide::from_position(&bar.position);
+    match flyout::open_menu(app, options, slide, id, title, size, spec) {
+        Ok(menu) => {
+            *slot = Some(menu);
+            let _ = state.set_tray_open(false);
+            true
+        }
+        Err(error) => {
+            eprintln!("[yl-bar] 展开窗口菜单失败：{error}");
+            had_tray
+        }
+    }
+}
+
+/// 浮层上的一次指针操作结果。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct FlyoutEffect {
+    /// 浮层需要重画。
+    dirty: bool,
+    /// 浮层要收起：菜单选完一项就没有继续留着的理由。
+    close: bool,
+}
+
 /// 浮层上的指针事件：悬停高亮、按下反馈、松开把图标交给应用。
 ///
-/// 返回浮层是否需要重画。浮层的状态和状态栏是两套：这里不动 `BarState`，
-/// 点完图标也不收起浮层——Win11 里点托盘图标是唤起应用，浮层留着，
-/// 用户接着点下一个更顺手。
-fn on_flyout_input(open: &mut Flyout, event: &InputEvent, tray: &Tray) -> bool {
+/// 托盘浮层的状态和状态栏是两套：这里不动 `BarState`，点完图标也不收起
+/// 浮层——Win11 里点托盘图标是唤起应用，浮层留着，用户接着点下一个更顺手。
+/// 菜单相反：点完「关闭窗口」菜单的使命就结束了，立刻收起。
+fn on_flyout_input(
+    open: &mut Flyout,
+    event: &InputEvent,
+    tray: &Tray,
+) -> FlyoutEffect {
     // 退场期间指针照旧落在同一块表面上，但这时候点下去等于点到一个正在
     // 消失的浮层：只清掉悬停与按下，不激活图标。
     if open.is_closing() {
-        return open.on_leave();
+        return FlyoutEffect {
+            dirty: open.on_leave(),
+            close: false,
+        };
     }
+    let menu = open.window_id();
     // 展开期间整块内容在平移，指针坐标要按同一段位移逆变换，逻辑坐标才与
     // 静止时一致——格子矩形本身一个像素都没动，命中因此不会点错格子。
     let hit = |x: f64, y: f64| {
@@ -798,9 +903,15 @@ fn on_flyout_input(open: &mut Flyout, event: &InputEvent, tray: &Tray) -> bool {
     match event {
         InputEvent::PointerMotion { x, y } => {
             let cell = hit(*x, *y);
-            open.on_motion(cell)
+            FlyoutEffect {
+                dirty: open.on_motion(cell),
+                close: false,
+            }
         }
-        InputEvent::PointerLeave => open.on_leave(),
+        InputEvent::PointerLeave => FlyoutEffect {
+            dirty: open.on_leave(),
+            close: false,
+        },
         InputEvent::PointerButton {
             button,
             pressed,
@@ -809,7 +920,10 @@ fn on_flyout_input(open: &mut Flyout, event: &InputEvent, tray: &Tray) -> bool {
         } => {
             let cell = hit(*x, *y);
             match (button, pressed) {
-                (PointerButton::Left, true) => open.set_press(cell),
+                (PointerButton::Left, true) => FlyoutEffect {
+                    dirty: open.set_press(cell),
+                    close: false,
+                },
                 (PointerButton::Left, false) => {
                     let pressed_cell = open.press.take();
                     let cleared = pressed_cell.is_some();
@@ -818,27 +932,44 @@ fn on_flyout_input(open: &mut Flyout, event: &InputEvent, tray: &Tray) -> bool {
                         (Some(pressed), Some(released))
                             if pressed == released =>
                         {
+                            // 菜单只有一行「关闭窗口」：点到任意一格都算选中
+                            // 那一行，关掉窗口再收起菜单。
+                            if let Some(id) = menu {
+                                let _ = yl_core::niri::close_window(id);
+                                return FlyoutEffect {
+                                    dirty: true,
+                                    close: true,
+                                };
+                            }
                             if let Some(index) = open.visible.get(released) {
                                 tray.activate(*index, false);
                             }
-                            true
+                            FlyoutEffect {
+                                dirty: true,
+                                close: false,
+                            }
                         }
-                        _ => cleared,
+                        _ => FlyoutEffect {
+                            dirty: cleared,
+                            close: false,
+                        },
                     }
                 }
                 // 右键在松开时交给应用自己的菜单，和状态栏上的右键一致。
                 (PointerButton::Right, false) => {
-                    if let Some(index) =
-                        cell.and_then(|cell| open.visible.get(cell))
-                    {
-                        tray.activate(*index, true);
+                    if menu.is_none() {
+                        if let Some(index) =
+                            cell.and_then(|cell| open.visible.get(cell))
+                        {
+                            tray.activate(*index, true);
+                        }
                     }
-                    false
+                    FlyoutEffect::default()
                 }
-                _ => false,
+                _ => FlyoutEffect::default(),
             }
         }
-        _ => false,
+        _ => FlyoutEffect::default(),
     }
 }
 
@@ -856,17 +987,13 @@ fn open_panel(view: &str, anchor: Option<Anchor>) {
     let mut args: Vec<String> = vec![String::from("panel"), view.to_string()];
     if let Some(anchor) = anchor {
         args.extend([
-            String::from("--right"),
-            anchor.right.to_string(),
+            String::from("--center"),
+            anchor.center.to_string(),
             String::from("--top"),
             anchor.top.to_string(),
             String::from("--screen"),
             anchor.screen.to_string(),
         ]);
-        // 左缘对齐的入口（开始菜单）要带上这个开关，否则面板会按右缘对齐。
-        if anchor.left {
-            args.push(String::from("--left"));
-        }
     }
     let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
     // 拉起后立刻放手：面板自己建表面、抓键盘，状态栏不等待它退出。
@@ -937,20 +1064,22 @@ fn switch_workspace(state: &BarState, app: &mut App, index: usize) {
     }
 }
 
-/// 查找与当前可执行文件同目录的兄弟二进制。
-fn sibling(name: &str) -> Option<std::path::PathBuf> {
-    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    let path = dir.join(name);
-    path.is_file().then_some(path)
-}
-
-/// 按状态栏配置创建顶栏 layer。
+/// 按状态栏配置创建 layer：位置决定锚在哪一条边。
+///
+/// 顶 / 底栏是「拉满宽度、固定高度」，左 / 右栏是「拉满高度、固定宽度」，
+/// 因此同一份配置里的 `height` 在竖条里当作厚度来用。
 fn create_layer(app: &mut App, bar: &BarFile) -> Result<SurfaceId, String> {
-    let options = LayerOptions::top_bar(
-        bar.height,
-        bar.margin_top as i32,
-        bar.margin_side as i32,
-    );
+    let thickness = bar.surface_thickness();
+    let margin = bar.layer_margin();
+    let side = bar.margin_side as i32;
+    let options = match bar.position.as_str() {
+        "bottom" => LayerOptions::bottom_bar(thickness, margin, side),
+        "left" => LayerOptions::left_bar(thickness, margin, side),
+        "right" => LayerOptions::right_bar(thickness, margin, side),
+        _ => LayerOptions::top_bar(thickness, margin, side),
+    };
+    // 预留按「向上取整的边距 + 厚度」报，工作区才不会压到那半像素上。
+    let options = options.with_reserved(bar.reserved_height());
     app.create_layer(&options)
         .map_err(|error| error.to_string())
 }
@@ -1008,7 +1137,8 @@ fn reload(
 
     let resized = next.height != bar.height
         || next.margin_top != bar.margin_top
-        || next.margin_side != bar.margin_side;
+        || next.margin_side != bar.margin_side
+        || next.position != bar.position;
     *bar = next;
 
     // 尺寸变了只需重建 layer；画布会由下一次 configure 按新尺寸重建，

@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn generated_wallpaper_shows_style_label() {
-        assert_eq!(short_name("generated:winter"), "冬日小镇");
+        assert_eq!(short_name("generated:rivernight"), "月河");
         assert_eq!(short_name("generated:"), "未设置");
         assert_eq!(short_name("generated:nope"), "nope");
     }
