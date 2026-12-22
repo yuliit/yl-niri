@@ -2,7 +2,7 @@
 
 use crate::png::Image;
 
-use super::common::{blend, capsule, cover, ellipse, put, ramp, rand, RgbF};
+use super::primitives::{blend, capsule, cover, ellipse, put, ramp, rand, RgbF};
 
 /// 三角形的精确符号距离：内部为负，边缘为 0。
 ///
@@ -324,14 +324,27 @@ pub(super) fn deep_sea(image: &mut Image, hue: f64, seed: u64) {
             let mut color =
                 ramp(&[(0.0, surface), (0.42, mid), (1.0, abyss)], ny);
 
-            // 光柱：中心随深度缓慢漂移，越深越宽越淡。
+            // 水顶：贴近水面的一线亮，从水下看水面就是一整片银光。
+            color = color.over(shaft_color, (1.0 - ny / 0.035).max(0.0) * 0.28);
+            // 水面涟漪：两重频率错开的波，碎成一格一格的光斑。
+            if ny < 0.20 {
+                let rip = ((nx * 9.0 * tau + ny * 3.0).sin() * 0.5 + 0.5)
+                    * ((nx * 15.0 * tau - ny * 5.0).sin() * 0.5 + 0.5);
+                let fade = (1.0 - ny / 0.20).powf(2.0);
+                color = color.over(shaft_color, rip * fade * 0.22);
+            }
+
+            // 光柱：中心随深度缓慢漂移，越深越宽越淡；
+            // 再叠一层竖向的明暗，光柱才像穿过起伏的水面，而不是一根塑料管。
+            let shimmer =
+                0.84 + 0.16 * (ny * 24.0 + nx * 3.0).sin().abs();
             let mut beam = 0.0f32;
             for (cx0, drift, half_w, strength) in &shafts {
                 let cx = *cx0 + *drift * ny;
                 let dx = (nx - cx) * wf;
                 let w = half_w * (1.0 + ny * 0.9);
                 let fall = (-(dx * dx) / (w * w)).exp();
-                beam += fall * strength * (1.0 - ny).powf(1.4);
+                beam += fall * strength * (1.0 - ny).powf(1.4) * shimmer;
             }
             color = color.over(shaft_color, beam * 0.13);
 
@@ -1072,19 +1085,33 @@ pub(super) fn deep_sea(image: &mut Image, hue: f64, seed: u64) {
         }
     }
 
-    // 悬浮颗粒：细碎的光点，越靠下越稀。
+    // 悬浮颗粒：细碎的光点，越靠下越稀。光点不能是硬边单像素——在一片
+    // 近黑的水里，一个孤零零的亮点看着就像坏点；给它一小团柔光才像碎屑。
+    let dust = RgbF::hsl(hue + 30.0, 0.24, 0.78);
     for k in 0..56u64 {
         let x = (rand(seed, 200 + k * 3) * wf).round();
         let y = (rand(seed, 201 + k * 3) * hf).round();
-        let alpha = 0.14 + rand(seed, 202 + k * 3) * 0.30;
+        let alpha = 0.10 + rand(seed, 202 + k * 3) * 0.26;
         if x >= 0.0 && y >= 0.0 && (x as u32) < width && (y as u32) < height {
-            blend(
-                image,
-                x as u32,
-                y as u32,
-                RgbF::hsl(hue + 30.0, 0.24, 0.78),
-                alpha,
-            );
+            let cx = x as i32;
+            let cy = y as i32;
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let px = cx + dx;
+                    let py = cy + dy;
+                    if px < 0 || py < 0 {
+                        continue;
+                    }
+                    if px as u32 >= width || py as u32 >= height {
+                        continue;
+                    }
+                    let dd = ((dx * dx + dy * dy) as f32).sqrt();
+                    let a = (1.0 - dd / 1.8).max(0.0) * alpha;
+                    if a > 0.0 {
+                        blend(image, px as u32, py as u32, dust, a);
+                    }
+                }
+            }
         }
     }
 }

@@ -17,14 +17,11 @@ use crate::color::Rgb;
 use crate::png::Image;
 
 use aurora::aurora;
-use blocks::blocks;
 use deep_sea::deep_sea;
 use dune::dune;
 use dusk::dusk;
-use grid::grid;
 use mist_forest::mist_forest;
 use river_night::river_night;
-use winter::winter;
 
 /// 守护兜底时使用的种子。
 ///
@@ -47,36 +44,24 @@ pub enum Style {
     Aurora,
     /// 暮色：自上而下的天光渐变 + 一枚低悬的日晕。
     Dusk,
-    /// 网格：极细的经纬线加一枚柔光，秩序感最强。
-    Grid,
-    /// 色块：几块不等分的矩形拼贴，每块内部有轻微对角渐变。
-    Blocks,
     /// 沙丘：几层缓慢起伏的色带。
     Dune,
     /// 雾林：夜色里几重松影一层层隐进雾中，最安静的一张。
     Mist,
     /// 深海：光柱从水面斜插下来，鲨鱼横着游过，鱼群穿过光柱，水底压着岩层。
     DeepSea,
-    /// 月夜河流：月亮挂在远山之上，河流从山口流下来，两岸是树影。
+    /// 月河：月亮挂在远山之上，一条河横着蜿蜒穿过山谷，水面浮着月光。
     RiverNight,
-
-    /// 冬日小镇：2D 横版游戏的取景——两道山脊压在天边，山脚铺开一片雪原，
-    /// 一条小溪从山口蜿蜒到画面底边，把小镇分成左右两岸；岸上散着几栋压雪的
-    /// 房子，小路从底边绕上来，在溪上架一小段木桥。
-    Winter,
 }
 impl Style {
     /// 全部风格，供命令行列出可选值。
-    pub const ALL: [Style; 9] = [
+    pub const ALL: [Style; 6] = [
         Style::Aurora,
         Style::Dusk,
-        Style::Grid,
-        Style::Blocks,
         Style::Dune,
         Style::Mist,
         Style::DeepSea,
         Style::RiverNight,
-        Style::Winter,
     ];
 
     /// 配置与命令行里使用的字面量。
@@ -84,13 +69,10 @@ impl Style {
         match self {
             Style::Aurora => "aurora",
             Style::Dusk => "dusk",
-            Style::Grid => "grid",
-            Style::Blocks => "blocks",
             Style::Dune => "dune",
             Style::Mist => "mist",
             Style::DeepSea => "deepsea",
             Style::RiverNight => "rivernight",
-            Style::Winter => "winter",
         }
     }
 
@@ -99,13 +81,10 @@ impl Style {
         match self {
             Style::Aurora => "极光",
             Style::Dusk => "暮色",
-            Style::Grid => "网格",
-            Style::Blocks => "色块",
             Style::Dune => "沙丘",
             Style::Mist => "雾林",
             Style::DeepSea => "深海",
-            Style::RiverNight => "月夜河流",
-            Style::Winter => "冬日小镇",
+            Style::RiverNight => "月河",
         }
     }
 
@@ -141,27 +120,21 @@ pub fn generate(
     match style {
         Style::Aurora => aurora(&mut image, hue, seed),
         Style::Dusk => dusk(&mut image, hue, seed),
-        Style::Grid => grid(&mut image, hue, seed),
-        Style::Blocks => blocks(&mut image, hue, seed),
         Style::Dune => dune(&mut image, hue, seed),
         Style::Mist => mist_forest(&mut image, hue, seed),
         Style::DeepSea => deep_sea(&mut image, hue, seed),
         Style::RiverNight => river_night(&mut image, hue, seed),
-        Style::Winter => winter(&mut image, hue, seed),
     }
     image
 }
 
 mod aurora;
-mod blocks;
-mod common;
 mod deep_sea;
 mod dune;
 mod dusk;
-mod grid;
 mod mist_forest;
+mod primitives;
 mod river_night;
-mod winter;
 
 #[cfg(test)]
 mod tests;

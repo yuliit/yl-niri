@@ -2,7 +2,7 @@
 
 use crate::png::Image;
 
-use super::common::{blend, cover, ellipse, pine, put, rand, RgbF};
+use super::primitives::{blend, capsule, cover, ellipse, pine, put, rand, RgbF};
 
 /// 雾林：一条小溪从远山流到近处，一道小路沿着溪边蜿蜒而下，
 /// 两岸是几排愈远愈淡的松影，三道横向雾带把它们层层推开。
@@ -123,7 +123,18 @@ pub(super) fn mist_forest(image: &mut Image, hue: f64, seed: u64) {
             let nx = x as f32 / wf;
             // 草坡的缓起伏：低频正弦轻微改明度。
             let roll = (nx * 2.2 * tau + g_phase).sin() * 0.5 + 0.5;
-            put(image, x, y, base, 1.0 + roll * 0.5, seed);
+            put(image, x, y, base.mix(ground_high, roll * 0.10), 1.0 + roll * 0.5, seed);
+        }
+    }
+
+    // 中景飘着的一层流雾：斜向的细丝，把地面和远山揉在一起。
+    for y in ((0.300 * hf) as u32)..((0.680 * hf) as u32) {
+        let py = y as f32 / hf;
+        let fall = (-((py - 0.470) / 0.105).powi(2)).exp();
+        for x in 0..width {
+            let nx = x as f32 / wf;
+            let wave = ((nx * 2.2 * tau + py * 5.5).sin() * 0.5 + 0.5).powf(2.2);
+            blend(image, x, y, mist, fall * wave * 0.13);
         }
     }
 
@@ -286,20 +297,19 @@ pub(super) fn mist_forest(image: &mut Image, hue: f64, seed: u64) {
                     seed,
                     900 + k as u64 * 10 + idx,
                 );
-                // 树梢一点雾白，远排的树才像浸在雾里。
-                if k == 0 {
-                    let y = base - h;
-                    let r = hf * 0.014;
-                    let x0 = (nx * wf - r).max(0.0) as u32;
-                    let x1 = (nx * wf + r).min(wf - 1.0) as u32;
-                    for px in x0..=x1 {
-                        let d = ellipse(px as f32, y, nx * wf, y, r, r * 0.55);
-                        let a = cover(d) * 0.20;
-                        for py in (y - r).max(0.0) as u32
-                            ..=(y + r).min(hf - 1.0) as u32
-                        {
-                            blend(image, px, py, tip, a);
-                        }
+                // 树梢一点雾白，愈远的树浸在雾里愈明显。
+                let y = base - h;
+                let r = hf * 0.014;
+                let x0 = (nx * wf - r).max(0.0) as u32;
+                let x1 = (nx * wf + r).min(wf - 1.0) as u32;
+                let tip_a = 0.22 - 0.05 * k as f32;
+                for px in x0..=x1 {
+                    let d = ellipse(px as f32, y, nx * wf, y, r, r * 0.55);
+                    let a = cover(d) * tip_a;
+                    for py in (y - r).max(0.0) as u32
+                        ..=(y + r).min(hf - 1.0) as u32
+                    {
+                        blend(image, px, py, tip, a);
                     }
                 }
             }
@@ -334,6 +344,36 @@ pub(super) fn mist_forest(image: &mut Image, hue: f64, seed: u64) {
                     + 0.30
                         * ((nx * 3.1 * tau + k as f32 * 1.7).sin() * 0.5 + 0.5);
                 blend(image, x, y, mist, fall * wave * thick);
+            }
+        }
+    }
+
+    // 光柱：雾后的天光穿过树隙，斜斜落进林间，雾才有「被照亮」的实感。
+    for i in 0..4u64 {
+        let ang = 1.02 + rand(seed, 1200 + i) * 0.46;
+        let gx = glow_x * wf;
+        let gy = glow_y * hf;
+        let len = hf * 1.05;
+        let ex = gx + ang.cos() * len;
+        let ey = gy + ang.sin() * len;
+        let r = min_side * (0.010 + rand(seed, 1210 + i) * 0.014);
+        let strength = 0.045 + rand(seed, 1220 + i) * 0.045;
+        let x0 = (gx.min(ex) - r * 3.0).max(0.0) as u32;
+        let x1 = (gx.max(ex) + r * 3.0).min(wf - 1.0) as u32;
+        let y0 = (gy.min(ey) - r * 3.0).max(0.0) as u32;
+        let y1 = (gy.max(ey) + r * 3.0).min(hf - 1.0) as u32;
+        for py in y0..=y1 {
+            for px in x0..=x1 {
+                let d = capsule(px as f32, py as f32, gx, gy, ex, ey, r);
+                if d > r * 3.0 {
+                    continue;
+                }
+                let across = (-(d / (r * 1.6)).powi(2)).exp();
+                let along = (1.0 - (py as f32 - gy) / (ey - gy)).clamp(0.0, 1.0);
+                let a = across * along.powf(1.5) * strength;
+                if a > 0.004 {
+                    blend(image, px, py, haze, a);
+                }
             }
         }
     }

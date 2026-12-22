@@ -153,6 +153,16 @@ pub fn palette_input(
     }
 }
 
+/// 程序化壁纸的基准色。
+///
+/// 只看「显式种子 / 预设 / 内置默认」，**不看当前壁纸的采样结果**：拿采样当基准
+/// 会形成反馈——切一次内置风格，色相就跟着上一张壁纸漂一次，设置里的缩略图和
+/// 锁屏（都按配置复现壁纸）也就和桌面上的画面对不上了。基准色必须是配置的纯函数，
+/// `yld`、`yl wall generate`、设置缩略图与锁屏才能画出同一张图。
+pub fn wallpaper_base(config: &Config) -> Rgb {
+    resolve_seeds(config, true, None)[0]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,6 +213,26 @@ mod tests {
             seeds(ThemePreset::Gruvbox, true).unwrap()
         );
         assert!(!uses_wallpaper(&config));
+    }
+
+    #[test]
+    fn wallpaper_base_ignores_current_wallpaper_and_follows_config() {
+        // 自动主题 + 没有显式种子：基准色固定为内置默认，与上一张壁纸无关，
+        // 这样反复切换内置风格时色相不会一路漂移。
+        let config = Config::default();
+        assert_eq!(wallpaper_base(&config), DEFAULT_SEEDS[0]);
+
+        // 显式种子优先，预设次之：基准色必须和色板取的是同一个主色。
+        let mut explicit = Config::default();
+        explicit.theme.seeds =
+            vec!["#123456".into(), "#234567".into(), "#345678".into()];
+        assert_eq!(wallpaper_base(&explicit), Rgb::new(0x12, 0x34, 0x56));
+
+        let preset_config = config_with(ThemePreset::Nord);
+        assert_eq!(
+            wallpaper_base(&preset_config),
+            seeds(ThemePreset::Nord, true).unwrap()[0]
+        );
     }
 
     #[test]

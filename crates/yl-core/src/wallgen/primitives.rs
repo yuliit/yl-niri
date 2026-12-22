@@ -1,4 +1,4 @@
-//! 各风格共用的颜色、叠加与几何原语。
+//! 各风格共用的绘制原语：浮点颜色、符号距离形状与像素写入。
 
 use crate::color::{Hsl, Rgb};
 use crate::png::Image;
@@ -45,16 +45,6 @@ impl RgbF {
             b: self.b + other.b * k,
         }
     }
-}
-/// 一团圆形柔光。
-pub(super) struct Glow {
-    pub(super) color: RgbF,
-    /// 圆心，相对画布宽高的比例。
-    pub(super) cx: f32,
-    pub(super) cy: f32,
-    /// 半径，单位是像素。
-    pub(super) radius: f32,
-    pub(super) strength: f32,
 }
 pub(super) fn cover(d: f32) -> f32 {
     (0.5 - d).clamp(0.0, 1.0)

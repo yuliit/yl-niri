@@ -2,7 +2,7 @@
 
 use crate::png::Image;
 
-use super::common::{blend, capsule, cover, ellipse, put, ramp, rand, RgbF};
+use super::primitives::{blend, capsule, cover, ellipse, put, ramp, rand, RgbF};
 
 /// 一株枯树剪影：主干略弯，五根枝条左右岔开，末端再分小杈。
 ///
@@ -121,6 +121,8 @@ pub(super) fn dusk(image: &mut Image, hue: f64, seed: u64) {
         tilt_c: f32,
         tilt_s: f32,
         alpha: f32,
+        // 两块附着的云团：在旋转坐标系里的偏移与缩放，把椭圆拉成不规则的一团。
+        lobes: [(f32, f32, f32); 2],
     }
 
     // 六道横躺的云：最后两道更薄更宽，是被夕阳拉长的高云。
@@ -141,6 +143,18 @@ pub(super) fn dusk(image: &mut Image, hue: f64, seed: u64) {
             tilt_c: tilt.cos(),
             tilt_s: tilt.sin(),
             alpha: if thin { 0.60 } else { 0.88 },
+            lobes: [
+                (
+                    (rand(seed, slot + 5) - 0.5) * 0.55,
+                    (rand(seed, slot + 6) - 0.5) * 0.40,
+                    0.40 + rand(seed, slot + 7) * 0.35,
+                ),
+                (
+                    (rand(seed, slot + 8) - 0.5) * 0.70,
+                    (rand(seed, slot + 9) - 0.5) * 0.30,
+                    0.30 + rand(seed, slot + 10) * 0.30,
+                ),
+            ],
         });
     }
 
@@ -155,6 +169,13 @@ pub(super) fn dusk(image: &mut Image, hue: f64, seed: u64) {
             let band = (-((ny - sun_y) / 0.090).powi(2)).exp()
                 * (-((nx - sun_x) / 0.46).powi(2)).exp();
             color = color.over(sun_halo, band * 0.20);
+            // 太阳上方的光柱：落日贴着地平线时，尘埃把光拉成一条竖柱。
+            let pillar = (-((nx - sun_x) / 0.030).powi(2)).exp()
+                * (-((ny - (sun_y - 0.09)) / 0.075).powi(2)).exp();
+            color = color.over(sun_halo, pillar * 0.18);
+            // 贴地一层很淡的暖雾，把远山和天空接上，地平线才不生硬。
+            let mist = (-((ny - 0.760) / 0.045).powi(2)).exp();
+            color = color.over(RgbF::hsl(24.0 + tint, 0.42, 0.230), mist * 0.14);
             // 太阳本体：中心亮、边缘略沉，才像一轮落日而不是一个光点。
             let dx = (nx - sun_x) * wf;
             let dy = (ny - sun_y) * hf;
@@ -171,14 +192,24 @@ pub(super) fn dusk(image: &mut Image, hue: f64, seed: u64) {
                     let dy = (ny - c.cy) * hf;
                     let ux = dx * c.tilt_c + dy * c.tilt_s;
                     let uy = -dx * c.tilt_s + dy * c.tilt_c;
-                    let d = ellipse(ux, uy, 0.0, 0.0, c.rx, c.ry);
                     // 云边不做硬边：往外按指数化开，云才是软的。
-                    let a = if d < 0.0 {
-                        1.0
-                    } else {
-                        (-(d / (c.ry * 0.35)).powi(2)).exp()
+                    let soft = |d: f32, ry: f32| {
+                        if d < 0.0 {
+                            1.0
+                        } else {
+                            (-(d / (ry * 0.32)).powi(2)).exp()
+                        }
                     };
-                    if a <= 0.0 {
+                    // 主椭圆再叠两块小云团，轮廓才不是一颗规整的蛋。
+                    let mut a =
+                        soft(ellipse(ux, uy, 0.0, 0.0, c.rx, c.ry), c.ry);
+                    for (ox, oy, sc) in c.lobes {
+                        let lrx = c.rx * sc;
+                        let lry = c.ry * sc;
+                        let d = ellipse(ux, uy, ox * c.rx, oy * c.ry, lrx, lry);
+                        a = a.max(soft(d, lry));
+                    }
+                    if a < 0.02 {
                         continue;
                     }
                     let v = (uy / c.ry).clamp(-1.0, 1.0);
@@ -187,8 +218,9 @@ pub(super) fn dusk(image: &mut Image, hue: f64, seed: u64) {
                     let body =
                         cloud_dark.mix(cloud_lit, lit * (0.25 + 0.75 * prox));
                     color = color.mix(body, a * c.alpha);
-                    let rim = (-((v - 0.78) / 0.26).powi(2)).exp();
-                    color = color.over(cloud_rim, a * rim * prox * 0.30);
+                    // 下缘金边：只有靠近太阳、又正对光的那一小段才亮。
+                    let rim = (-((v - 0.80) / 0.24).powi(2)).exp();
+                    color = color.over(cloud_rim, a * rim * prox * 0.32);
                 }
             }
             put(image, x, y, color, 1.0, seed);
