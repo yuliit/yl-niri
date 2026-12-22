@@ -16,12 +16,17 @@ pub enum PageIcon {
     Input,
     Term,
     Notify,
+    /// 快捷键：键盘墨迹。
+    Keys,
     Motion,
     Idle,
     Night,
     Power,
+    /// 硬件：柱状图，系统与硬件这一组用它。
+    Hardware,
     Files,
     Apps,
+    User,
     Settings,
     About,
 }
@@ -53,6 +58,11 @@ pub enum Kind {
     },
     /// 只读展示 + 点击执行动作（例如打开图片选择器）。
     Action,
+    /// 快捷键：点一下进入捕获，随后按下的组合键直接写回。
+    ///
+    /// 落盘的是 niri 键位写法（`Mod+Alt+D`），配置里没写这个键时展示默认
+    /// 键位——缺省即「默认值正在生效」，界面上不该显示成空白。
+    Key,
 }
 
 /// 一行设置。
@@ -71,33 +81,29 @@ pub struct Page {
     pub id: &'static str,
     pub title: &'static str,
     pub icon: PageIcon,
+    /// 侧栏第二行的说明，交代这一页管什么。
+    pub hint: &'static str,
     pub rows: &'static [Row],
 }
 
 /// 画廊里可选的内置风格，顺序与 `wallgen::Style::ALL` 一致。
-pub static STYLE_OPTIONS: [&str; 9] = [
+pub static STYLE_OPTIONS: [&str; 6] = [
     "aurora",
     "dusk",
-    "grid",
-    "blocks",
     "dune",
     "mist",
     "deepsea",
     "rivernight",
-    "winter",
 ];
 
 /// 画廊磁贴上的中文名，与 [`STYLE_OPTIONS`] 一一对应。
-pub static STYLE_LABELS: [&str; 9] = [
+pub static STYLE_LABELS: [&str; 6] = [
     "极光",
     "暮色",
-    "网格",
-    "色块",
     "沙丘",
     "雾林",
     "深海",
-    "月夜河流",
-    "冬日小镇",
+    "月河",
 ];
 
 /// 画廊里某张缩略图对应的配置字面量。
@@ -192,6 +198,16 @@ pub fn read(text: &str, row: &Row) -> Value {
             Value::Choice { index }
         }
         Kind::Action => Value::Text(raw.unwrap_or_default()),
+        // 配置里没写这个键时默认键位仍然生效，界面上就该显示它。
+        Kind::Key => {
+            let bind = raw
+                .or_else(|| {
+                    yl_core::config::default_bind(row.key)
+                        .map(str::to_string)
+                })
+                .unwrap_or_default();
+            Value::Text(bind)
+        }
     }
 }
 
@@ -216,6 +232,9 @@ pub fn apply(text: &str, row: &Row, value: &Value) -> String {
         (Kind::Choice { options, .. }, Value::Choice { index }) => {
             let option = options.get(*index).copied().unwrap_or(options[0]);
             toml_patch::set_str(text, row.section, row.key, option)
+        }
+        (Kind::Key, Value::Text(bind)) => {
+            toml_patch::set_str(text, row.section, row.key, bind.trim())
         }
         _ => text.to_string(),
     }
@@ -285,6 +304,7 @@ pub static PAGES: &[Page] = &[
         id: "appearance",
         title: "外观",
         icon: PageIcon::Theme,
+        hint: "主题模式、配色与色彩浓度",
         rows: &[
             Row {
                 section: "theme",
@@ -342,6 +362,7 @@ pub static PAGES: &[Page] = &[
         id: "wallpaper",
         title: "壁纸",
         icon: PageIcon::Wallpaper,
+        hint: "内置风格与本地图片",
         rows: &[
             Row {
                 section: "wallpaper",
@@ -422,80 +443,10 @@ pub static PAGES: &[Page] = &[
         ],
     },
     Page {
-        id: "bar",
-        title: "状态栏",
-        icon: PageIcon::Bar,
-        rows: &[
-            Row {
-                section: "bar",
-                key: "height",
-                label: "栏高",
-                hint: "单位：逻辑像素",
-                kind: Kind::Int {
-                    min: 24,
-                    max: 64,
-                    step: 1,
-                },
-            },
-            Row {
-                section: "bar",
-                key: "margin_top",
-                label: "顶部间距",
-                hint: "栏与屏幕上沿的距离",
-                kind: Kind::Int {
-                    min: 0,
-                    max: 64,
-                    step: 1,
-                },
-            },
-            Row {
-                section: "bar",
-                key: "bar_alpha",
-                label: "栏透明度",
-                hint: "1.0 为完全不透明",
-                kind: Kind::Float {
-                    min: 0.0,
-                    max: 1.0,
-                    step: 0.02,
-                    decimals: 2,
-                },
-            },
-            Row {
-                section: "bar",
-                key: "clock_seconds",
-                label: "时钟显示秒",
-                hint: "关闭后只显示到分钟",
-                kind: Kind::Toggle,
-            },
-            // 下面两行读的是同一个 `bar.dock`：开关只管「开 / 关」，
-            // 方式负责在开着的时候区分常驻与自动隐藏。改任意一行，
-            // `refresh` 都会把同一个键的最新值同步给另一行。
-            Row {
-                section: "bar",
-                key: "dock",
-                label: "显示任务栏",
-                hint: "关闭后 Dock 立刻退出，下次登录也不再启动",
-                kind: Kind::Switch {
-                    on: "always",
-                    off: "hidden",
-                },
-            },
-            Row {
-                section: "bar",
-                key: "dock",
-                label: "停靠方式",
-                hint: "常驻会预留一条工作区，自动隐藏滑到底边才出现",
-                kind: Kind::Choice {
-                    options: &["always", "autohide", "hidden"],
-                    labels: &["常驻", "自动隐藏", "隐藏"],
-                },
-            },
-        ],
-    },
-    Page {
         id: "layout",
         title: "布局",
         icon: PageIcon::Layout,
+        hint: "窗口间隙、圆角与列宽",
         rows: &[
             Row {
                 section: "layout",
@@ -571,6 +522,7 @@ pub static PAGES: &[Page] = &[
         id: "display",
         title: "显示",
         icon: PageIcon::Display,
+        hint: "缩放比例与光标大小",
         rows: &[
             Row {
                 section: "display",
@@ -598,9 +550,112 @@ pub static PAGES: &[Page] = &[
         ],
     },
     Page {
+        id: "bar",
+        title: "状态栏",
+        icon: PageIcon::Bar,
+        hint: "状态栏内容与行为",
+        rows: &[
+            Row {
+                section: "bar",
+                key: "position",
+                label: "状态栏位置",
+                hint: "左侧 / 右侧为竖条，模块从上往下排",
+                kind: Kind::Choice {
+                    options: &["top", "bottom", "left", "right"],
+                    labels: &["顶部", "底部", "左侧", "右侧"],
+                },
+            },
+            Row {
+                section: "bar",
+                key: "height",
+                label: "栏高",
+                hint: "单位：逻辑像素；竖条里是栏宽",
+                kind: Kind::Int {
+                    min: 24,
+                    max: 64,
+                    step: 1,
+                },
+            },
+            Row {
+                section: "bar",
+                key: "margin_top",
+                label: "边缘间距",
+                hint: "栏与所贴屏幕边缘的距离",
+                kind: Kind::Float {
+                    min: 0.0,
+                    max: 64.0,
+                    step: 0.5,
+                    decimals: 1,
+                },
+            },
+            Row {
+                section: "bar",
+                key: "window_gap",
+                label: "窗口间距",
+                hint: "窗口、浮层与栏之间的距离",
+                kind: Kind::Float {
+                    min: 0.0,
+                    max: 64.0,
+                    step: 0.5,
+                    decimals: 1,
+                },
+            },
+            Row {
+                section: "bar",
+                key: "bar_alpha",
+                label: "栏透明度",
+                hint: "1.0 为完全不透明",
+                kind: Kind::Float {
+                    min: 0.0,
+                    max: 1.0,
+                    step: 0.02,
+                    decimals: 2,
+                },
+            },
+            Row {
+                section: "bar",
+                key: "clock_seconds",
+                label: "时钟显示秒",
+                hint: "关闭后只显示到分钟",
+                kind: Kind::Toggle,
+            },
+            Row {
+                section: "bar",
+                key: "clock_date",
+                label: "时钟显示日期",
+                hint: "在时间左侧显示月日与星期",
+                kind: Kind::Toggle,
+            },
+            // 下面两行读的是同一个 `bar.dock`：开关只管「开 / 关」，
+            // 方式负责在开着的时候区分常驻与自动隐藏。改任意一行，
+            // `refresh` 都会把同一个键的最新值同步给另一行。
+            Row {
+                section: "bar",
+                key: "dock",
+                label: "显示任务栏",
+                hint: "关闭后 Dock 立刻退出，下次登录也不再启动",
+                kind: Kind::Switch {
+                    on: "always",
+                    off: "hidden",
+                },
+            },
+            Row {
+                section: "bar",
+                key: "dock",
+                label: "停靠方式",
+                hint: "常驻会预留一条工作区，自动隐藏滑到底边才出现",
+                kind: Kind::Choice {
+                    options: &["always", "autohide", "hidden"],
+                    labels: &["常驻", "自动隐藏", "隐藏"],
+                },
+            },
+        ],
+    },
+    Page {
         id: "input",
         title: "输入",
         icon: PageIcon::Input,
+        hint: "键盘重复与滚轮手感",
         rows: &[
             Row {
                 section: "input",
@@ -646,61 +701,10 @@ pub static PAGES: &[Page] = &[
         ],
     },
     Page {
-        id: "term",
-        title: "终端",
-        icon: PageIcon::Term,
-        rows: &[
-            Row {
-                section: "term",
-                key: "font_size",
-                label: "字号",
-                hint: "终端字符大小",
-                kind: Kind::Int {
-                    min: 6,
-                    max: 24,
-                    step: 1,
-                },
-            },
-            Row {
-                section: "term",
-                key: "opacity",
-                label: "不透明度",
-                hint: "0.30 到 1.0",
-                kind: Kind::Float {
-                    min: 0.30,
-                    max: 1.0,
-                    step: 0.02,
-                    decimals: 2,
-                },
-            },
-            Row {
-                section: "term",
-                key: "padding",
-                label: "内边距",
-                hint: "字符区与窗口边缘的距离",
-                kind: Kind::Int {
-                    min: 0,
-                    max: 40,
-                    step: 2,
-                },
-            },
-            Row {
-                section: "term",
-                key: "scrollback",
-                label: "回滚行数",
-                hint: "保留的历史输出行数",
-                kind: Kind::Int {
-                    min: 100,
-                    max: 1000000,
-                    step: 100,
-                },
-            },
-        ],
-    },
-    Page {
         id: "notify",
         title: "通知",
         icon: PageIcon::Notify,
+        hint: "通知位置与停留时长",
         rows: &[
             Row {
                 section: "notify",
@@ -735,6 +739,7 @@ pub static PAGES: &[Page] = &[
         id: "motion",
         title: "动效",
         icon: PageIcon::Motion,
+        hint: "动画时长与缓动曲线",
         rows: &[
             Row {
                 section: "motion",
@@ -809,9 +814,36 @@ pub static PAGES: &[Page] = &[
         ],
     },
     Page {
+        id: "night",
+        title: "夜间",
+        icon: PageIcon::Night,
+        hint: "夜间色温与护眼",
+        rows: &[
+            Row {
+                section: "night",
+                key: "enabled",
+                label: "启用夜间色温",
+                hint: "降低蓝光比例",
+                kind: Kind::Toggle,
+            },
+            Row {
+                section: "night",
+                key: "temp",
+                label: "色温",
+                hint: "单位：开尔文，2700 最暖，6500 为原色",
+                kind: Kind::Int {
+                    min: 2700,
+                    max: 6500,
+                    step: 100,
+                },
+            },
+        ],
+    },
+    Page {
         id: "idle",
         title: "空闲",
         icon: PageIcon::Idle,
+        hint: "变暗、锁屏与挂起延迟",
         rows: &[
             Row {
                 section: "idle",
@@ -856,34 +888,10 @@ pub static PAGES: &[Page] = &[
         ],
     },
     Page {
-        id: "night",
-        title: "夜间",
-        icon: PageIcon::Night,
-        rows: &[
-            Row {
-                section: "night",
-                key: "enabled",
-                label: "启用夜间色温",
-                hint: "降低蓝光比例",
-                kind: Kind::Toggle,
-            },
-            Row {
-                section: "night",
-                key: "temp",
-                label: "色温",
-                hint: "单位：开尔文，2700 最暖，6500 为原色",
-                kind: Kind::Int {
-                    min: 2700,
-                    max: 6500,
-                    step: 100,
-                },
-            },
-        ],
-    },
-    Page {
         id: "power",
         title: "电源",
         icon: PageIcon::Power,
+        hint: "合盖、电量与充电上限",
         rows: &[
             Row {
                 section: "power",
@@ -969,9 +977,190 @@ pub static PAGES: &[Page] = &[
         ],
     },
     Page {
+        id: "keys",
+        title: "快捷键",
+        icon: PageIcon::Keys,
+        hint: "全局快捷键，点一下再按新组合键",
+        rows: &[
+            Row {
+                section: "keys",
+                key: "terminal",
+                label: "终端",
+                hint: "打开终端窗口",
+                kind: Kind::Key,
+            },
+            Row {
+                section: "keys",
+                key: "launcher",
+                label: "启动器",
+                hint: "打开应用启动器",
+                kind: Kind::Key,
+            },
+            Row {
+                section: "keys",
+                key: "clipboard",
+                label: "剪贴板",
+                hint: "打开剪贴板历史",
+                kind: Kind::Key,
+            },
+            Row {
+                section: "keys",
+                key: "quick",
+                label: "快捷面板",
+                hint: "打开快捷设置面板",
+                kind: Kind::Key,
+            },
+            Row {
+                section: "keys",
+                key: "calendar",
+                label: "日历",
+                hint: "打开日历面板",
+                kind: Kind::Key,
+            },
+            Row {
+                section: "keys",
+                key: "files",
+                label: "文件管理器",
+                hint: "打开文件管理器",
+                kind: Kind::Key,
+            },
+            Row {
+                section: "keys",
+                key: "settings",
+                label: "设置",
+                hint: "打开这个设置窗口",
+                kind: Kind::Key,
+            },
+            Row {
+                section: "keys",
+                key: "monitor",
+                label: "系统监视",
+                hint: "打开系统监视器",
+                kind: Kind::Key,
+            },
+            Row {
+                section: "keys",
+                key: "note",
+                label: "便签",
+                hint: "打开便签",
+                kind: Kind::Key,
+            },
+            Row {
+                section: "keys",
+                key: "pic",
+                label: "图片查看",
+                hint: "打开图片查看器",
+                kind: Kind::Key,
+            },
+            Row {
+                section: "keys",
+                key: "music",
+                label: "音乐",
+                hint: "打开音乐播放器",
+                kind: Kind::Key,
+            },
+            Row {
+                section: "keys",
+                key: "video",
+                label: "视频",
+                hint: "打开视频播放器",
+                kind: Kind::Key,
+            },
+            Row {
+                section: "keys",
+                key: "record",
+                label: "录屏",
+                hint: "开始或停止录屏",
+                kind: Kind::Key,
+            },
+            Row {
+                section: "keys",
+                key: "lock",
+                label: "锁屏",
+                hint: "锁定当前会话",
+                kind: Kind::Key,
+            },
+            Row {
+                section: "keys",
+                key: "shot_region",
+                label: "区域截图",
+                hint: "框选一块区域截图",
+                kind: Kind::Key,
+            },
+            Row {
+                section: "keys",
+                key: "shot_screen",
+                label: "全屏截图",
+                hint: "截取整块屏幕",
+                kind: Kind::Key,
+            },
+            Row {
+                section: "keys",
+                key: "doctor",
+                label: "环境诊断",
+                hint: "运行系统环境诊断",
+                kind: Kind::Key,
+            },
+        ],
+    },
+    Page {
+        id: "term",
+        title: "终端",
+        icon: PageIcon::Term,
+        hint: "终端字号与不透明度",
+        rows: &[
+            Row {
+                section: "term",
+                key: "font_size",
+                label: "字号",
+                hint: "终端字符大小",
+                kind: Kind::Int {
+                    min: 6,
+                    max: 24,
+                    step: 1,
+                },
+            },
+            Row {
+                section: "term",
+                key: "opacity",
+                label: "不透明度",
+                hint: "0.30 到 1.0",
+                kind: Kind::Float {
+                    min: 0.30,
+                    max: 1.0,
+                    step: 0.02,
+                    decimals: 2,
+                },
+            },
+            Row {
+                section: "term",
+                key: "padding",
+                label: "内边距",
+                hint: "字符区与窗口边缘的距离",
+                kind: Kind::Int {
+                    min: 0,
+                    max: 40,
+                    step: 2,
+                },
+            },
+            Row {
+                section: "term",
+                key: "scrollback",
+                label: "回滚行数",
+                hint: "保留的历史输出行数",
+                kind: Kind::Int {
+                    min: 100,
+                    max: 1000000,
+                    step: 100,
+                },
+            },
+        ],
+    },
+    Page {
         id: "files",
         title: "文件管理器",
         icon: PageIcon::Files,
+        hint: "默认视图与排序方式",
         rows: &[
             Row {
                 section: "files",
@@ -1017,9 +1206,18 @@ pub static PAGES: &[Page] = &[
         ],
     },
     Page {
+        id: "user",
+        title: "用户",
+        icon: PageIcon::User,
+        hint: "账户信息与头像",
+        // 账户页是头像卡片 + 两个动作按钮，条目由 `paint::draw_user` 单独处理。
+        rows: &[],
+    },
+    Page {
         id: "apps",
         title: "应用",
         icon: PageIcon::Apps,
+        hint: "已安装应用与卸载",
         // 应用列表来自 XDG 目录扫描，条目数量不固定，因此没有静态行模型；
         // 绘制与交互由 `paint::draw_apps` 与 `SettingsApp` 单独处理。
         rows: &[],
@@ -1028,6 +1226,7 @@ pub static PAGES: &[Page] = &[
         id: "settings",
         title: "设置",
         icon: PageIcon::Settings,
+        hint: "设置窗口自身选项",
         rows: &[
             Row {
                 section: "settings",
@@ -1060,9 +1259,254 @@ pub static PAGES: &[Page] = &[
     },
 ];
 
+/// 侧栏的一级分组：组名 + 组内页面的 id。
+///
+/// 侧栏按一级 / 二级两层排布：一级是可折叠的分组头，二级是组内的页项。
+/// 组内记 id 而不是下标，页面顺序调整时分组仍然指向正确的页。
+///
+/// 四组依次是：个性化（外观 / 壁纸 / 布局 / 显示）、状态栏周边
+/// （状态栏 / 输入 / 通知）、系统与硬件（动效 / 夜间 / 空闲 / 电源 / 快捷键）、
+/// 应用与账户（终端 / 文件管理器 / 应用 / 设置）。账户页不进侧栏，入口是
+/// 侧栏顶部的头像。
+pub struct NavGroup {
+    pub title: &'static str,
+    /// 一级标题的图标，跟二级页项一样按枚举取字形。
+    pub icon: PageIcon,
+    pub pages: &'static [&'static str],
+}
+
+pub static NAV_GROUPS: &[NavGroup] = &[
+    NavGroup {
+        title: "个性化",
+        icon: PageIcon::Wallpaper,
+        pages: &["appearance", "wallpaper", "layout", "display"],
+    },
+    NavGroup {
+        title: "状态栏周边",
+        icon: PageIcon::Bar,
+        pages: &["bar", "input", "notify"],
+    },
+    NavGroup {
+        title: "系统与硬件",
+        icon: PageIcon::Hardware,
+        pages: &["motion", "night", "idle", "power", "keys"],
+    },
+    NavGroup {
+        title: "应用与账户",
+        icon: PageIcon::Apps,
+        pages: &["term", "files", "apps", "settings"],
+    },
+];
+
+/// 侧栏的一行：`page` 有值是二级页项，无值是可折叠的一级分组头。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NavEntry {
+    /// 所属的一级分组下标。
+    pub group: usize,
+    /// 页下标；分组头为 `None`。
+    pub page: Option<usize>,
+    /// 分组头是否展开；页项恒为 `true`，绘制层据此画箭头。
+    pub open: bool,
+    /// 所在分组的展开进度 `0..=1`，行高按它连续缩放：`1` 是完整一行，
+    /// `0` 表示整行收没了。分组头恒为 `1`，它本身从不参与折叠。
+    pub reveal: f32,
+}
+
+/// 组内页面的下标，按 `PAGES` 里的定义顺序展开。
+pub fn group_pages(group: &NavGroup) -> Vec<usize> {
+    group.pages.iter().filter_map(|id| page_index(id)).collect()
+}
+
+/// 某个页所属的一级分组。
+pub fn group_of(page: usize) -> Option<usize> {
+    let id = PAGES.get(page)?.id;
+    NAV_GROUPS
+        .iter()
+        .position(|group| group.pages.contains(&id))
+}
+
+/// 按展开状态铺出整条侧栏的行序列：分组头在前，组内页项紧跟其后。
+///
+/// 折叠的组也照样保留页项，只是 `reveal` 为 `0`：行高收成 0，整行看不见，
+/// 但行序、槽位与命中都不变。折叠动画要的正是「行还在、只是高度连续变小」，
+/// 若直接把行删掉，行序整体跳变，就没有可插值的中间态了。
+pub fn nav_entries(expanded: &[bool]) -> Vec<NavEntry> {
+    nav_entries_open(expanded, &[])
+}
+
+/// 同 [`nav_entries`]，但展开进度取自动画状态而不是布尔开关。
+///
+/// `open` 是每个分组当前的展开进度（`0..=1`）；缺省时按布尔状态取 `0` / `1`。
+/// 箭头朝向跟布尔目标走，行高跟连续进度走，两者互不干扰：点下分组头的瞬间
+/// 箭头就翻过去，行高再慢慢收。
+pub fn nav_entries_open(expanded: &[bool], open: &[f32]) -> Vec<NavEntry> {
+    let mut entries = Vec::new();
+    for (group, def) in NAV_GROUPS.iter().enumerate() {
+        let is_open = expanded.get(group).copied().unwrap_or(true);
+        let reveal = open
+            .get(group)
+            .copied()
+            .unwrap_or(if is_open { 1.0 } else { 0.0 })
+            .clamp(0.0, 1.0);
+        entries.push(NavEntry {
+            group,
+            page: None,
+            open: is_open,
+            reveal: 1.0,
+        });
+        for page in group_pages(def) {
+            entries.push(NavEntry {
+                group,
+                page: Some(page),
+                open: is_open,
+                reveal,
+            });
+        }
+    }
+    entries
+}
+
+/// 搜索命中的页项：搜索结果不分组，直接平铺成一列。
+///
+/// 账户页只从侧栏顶部头像进入，搜索结果里也不再列出它，否则菜单里又会
+/// 冒出一个「用户」条目。
+pub fn search_entries(query: &str) -> Vec<NavEntry> {
+    search(query)
+        .into_iter()
+        .filter(|page| PAGES[*page].id != "user")
+        .map(|page| NavEntry {
+            group: 0,
+            page: Some(page),
+            open: true,
+            reveal: 1.0,
+        })
+        .collect()
+}
+
+/// 按关键词筛出侧栏要显示的页下标。
+///
+/// 标题、说明文字与 id 都参与匹配：输入「声音」能命中说明里提到声音的页，
+/// 输入 `bar` 也能直接找到状态栏。空关键词返回整张表，导航因此保持原序。
+pub fn search(query: &str) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return (0..PAGES.len()).collect();
+    }
+    PAGES
+        .iter()
+        .enumerate()
+        .filter(|(_, page)| {
+            page.title.to_lowercase().contains(&query)
+                || page.hint.to_lowercase().contains(&query)
+                || page.id.contains(&query)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    #[test]
+    fn search_matches_title_hint_and_id() {
+        assert_eq!(search("").len(), PAGES.len(), "空关键词显示全部页");
+        let hits = search("bar");
+        assert_eq!(hits, vec![page_index("bar").unwrap()]);
+        let hits = search("状态栏");
+        assert!(hits.iter().any(|index| PAGES[*index].id == "bar"));
+    }
+
+    #[test]
+    fn search_ignores_case_and_surrounding_space() {
+        assert_eq!(search("  BAR "), search("bar"));
+    }
+
+    #[test]
+    fn search_entries_never_list_the_account_page() {
+        // 账户页只从侧栏头像进入：搜「用户」不该在菜单里又冒出一项。
+        assert!(search_entries("用户").is_empty());
+        assert!(
+            search_entries("")
+                .iter()
+                .all(|entry| entry.page != page_index("user")),
+            "搜索平铺列表里不该有账户页"
+        );
+    }
+
+    #[test]
+    fn nav_groups_cover_every_page_exactly_once() {
+        let mut seen = vec![0; PAGES.len()];
+        for group in NAV_GROUPS {
+            for id in group.pages {
+                let index = page_index(id).expect("分组里有不存在的页");
+                seen[index] += 1;
+            }
+        }
+        for (index, count) in seen.iter().enumerate() {
+            // 账户页只从侧栏顶部头像进入，不在菜单里重复出现。
+            let expected = usize::from(PAGES[index].id != "user");
+            assert_eq!(*count, expected, "{} 的侧栏条目数不对", PAGES[index].id);
+        }
+    }
+
+    #[test]
+    fn collapsed_group_hides_its_pages() {
+        let mut expanded = vec![true; NAV_GROUPS.len()];
+        expanded[0] = false;
+        let entries = nav_entries(&expanded);
+        assert_eq!(entries[0].page, None, "一级分组头永远在第一行");
+        assert!(!entries[0].open);
+        assert_eq!(entries[0].reveal, 1.0, "分组头本身不参与折叠");
+        assert!(
+            entries
+                .iter()
+                .filter(|entry| entry.page.is_some() && entry.group == 0)
+                .all(|entry| entry.reveal == 0.0),
+            "收起的分组里页项高度必须收成 0"
+        );
+        assert_eq!(
+            entries.iter().filter(|entry| entry.page.is_none()).count(),
+            NAV_GROUPS.len(),
+            "每个分组都要有分组头"
+        );
+    }
+
+    #[test]
+    fn open_progress_scales_page_rows() {
+        let expanded = vec![true; NAV_GROUPS.len()];
+        let mut open = vec![1.0; NAV_GROUPS.len()];
+        open[0] = 0.5;
+        let entries = nav_entries_open(&expanded, &open);
+        let first = entries
+            .iter()
+            .find(|entry| entry.page.is_some() && entry.group == 0)
+            .expect("首组应有页项");
+        assert_eq!(first.reveal, 0.5, "行高按展开进度连续缩放");
+        assert!(first.open, "箭头朝向跟布尔目标，不看进度");
+    }
+}
+
 /// 按 id 找页面下标。
 pub fn page_index(id: &str) -> Option<usize> {
     PAGES.iter().position(|page| page.id == id)
+}
+
+/// 行列表的分组断点：`section` 一变就是新的一组。
+///
+/// 返回的是每组第一行的下标，绘制层据此把相邻行拼成一张连续卡片。
+pub fn section_breaks(page: &Page) -> Vec<usize> {
+    let mut breaks = Vec::new();
+    let mut last = None;
+    for (index, row) in page.rows.iter().enumerate() {
+        if last != Some(row.section) {
+            if index > 0 {
+                breaks.push(index);
+            }
+            last = Some(row.section);
+        }
+    }
+    breaks
 }
 
 #[cfg(test)]
@@ -1239,6 +1683,44 @@ clock_seconds = false
         assert_eq!(ids.len(), PAGES.len());
         assert!(page_index("appearance").is_some());
         assert!(page_index("nope").is_none());
+    }
+
+    #[test]
+    fn key_rows_cover_every_configurable_bind() {
+        let index = page_index("keys").expect("设置里必须有快捷键页");
+        let page = &PAGES[index];
+        assert_eq!(
+            page.rows.len(),
+            yl_core::config::DEFAULT_BINDS.len(),
+            "快捷键页的行数必须与可配置键位一致"
+        );
+        for row in page.rows {
+            assert_eq!(row.section, "keys");
+            assert_eq!(row.kind, Kind::Key);
+            assert!(
+                yl_core::config::default_bind(row.key).is_some(),
+                "快捷键页出现了未知字段 {}",
+                row.key
+            );
+        }
+        let mut keys: Vec<_> = page.rows.iter().map(|row| row.key).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), page.rows.len(), "字段不能重复");
+    }
+
+    #[test]
+    fn key_rows_show_the_effective_bind_and_write_it_back() {
+        let row = row("keys", "launcher", Kind::Key);
+        // 配置里没写这一项时默认键位仍然生效，界面显示的就得是它。
+        assert_eq!(read(SAMPLE, &row), Value::Text("Mod+Alt+D".into()));
+        let text = apply(SAMPLE, &row, &Value::Text("Mod+Shift+J".into()));
+        assert_eq!(read(&text, &row), Value::Text("Mod+Shift+J".into()));
+        assert!(text.contains("launcher = \"Mod+Shift+J\""));
+        assert!(text.contains("# 手写内容"), "注释必须原样保留");
+        // 清空即不绑定：写回空字符串，读回来也该是空的。
+        let cleared = apply(&text, &row, &Value::Text(String::new()));
+        assert_eq!(read(&cleared, &row), Value::Text(String::new()));
     }
 
     #[test]

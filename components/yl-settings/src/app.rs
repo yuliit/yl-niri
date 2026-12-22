@@ -11,19 +11,21 @@ use yl_core::config::DockMode;
 use yl_core::desktop::AppEntry;
 use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
-use yl_core::{palette, wallgen};
+use yl_core::wallgen;
 use yl_ipc::transport::{self, Listener};
 use yl_ipc::{Component, ComponentRequest, Request, Response};
 use yl_ui::paint::Canvas;
+use yl_ui::pace;
 use yl_ui::{
-    load_config, palette_from, text_engine_for, FeedbackSet, Frame,
-    FrameUpload, MotionSpec, Shape, Slide, TextEngine, Tokens, TypeScale,
-    ValueSet,
+    caret_lit, caret_remaining, load_config, palette_from, text_engine_for,
+    DrawerTransition, FeedbackSet, Frame, FrameUpload, MotionSpec, Shape,
+    Slide, SpringSet, TextEngine, Tokens, TypeScale,
 };
 use yl_wayland::{
-    App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions,
+    App, Event, InputEvent, PointerButton, SurfaceId,
 };
 
+use crate::account::Account;
 use crate::layout::{self, Layout};
 use crate::model::{self, Kind, Value, PAGES};
 use crate::paint::{self, Hit, PickerEntry, PickerView, Scene};
@@ -31,12 +33,11 @@ use crate::paint::{self, Hit, PickerEntry, PickerView, Scene};
 pub const WIDTH: u32 = 940;
 pub const HEIGHT: u32 = 660;
 
-const IDLE_WAIT_MS: u32 = 500;
-/// 反馈过渡期间的唤醒间隔，约 60 fps；过渡一结束立刻回到阻塞等待。
-const ANIM_WAIT_MS: u32 = 16;
 const WHEEL_ROWS: f32 = 2.0;
-/// 缩略图角半径，与磁贴描边的圆角一致。
-const THUMB_RADIUS: f32 = 8.0;
+/// 导航栏一格的滚动距离：页项高度，滚动步长与行高对齐。
+const NAV_WHEEL_ROWS: f32 = layout::NAV_ITEM_H;
+/// 缩略图角半径：与磁贴描边共用同一个常量，圆角才对得上。
+const THUMB_RADIUS: f32 = layout::TILE_RADIUS;
 
 struct Picker {
     /// 当前浏览的目录。弹窗以目录为单位逐级进出，不依赖外部对话框，
@@ -55,6 +56,17 @@ struct Picker {
     press_up: bool,
 }
 
+/// 侧栏头部两颗按钮的槽位：0 头像、1 搜索框。
+fn head_slot(hit: &Hit) -> Option<usize> {
+    if hit.avatar {
+        Some(0)
+    } else if hit.search {
+        Some(1)
+    } else {
+        None
+    }
+}
+
 /// 展开中的多选行菜单。
 ///
 /// 只存「哪一行、选中第几项」，几何由绘制层按当前滚动位置现算，
@@ -69,6 +81,8 @@ struct ChoiceMenu {
     /// 指针悬停 / 按下的选项。
     hover: Option<usize>,
     press: Option<usize>,
+    /// 抽屉：面板从控件那一侧滑出来，收起时原路推回去，不是突然出现 / 消失。
+    drawer: DrawerTransition,
 }
 
 struct SettingsApp {
@@ -79,6 +93,39 @@ struct SettingsApp {
     nav_scroll: f32,
     /// 指针是否停在导航栏上，决定滚轮滚导航还是滚内容。
     pointer_sidebar: bool,
+    /// 侧栏搜索框里的文字与聚焦状态。
+    search: String,
+    focus_search: bool,
+    /// 搜索框光标：锚点定相位，`caret_on` 是这一帧的相位快照。
+    ///
+    /// 相位由「距锚点多久」直接算，不靠每帧累加：等待间隔被空闲上限截断
+    /// 时，累加式相位会越走越慢，最后停在同一侧不闪。
+    caret_anchor: Instant,
+    caret_on: bool,
+    /// 导航栏实际显示的行：空搜索时是「分组头 + 页项」，搜索时是平铺的命中项。
+    nav: Vec<model::NavEntry>,
+    /// 一级分组的展开状态，按 `NAV_GROUPS` 的下标索引。
+    expanded: Vec<bool>,
+    /// 每个一级分组一条抽屉：布尔状态只决定「往哪走」，行高走这条弹簧。
+    ///
+    /// 点下分组头之后，整组像抽屉一样平滑推回去 / 拉出来，而不是整列一步
+    /// 跳变；行程就是整组的高度，进度 `0` 时整组收没了。
+    nav_open: Vec<DrawerTransition>,
+    /// 侧栏头部的悬停 / 按下：0 头像、1 搜索框。
+    head: FeedbackSet,
+    hover_head: Option<usize>,
+    press_head: Option<usize>,
+    /// Shift 是否按下：可打印字符要靠它换算大小写与符号。
+    shift: bool,
+    /// 其余修饰键是否按住：捕获快捷键时要把它们拼进组合键。
+    ///
+    /// 与 `shift` 一样由主循环按 evdev 按下 / 松开事件维护，松手即清零，
+    /// 因此不会出现「上一次的组合键残留到下一次捕获」。
+    ctrl: bool,
+    alt: bool,
+    sup: bool,
+    /// 正在捕获新键位的快捷键行；`None` 表示没在捕获。
+    capture: Option<usize>,
     hover_page: Option<usize>,
     hover_row: Option<usize>,
     focus_row: Option<usize>,
@@ -108,17 +155,22 @@ struct SettingsApp {
     /// 侧栏选中高亮块的滑动位置，单位是「第几项」，可能是小数。
     nav_pill: Slide,
     /// 开关滑块的过渡进度，按行下标索引；非开关行恒为 0。
-    switches: ValueSet,
+    switches: SpringSet,
     /// 开关目标的暂存缓冲，避免每帧分配。
     switch_targets: Vec<f32>,
+    /// 当前动效参数：新建的抽屉过渡都用它，重载配置时一起更新。
+    motion: MotionSpec,
     thumbs: Vec<Canvas>,
     thumb_size: (u32, u32),
     active_tile: Option<usize>,
+    /// 当前壁纸来自本地图片时的路径；内置风格时为 `None`。
+    wallpaper_file: Option<String>,
     /// 「应用」页扫描出来的条目；其它页为空。
     apps: Vec<AppEntry>,
+    /// 当前登录账户：用户页的头像、姓名与只读信息都来自它。
+    account: Account,
     picker: Option<Picker>,
     menu: Option<ChoiceMenu>,
-    status: String,
     /// 用户点了关闭按钮或按 Esc 请求退出。
     quit: bool,
     sidebar_right: bool,
@@ -147,6 +199,26 @@ impl SettingsApp {
             scroll: 0.0,
             nav_scroll: 0.0,
             pointer_sidebar: false,
+            search: String::new(),
+            focus_search: false,
+            caret_anchor: Instant::now(),
+            caret_on: true,
+            nav: model::nav_entries(&vec![true; model::NAV_GROUPS.len()]),
+            expanded: vec![true; model::NAV_GROUPS.len()],
+            nav_open: vec![
+                DrawerTransition::new(MotionSpec::from_config(
+                    &config.motion
+                ));
+                model::NAV_GROUPS.len()
+            ],
+            head: FeedbackSet::new(MotionSpec::from_config(&config.motion)),
+            hover_head: None,
+            press_head: None,
+            shift: false,
+            ctrl: false,
+            alt: false,
+            sup: false,
+            capture: None,
             hover_page: None,
             hover_row: None,
             focus_row: None,
@@ -171,15 +243,17 @@ impl SettingsApp {
                 &config.motion,
             )),
             nav_pill: Slide::new(MotionSpec::from_config(&config.motion)),
-            switches: ValueSet::new(MotionSpec::from_config(&config.motion)),
+            switches: SpringSet::new(MotionSpec::from_config(&config.motion)),
             switch_targets: Vec::new(),
+            motion: MotionSpec::from_config(&config.motion),
             thumbs: Vec::new(),
             thumb_size: (0, 0),
             active_tile: None,
+            wallpaper_file: None,
             apps: Vec::new(),
+            account: Account::load(),
             picker: None,
             menu: None,
-            status: String::new(),
             quit: false,
             sidebar_right,
             tokens,
@@ -191,7 +265,8 @@ impl SettingsApp {
         app.refresh();
         // 首次打开时开关直接落在真实取值，不从 0 滑上来。
         app.reset_switches();
-        app.status = String::from("就绪，改动会立即写入配置文件");
+        // 分组展开进度同理：刚出现时整列就该是展开的，不该再滑一遍。
+        app.reset_nav_open();
         app
     }
 
@@ -202,6 +277,147 @@ impl SettingsApp {
             self.sidebar_right,
             self.gallery_tiles(),
         )
+    }
+
+    /// 按搜索词与分组展开状态重算导航行，并把滚动位置夹回新的范围。
+    fn rebuild_nav(&mut self) {
+        self.nav = if self.search.trim().is_empty() {
+            let open: Vec<f32> = self
+                .nav_open
+                .iter()
+                .map(DrawerTransition::progress)
+                .collect();
+            model::nav_entries_open(&self.expanded, &open)
+        } else {
+            model::search_entries(&self.search)
+        };
+        let max = layout::nav_max_scroll(&self.layout(), &self.nav);
+        self.nav_scroll = self.nav_scroll.clamp(0.0, max);
+    }
+
+    /// 设定某个分组的开合：布尔状态与抽屉一起改，两者不会走岔。
+    fn set_group_open(&mut self, group: usize, open: bool) {
+        let Some(flag) = self.expanded.get_mut(group) else {
+            return;
+        };
+        *flag = open;
+        if let Some(drawer) = self.nav_open.get_mut(group) {
+            if open {
+                drawer.open();
+            } else {
+                drawer.close();
+            }
+        }
+    }
+
+    /// 把抽屉的当前进度写回导航行：页项行高与高亮块都按它连续缩放。
+    ///
+    /// 搜索结果是一列平铺的页项，没有可折叠的分组，因此跳过。
+    fn apply_nav_reveal(&mut self) {
+        if !self.search.trim().is_empty() {
+            return;
+        }
+        let open: Vec<f32> = self
+            .nav_open
+            .iter()
+            .map(DrawerTransition::progress)
+            .collect();
+        for entry in &mut self.nav {
+            if entry.page.is_some() {
+                entry.reveal = open.get(entry.group).copied().unwrap_or(1.0);
+            }
+        }
+        // 整列变短后原来的滚动位置可能已经越界，夹回来才看得见最后一行。
+        let max = layout::nav_max_scroll(&self.layout(), &self.nav);
+        self.nav_scroll = self.nav_scroll.clamp(0.0, max);
+    }
+
+    /// 行里记的展开进度是否已经和抽屉对不上。
+    ///
+    /// 弹簧停稳的那一帧会把进度直接吸到目标，但 `sync` 此时返回的是
+    /// 「没有动画了」，只看返回值的调用方会漏掉这次变化。这里逐行比对，
+    /// 收尾那一帧才能把行高写回成整整齐齐的 0 或 1。
+    fn nav_reveal_stale(&self) -> bool {
+        self.nav.iter().any(|entry| {
+            if entry.page.is_none() {
+                return false;
+            }
+            let open = self
+                .nav_open
+                .get(entry.group)
+                .map_or(1.0, DrawerTransition::progress);
+            entry.reveal != open
+        })
+    }
+
+    /// 抽屉进度直接落到布尔状态上。
+    ///
+    /// 首次打开、重载配置时行下标换了含义，沿用旧进度会看到整列从别的位置
+    /// 滑过来，属于纯粹的视觉噪音。
+    fn reset_nav_open(&mut self) {
+        for (drawer, open) in self.nav_open.iter_mut().zip(&self.expanded) {
+            if *open {
+                drawer.open();
+            } else {
+                drawer.close();
+            }
+            drawer.settle();
+        }
+        self.apply_nav_reveal();
+    }
+
+    /// 当前页在页项里的位置（分组头不占位）。
+    ///
+    /// 折叠的分组也照样占位（只是行高收成 0），因此这里始终能给出槽位：
+    /// 高亮块因此可以跟着那一行原地收缩，而不是跳到别的行上去。
+    fn nav_slot(&self) -> Option<usize> {
+        self.nav
+            .iter()
+            .filter(|entry| entry.page.is_some())
+            .position(|entry| entry.page == Some(self.page))
+    }
+
+    /// 高亮块的滑动目标：页项不在当前列里（例如被搜索筛掉）时取 `-1`，
+    /// 高亮自然淡出。
+    fn nav_pill_target(&self) -> f32 {
+        self.nav_slot().map_or(-1.0, |slot| slot as f32)
+    }
+
+    /// 结构变化后把高亮块直接落到目标槽位。
+    ///
+    /// 改搜索词会让整列在「分组 + 页项」与「平铺命中项」之间换形，槽位下标
+    /// 随之整体跳变；此时若还按弹簧滑动，高亮块会从旧槽位一路滑过别的行再
+    /// 落到新位置，看起来像是「选错了页」。结构变化本来就没有可插值的起点，
+    /// 直接落位更符合直觉。折叠分组不算结构变化：行序不变，只有行高在变。
+    fn snap_nav_pill(&mut self) {
+        self.nav_pill.snap_to(self.nav_pill_target());
+    }
+
+    /// 展开 / 收起一级分组。
+    ///
+    /// 这里只翻转布尔目标，行高交给抽屉的弹簧：点下分组头的同一帧整组开始
+    /// 收缩，而不是整列一步跳到新布局。
+    fn toggle_group(&mut self, group: usize) {
+        let Some(open) = self.expanded.get(group).copied() else {
+            return;
+        };
+        self.set_group_open(group, !open);
+        // 重建只为把箭头朝向翻过来；此时抽屉还没推进，几何不会跳。
+        self.rebuild_nav();
+        self.press_page = None;
+        self.hover_page = None;
+        self.pages.clear();
+    }
+
+    /// 让当前页所在的分组保持展开：从搜索、键盘或其它入口切页时都要走一遍。
+    fn reveal_page(&mut self, page: usize) {
+        let Some(group) = model::group_of(page) else {
+            return;
+        };
+        if self.expanded.get(group) == Some(&false) {
+            self.set_group_open(group, true);
+            self.rebuild_nav();
+        }
     }
 
     /// 壁纸页才显示画廊，其它页给 0 让行列表占满。
@@ -243,8 +459,36 @@ impl SettingsApp {
             self.apps = yl_core::desktop::installed();
             self.scroll = 0.0;
         }
+        if page.id == "user" {
+            self.account.refresh_avatar();
+        }
         self.active_tile = self.current_style(&text);
+        self.wallpaper_file = self.current_file(&text);
         self.ensure_thumbs();
+    }
+
+    /// 当前壁纸来自本地图片时的路径；内置风格时返回 `None`。
+    ///
+    /// 画廊只为内置风格留格子，来源是文件时一张都不会高亮，绘制层据此
+    /// 在标题行右侧补一句说明。
+    fn current_file(&self, text: &str) -> Option<String> {
+        let page = &PAGES[self.page];
+        if page.id != "wallpaper" {
+            return None;
+        }
+        let source = page
+            .rows
+            .iter()
+            .find(|row| row.key == "source")
+            .map(|row| model::read(text, row));
+        if !matches!(source, Some(Value::Choice { index: 1 })) {
+            return None;
+        }
+        page.rows
+            .iter()
+            .find(|row| row.key == "path")
+            .map(|row| model::read(text, row).text(row.kind))
+            .filter(|path| !path.is_empty())
     }
 
     /// 当前正在使用的内置风格下标：来源是文件时画廊不高亮任何一张。
@@ -309,6 +553,7 @@ impl SettingsApp {
         );
         // 动效配置可能变了，所有进度集按新曲线重建。
         let spec = MotionSpec::from_config(&config.motion);
+        self.motion = spec;
         self.pages = FeedbackSet::new(spec);
         self.rows = FeedbackSet::new(spec);
         self.tiles = FeedbackSet::new(spec);
@@ -316,19 +561,35 @@ impl SettingsApp {
         self.picker_rows = FeedbackSet::new(spec);
         self.picker_up = FeedbackSet::new(spec);
         self.menu_rows = FeedbackSet::new(spec);
+        self.head = FeedbackSet::new(spec);
+        // 搜索词与导航项在重载后仍然有效，只把槽位对齐到当前页。
+        self.rebuild_nav();
         // 行下标对应的键可能变了，展开的菜单直接收起，免得指到别的行。
         self.menu = None;
+        // 快捷键捕获同理：重读后行下标可能指向别的键，不能继续往那一行写。
+        self.capture = None;
         // 动效配置变了，高亮块的滑动位置直接落到当前页，避免重建后再滑一遍。
         self.nav_pill = Slide::new(spec);
-        self.nav_pill.snap_to(self.page as f32);
-        // 开关的过渡进度重建后直接落在真实取值，不会重播一次滑动。
-        self.switches = ValueSet::new(spec);
+        self.nav_pill.snap_to(self.nav_pill_target());
+        // 开关的过渡进度按新曲线重建，但保留「当前滑到哪了」：改开关本身会
+        // 触发 yld 广播重载，如果这里直接落到真实取值，滑块动画只跑一两帧
+        // 就被掐断，看起来就成了闪过去。
+        let previous_switches = self.switches.values().to_vec();
+        self.switches = SpringSet::new(spec);
         self.switch_targets.clear();
+        // 分组抽屉同理：动效配置换了，整列不该再滑一遍。
+        self.nav_open =
+            vec![DrawerTransition::new(spec); model::NAV_GROUPS.len()];
         // 主题色可能变了，缩略图得按新底色重画。
         self.thumb_size = (0, 0);
         self.refresh();
-        self.reset_switches();
-        self.status = String::from("配置已重载");
+        // 播种后第一次同步的 dt 为 0，进度停在原处，之后接着滑向新目标。
+        self.switches.seed(&previous_switches);
+        let mut targets = std::mem::take(&mut self.switch_targets);
+        targets.extend(self.switch_targets());
+        self.switch_targets = targets;
+        self.switches.sync(&self.switch_targets, Instant::now());
+        self.reset_nav_open();
     }
 
     fn select_page(&mut self, index: usize) {
@@ -338,14 +599,40 @@ impl SettingsApp {
         self.page = index;
         self.scroll = 0.0;
         self.menu = None;
+        // 捕获态绑在具体页的行下标上，换页后行下标换了含义，必须退出。
+        self.capture = None;
+        // 从搜索结果里选中一页后清空过滤词：留着它会让侧栏继续只剩那几项。
+        // 清空后整列恢复完整排布，槽位会整体跳变，因此高亮块只能直接落位。
+        let had_search = !self.search.is_empty();
+        if had_search {
+            self.search.clear();
+            self.focus_search = false;
+        }
+        // 目标页所在的分组若被收起，先展开再算槽位，否则切过去页项是隐形的。
+        self.reveal_page(index);
+        self.rebuild_nav();
+        if had_search {
+            self.snap_nav_pill();
+        }
         // 页数超过一列时，选中的页必须滚进可视范围，否则键盘切页会切到看不见的项。
-        let layout = self.layout();
-        let view = (layout.sidebar.h - layout::PAD * 2.0).max(0.0);
-        let top = index as f32 * (layout::NAV_ITEM_H + layout::NAV_ITEM_GAP)
-            - self.nav_scroll;
-        if top < 0.0 || top + layout::NAV_ITEM_H > view {
-            self.nav_scroll =
-                layout::nav_scroll_for(&layout, PAGES.len(), index);
+        // 排布带分组头与留白，所以可见性判断也用同一份几何，不能拿平铺公式近似。
+        if let Some(slot) = self.nav_slot() {
+            let layout = self.layout();
+            if let Some(rect) =
+                layout::nav_geom(&layout, &self.nav, self.nav_scroll)
+                    .pages
+                    .get(slot)
+                    .copied()
+            {
+                let top = layout::nav_top(&layout);
+                let bottom = layout.sidebar.bottom() - layout::PAD;
+                if rect.y < top || rect.bottom() > bottom {
+                    // 槽位只用来取高亮块矩形；滚动目标按页下标算，两者在
+                    // 侧栏跳过某一页（例如账户页只走头像入口）后不再相等。
+                    self.nav_scroll =
+                        layout::nav_scroll_for_page(&layout, &self.nav, index);
+                }
+            }
         }
         self.focus_row = None;
         self.hover_row = None;
@@ -357,7 +644,6 @@ impl SettingsApp {
         self.refresh();
         // 换页后行下标换了含义，开关进度直接落到新页的真实取值，避免串页滑动。
         self.reset_switches();
-        self.status = format!("已切换到「{}」", PAGES[index].title);
     }
 
     /// 写回一行。成功返回 true。
@@ -380,11 +666,10 @@ impl SettingsApp {
             return false;
         }
         if let Err(error) = write_config(&updated) {
-            self.status = format!("写入失败：{error}");
+            eprintln!("[yl-settings] 写入失败：{error}");
             return false;
         }
         self.values[row] = value;
-        self.status = format!("已保存 {}", def.label);
         self.refresh();
         if def.section == "wallpaper" && def.key == "source" {
             self.prompt_for_file_if_needed();
@@ -392,9 +677,7 @@ impl SettingsApp {
         notify_daemon();
         // Dock 的开关要立刻生效：关掉时进程退出，打开时进程补起来。
         if def.section == "bar" && def.key == "dock" {
-            if let Some(message) = sync_dock() {
-                self.status = message;
-            }
+            let _ = sync_dock();
         }
         true
     }
@@ -435,20 +718,30 @@ impl SettingsApp {
             layout: self.layout(),
             page_index: self.page,
             nav_pill: self.nav_pill.value(),
+            search: &self.search,
+            search_focus: self.focus_search,
+            caret_on: self.caret_on,
+            account_name: &self.account.name,
+            account_detail: &self.account.detail,
+            account_avatar: self.account.side_avatar.as_ref(),
+            head: &self.head,
+            nav: &self.nav,
             switches: self.switches.values(),
             values: &self.values,
             pages: &self.pages,
             rows: &self.rows,
             focus_row: self.focus_row,
+            capture: self.capture,
             close: self.close.get(0),
             scroll: self.scroll,
             nav_scroll: self.nav_scroll,
-            status: &self.status,
             thumbs: &self.thumbs,
             tiles: &self.tiles,
             active_tile: self.active_tile,
+            wallpaper_file: self.wallpaper_file.as_deref(),
             apps: &self.apps,
             picker: self.picker.as_ref().map(|picker| PickerView {
+                title: "选择壁纸",
                 dir: &picker.label,
                 entries: &picker.entries,
                 scroll: picker.scroll,
@@ -460,14 +753,40 @@ impl SettingsApp {
                 entries: menu.entries,
                 selected: menu.selected,
                 rows: &self.menu_rows,
+                progress: menu.drawer.progress(),
             }),
+            user: self.user_view(),
+            password: None,
         }
+    }
+
+    /// 「用户」页的账户卡片；其它页返回 `None`。
+    ///
+    /// 头像来源与 [`Account`] 完全一致，绘制层只拿到借用，不做任何解码。
+    fn user_view(&self) -> Option<paint::UserView<'_>> {
+        if PAGES[self.page].id != "user" {
+            return None;
+        }
+        let account = &self.account;
+        Some(paint::UserView {
+            user: &account.user,
+            name: &account.name,
+            detail: &account.detail,
+            home: &account.home,
+            shell: &account.shell,
+            avatar_path: if account.avatar_path.is_empty() {
+                "默认头像（首字母）"
+            } else {
+                account.avatar_path.as_str()
+            },
+            avatar: account.avatar.as_ref(),
+        })
     }
 
     fn hit(&self, x: f64, y: f64) -> Hit {
         let mut hit = paint::hit(
             &self.layout(),
-            PAGES.len(),
+            &self.nav,
             self.nav_scroll,
             self.scroll,
             x as f32,
@@ -478,21 +797,90 @@ impl SettingsApp {
             hit.row = None;
             hit.control = false;
         }
+        // 账户页没有配置行，整页只有卡片与只读信息，行命中一律作废。
+        if PAGES[self.page].id == "user" {
+            hit.row = None;
+            hit.control = false;
+        }
         hit
     }
 
     fn on_key(&mut self, code: u32, pressed: bool) -> bool {
-        if !pressed {
+        // 修饰键只更新状态，不参与后续处理：捕获快捷键要靠它们拼组合键，
+        // 搜索框要靠 Shift 换算大小写。
+        if keymap::is_shift(code) {
+            self.shift = pressed;
             return false;
         }
         if keymap::is_ctrl(code) {
+            self.ctrl = pressed;
             return false;
+        }
+        if keymap::is_alt(code) {
+            self.alt = pressed;
+            return false;
+        }
+        if keymap::is_super(code) {
+            self.sup = pressed;
+            return false;
+        }
+        if !pressed {
+            return false;
+        }
+        // 捕获态优先级最高：此时所有按键都归快捷键编辑，不能漏进搜索框或导航。
+        if self.capture.is_some() {
+            return self.on_capture_key(code);
         }
         if self.picker.is_some() {
             return self.on_picker_key(code);
         }
-        if self.menu.is_some() {
+        if self.menu_interactive() {
             return self.on_menu_key(code);
+        }
+        // 搜索框聚焦时，可打印字符先进搜索词，其余按键按搜索框语义处理。
+        if self.focus_search {
+            if let Some(ch) = keymap::text(code, self.shift) {
+                self.search.push(ch);
+                self.rebuild_nav();
+                self.snap_nav_pill();
+                self.restart_caret();
+                return true;
+            }
+            return match keymap::named(code) {
+                Some(NamedKey::Escape) => {
+                    if self.search.is_empty() {
+                        self.focus_search = false;
+                    } else {
+                        self.search.clear();
+                        self.rebuild_nav();
+                        self.snap_nav_pill();
+                        self.restart_caret();
+                    }
+                    true
+                }
+                Some(NamedKey::Backspace) => {
+                    self.search.pop();
+                    self.rebuild_nav();
+                    self.snap_nav_pill();
+                    self.restart_caret();
+                    true
+                }
+                Some(NamedKey::Enter) => {
+                    self.focus_search = false;
+                    if let Some(first) =
+                        self.nav.iter().find_map(|entry| entry.page)
+                    {
+                        self.select_page(first);
+                    }
+                    true
+                }
+                _ => false,
+            };
+        } else if keymap::text(code, self.shift) == Some('/') {
+            // `/` 直接把焦点送进搜索框，和文件管理器保持同一个习惯。
+            self.focus_search = true;
+            self.restart_caret();
+            return true;
         }
         match keymap::named(code) {
             Some(NamedKey::Tab) => {
@@ -502,9 +890,7 @@ impl SettingsApp {
             }
             Some(NamedKey::Escape) => {
                 // 有焦点先撤焦点，再按一次就关窗口，与桌面应用的习惯一致。
-                if self.focus_row.take().is_some() {
-                    self.status = String::from("就绪，改动会立即写入配置文件");
-                } else {
+                if self.focus_row.take().is_none() {
                     self.quit = true;
                 }
                 true
@@ -541,6 +927,71 @@ impl SettingsApp {
             }
             _ => false,
         }
+    }
+
+    /// 用合成器下发的修饰键掩码同步状态。
+    ///
+    /// 焦点切换时合成器会丢掉按键的「松开」事件，只靠按键事件跟踪会留下
+    /// 幽灵 Shift，捕获出来的组合键就会凭空多出一项。掩码是 xkb 的修饰键
+    /// 状态：bit0 Shift、bit2 Ctrl、bit3 Alt(Mod1)、bit6 Super(Mod4)。
+    fn on_modifiers(&mut self, depressed: u32) -> bool {
+        self.shift = depressed & (1 << 0) != 0;
+        self.ctrl = depressed & (1 << 2) != 0;
+        self.alt = depressed & (1 << 3) != 0;
+        self.sup = depressed & (1 << 6) != 0;
+        false
+    }
+
+    /// 捕获态下按下了一个键：修饰键等待、Esc 取消、Backspace 清除、其余写回。
+    fn on_capture_key(&mut self, code: u32) -> bool {
+        let Some(row) = self.capture else {
+            return false;
+        };
+        // 修饰键本身不提交：组合键要等主键按下才知道写什么。
+        if keymap::is_shift(code)
+            || keymap::is_ctrl(code)
+            || keymap::is_alt(code)
+            || keymap::is_super(code)
+        {
+            return true;
+        }
+        match keymap::named(code) {
+            Some(NamedKey::Escape) => {
+                self.capture = None;
+                return true;
+            }
+            // 清空即「不绑定」：写回空字符串，niri 段里这一行就不再生效。
+            Some(NamedKey::Backspace) | Some(NamedKey::Delete) => {
+                self.capture = None;
+                return self.commit(row, Value::Text(String::new()));
+            }
+            _ => {}
+        }
+        let Some(name) = keymap::key_name(code) else {
+            // 没映射的键（例如修饰键组合之外的按键）直接吞掉，不写入非法键位。
+            return true;
+        };
+        let mods = keymap::Mods {
+            ctrl: self.ctrl,
+            alt: self.alt,
+            shift: self.shift,
+            sup: self.sup,
+        };
+        // 裸键或只有 Shift 的组合会吞掉正常输入，必须带 Mod / Ctrl / Alt。
+        if !mods.has_base() {
+            return true;
+        }
+        self.capture = None;
+        self.commit(row, Value::Text(keymap::combo(mods, name)))
+    }
+
+    /// 进入捕获态：记下行号，下一次按键就写进这一行。
+    fn begin_capture(&mut self, row: usize) -> bool {
+        self.capture = Some(row);
+        self.focus_row = Some(row);
+        // 搜索框聚焦时按下的键会先被它吃掉，捕获前必须先交出焦点。
+        self.focus_search = false;
+        true
     }
 
     fn move_focus(&mut self, delta: isize) -> bool {
@@ -582,6 +1033,8 @@ impl SettingsApp {
         let next = match def.kind {
             Kind::Toggle | Kind::Switch { .. } => model::toggle(&value),
             Kind::Choice { .. } => model::cycle(&value, def.kind),
+            // 快捷键没有「上一个 / 下一个」可言，左右方向键不改它。
+            Kind::Key => return false,
             _ => model::nudge(def.kind, &value, direction),
         };
         self.commit(row, next)
@@ -599,6 +1052,9 @@ impl SettingsApp {
         };
         if matches!(def.kind, Kind::Choice { .. }) {
             return self.open_choice_menu(row);
+        }
+        if def.kind == Kind::Key {
+            return self.begin_capture(row);
         }
         let value = self.values[row].clone();
         let next = match def.kind {
@@ -628,7 +1084,7 @@ impl SettingsApp {
             }
             return changed;
         }
-        if self.menu.is_some() {
+        if self.menu_interactive() {
             let hit = self.menu_hit(x, y);
             let changed = self
                 .menu
@@ -655,14 +1111,19 @@ impl SettingsApp {
             }
         }
         let hit = self.hit(x, y);
-        let changed = hit.page != self.hover_page
-            || hit.row != self.hover_row
+        // 悬停只认控件区：行是定位用的，鼠标划过标题不该让开关亮起来。
+        let hover_row = hit.row.filter(|_| hit.control || self.is_apps());
+        let head = head_slot(&hit);
+        let changed = hit.nav != self.hover_page
+            || hover_row != self.hover_row
             || hit.tile != self.hover_tile
-            || hit.close != self.hover_close;
-        self.hover_page = hit.page;
-        self.hover_row = hit.row;
+            || hit.close != self.hover_close
+            || head != self.hover_head;
+        self.hover_page = hit.nav;
+        self.hover_row = hover_row;
         self.hover_tile = hit.tile;
         self.hover_close = hit.close;
+        self.hover_head = head;
         changed | dragged
     }
 
@@ -672,7 +1133,7 @@ impl SettingsApp {
     /// 免得点弹窗空白处把窗口拖走。
     fn drag_handle(&self, x: f64, y: f64) -> bool {
         self.picker.is_none()
-            && self.menu.is_none()
+            && !self.menu_interactive()
             && paint::chrome_for(&self.layout(), &self.scale)
                 .hits_drag(x as f32, y as f32)
     }
@@ -690,7 +1151,7 @@ impl SettingsApp {
             }
             return;
         }
-        if self.menu.is_some() {
+        if self.menu_interactive() {
             let hit = self.menu_hit(x, y);
             if let Some(menu) = self.menu.as_mut() {
                 menu.press = hit.entry;
@@ -698,10 +1159,12 @@ impl SettingsApp {
             return;
         }
         let hit = self.hit(x, y);
-        self.press_page = hit.page;
-        self.press_row = hit.row;
+        self.press_page = hit.nav;
+        // 按下反馈与悬停一致：只落在控件上，整行不参与。
+        self.press_row = hit.row.filter(|_| hit.control || self.is_apps());
         self.press_tile = hit.tile;
         self.press_close = hit.close;
+        self.press_head = head_slot(&hit);
         // 按在滑块的轨道上就开始拖动：之后的移动事件按横坐标连续取值，
         // 而不是只在按下的一瞬间取一次（那正是「只能点不能拖」的原因）。
         self.drag_row = match (self.is_apps(), hit.row, hit.control) {
@@ -730,6 +1193,7 @@ impl SettingsApp {
             | self.press_row.take().is_some()
             | self.press_tile.take().is_some()
             | std::mem::take(&mut self.press_close)
+            | std::mem::take(&mut self.press_head).is_some()
             | picker
             | menu
             | dragged
@@ -746,11 +1210,49 @@ impl SettingsApp {
         self.commit(row, value)
     }
 
+    /// 光标相位从「亮」重新计时。
+    ///
+    /// 聚焦、敲键之后光标要立刻出现：相位继续沿用旧锚点的话，最坏要等
+    /// 一秒才亮，看起来像没响应。
+    fn restart_caret(&mut self) {
+        self.caret_anchor = Instant::now();
+        self.caret_on = true;
+    }
+
+    /// 搜索框聚焦时按时间翻转光标相位，返回是否发生了变化。
+    fn sync_caret(&mut self, now: Instant) -> bool {
+        if !self.focus_search {
+            return false;
+        }
+        let lit = caret_lit(now.duration_since(self.caret_anchor).as_millis());
+        if self.caret_on == lit {
+            return false;
+        }
+        self.caret_on = lit;
+        true
+    }
+
+    /// 静止时的唤醒上限：搜索框聚焦就掐在光标翻转点上醒一次。
+    ///
+    /// 不把整窗抬到 60fps：光标一秒才翻一次，中间那些帧画出来完全一样。
+    fn idle_wait(&self, now: Instant) -> u32 {
+        if !self.focus_search {
+            return pace::IDLE_WAIT_MS;
+        }
+        caret_remaining(now.duration_since(self.caret_anchor).as_millis())
+            .min(pace::IDLE_WAIT_MS)
+    }
+
     /// 把悬停 / 按下落点推给各进度集，返回是否还有过渡在跑。
     fn sync_feedback(&mut self, now: Instant) -> bool {
-        let pages =
-            self.pages
-                .sync(PAGES.len(), self.hover_page, self.press_page, now);
+        let caret = self.sync_caret(now);
+        let pages = self.pages.sync(
+            self.nav.len(),
+            self.hover_page,
+            self.press_page,
+            now,
+        );
+        let head = self.head.sync(2, self.hover_head, self.press_head, now);
         let rows = self.rows.sync(
             self.row_count(),
             self.hover_row,
@@ -769,7 +1271,15 @@ impl SettingsApp {
             self.press_close.then_some(0),
             now,
         );
-        let nav = self.nav_pill.sync(self.page as f32, now);
+        // 页项被折叠分组藏起来（或刚重新露出）时，槽位没有可信的起点与终点：
+        // 直接落位，免得高亮块从别的行滑过来，看起来像选错了页。
+        let nav_target = self.nav_pill_target();
+        let nav = if nav_target < 0.0 || self.nav_pill.value() < 0.0 {
+            self.nav_pill.snap_to(nav_target);
+            false
+        } else {
+            self.nav_pill.sync(nav_target, now)
+        };
         // 开关的过渡目标来自当前取值；应用页没有开关，槽位自然为空。
         // 先借出缓冲区再算目标，避免与 `&self` 的可变借用冲突，也不额外分配。
         let mut targets = std::mem::take(&mut self.switch_targets);
@@ -777,6 +1287,18 @@ impl SettingsApp {
         targets.extend(self.switch_targets());
         self.switch_targets = targets;
         let switches = self.switches.sync(&self.switch_targets, now);
+        // 分组抽屉：进度一变就写回行序列，绘制与命中拿到的永远是当前这一帧
+        // 的几何。动效关闭时 `open` / `close` 已经直接落位，这里不会再报动画。
+        let mut groups = false;
+        for drawer in &mut self.nav_open {
+            groups |= drawer.sync(now);
+        }
+        // 弹簧停稳的那一帧会直接把进度吸到目标，`sync` 却返回 false：只看
+        // 返回值的话，最后这一步没人写回，页项会停在离终点差一丁点的地方。
+        // 因此按「行里记的进度和抽屉是否一致」来决定写回，收尾才收得干净。
+        if groups || self.nav_reveal_stale() {
+            self.apply_nav_reveal();
+        }
         let picker = match self.picker.as_ref() {
             Some(picker) => self.picker_rows.sync(
                 picker.entries.len(),
@@ -795,24 +1317,37 @@ impl SettingsApp {
             ),
             None => false,
         };
-        let menu = match self.menu.as_ref() {
-            Some(menu) => self.menu_rows.sync(
-                menu.entries.len(),
-                menu.hover,
-                menu.press,
-                now,
-            ),
+        let mut menu_drawer = false;
+        let menu = match self.menu.as_mut() {
+            Some(menu) => {
+                menu_drawer = menu.drawer.sync(now);
+                self.menu_rows.sync(
+                    menu.entries.len(),
+                    menu.hover,
+                    menu.press,
+                    now,
+                )
+            }
             None => false,
         };
+        // 抽屉退到底之后才把菜单摘掉：退场期间必须继续画，否则会半路消失。
+        if self.menu.as_ref().is_some_and(|menu| menu.drawer.is_gone()) {
+            self.menu = None;
+            self.menu_rows.clear();
+        }
         pages
+            || head
             || rows
             || tiles
             || close
             || nav
             || switches
+            || groups
             || picker
             || up
             || menu
+            || menu_drawer
+            || caret
     }
 
     /// 让开关进度立刻落到当前页的真实取值。
@@ -872,10 +1407,12 @@ impl SettingsApp {
         self.hover_row = None;
         self.hover_tile = None;
         self.hover_close = false;
+        self.hover_head = None;
         self.press_page = None;
         self.press_row = None;
         self.press_tile = None;
         self.press_close = false;
+        self.press_head = None;
         if let Some(picker) = self.picker.as_mut() {
             picker.hover = None;
             picker.press = None;
@@ -890,6 +1427,7 @@ impl SettingsApp {
         self.rows.clear();
         self.tiles.clear();
         self.close.clear();
+        self.head.clear();
         self.picker_rows.clear();
         self.picker_up.clear();
         self.menu_rows.clear();
@@ -898,6 +1436,10 @@ impl SettingsApp {
     fn on_click(&mut self, button: PointerButton, x: f64, y: f64) -> bool {
         if button != PointerButton::Left {
             return false;
+        }
+        // 捕获态下点任何地方都先退出捕获：用户改主意时不至于被一次误触卡住。
+        if self.capture.take().is_some() {
+            return true;
         }
         if self.picker.is_some() {
             let hit = self.picker_hit(x, y);
@@ -914,7 +1456,7 @@ impl SettingsApp {
             }
             return true;
         }
-        if self.menu.is_some() {
+        if self.menu_interactive() {
             let hit = self.menu_hit(x, y);
             if let Some(index) = hit.entry {
                 return self.choose_menu_entry(index);
@@ -924,8 +1466,27 @@ impl SettingsApp {
             return true;
         }
         let hit = self.hit(x, y);
+        // 点在搜索框以外的地方就交出输入焦点，免得后续按键还往搜索词里跑。
+        if self.focus_search && !hit.search {
+            self.focus_search = false;
+        }
         if hit.close {
             self.quit = true;
+            return true;
+        }
+        if hit.avatar {
+            if let Some(index) = model::page_index("user") {
+                self.select_page(index);
+            }
+            return true;
+        }
+        if hit.search {
+            self.focus_search = true;
+            self.restart_caret();
+            return true;
+        }
+        if let Some(group) = hit.nav_group {
+            self.toggle_group(group);
             return true;
         }
         if let Some(page) = hit.page {
@@ -951,18 +1512,23 @@ impl SettingsApp {
         let Some(def) = PAGES[self.page].rows.get(row) else {
             return false;
         };
+        // 只有控件区响应：点标题、提示文字、行内空白都不改值，也不抢焦点。
+        if !hit.control {
+            return false;
+        }
         self.focus_row = Some(row);
         if def.kind == Kind::Action {
             self.open_picker();
-            return true;
-        }
-        if !hit.control {
             return true;
         }
         // 多选行点一下是「展开菜单」而不是「换下一个」：选项一多，
         // 循环切换要点好几次才能落到想要的那一项。
         if matches!(def.kind, Kind::Choice { .. }) {
             return self.open_choice_menu(row);
+        }
+        // 快捷键行点一下进入捕获，随后按下的组合键直接写回。
+        if def.kind == Kind::Key {
+            return self.begin_capture(row);
         }
         let value = self.values[row].clone();
         let next = match def.kind {
@@ -991,7 +1557,7 @@ impl SettingsApp {
             return self.scroll_picker(value);
         }
         // 菜单贴着控件展开，滚动会把两者拉开，干脆先收起菜单。
-        if self.menu.is_some() {
+        if self.menu_interactive() {
             self.close_choice_menu();
             return true;
         }
@@ -1015,9 +1581,12 @@ impl SettingsApp {
         if layout.sidebar.w <= 0.0 {
             return false;
         }
-        let step = layout::NAV_ITEM_H + layout::NAV_ITEM_GAP;
-        let step = if value < 0.0 { step } else { -step };
-        let max = layout::nav_max_scroll(&layout, PAGES.len());
+        let step = if value < 0.0 {
+            NAV_WHEEL_ROWS
+        } else {
+            -NAV_WHEEL_ROWS
+        };
+        let max = layout::nav_max_scroll(&layout, &self.nav);
         let next = (self.nav_scroll + step).clamp(0.0, max);
         if next == self.nav_scroll {
             return false;
@@ -1039,6 +1608,9 @@ impl SettingsApp {
             _ => 0,
         };
         self.focus_row = Some(row);
+        let mut drawer = DrawerTransition::new(self.motion);
+        // 从收起态拉开：面板贴着控件滑出来，而不是原地突然出现。
+        drawer.open();
         self.menu = Some(ChoiceMenu {
             row,
             entries: labels,
@@ -1046,14 +1618,27 @@ impl SettingsApp {
             // 悬停直接落在当前项上，键盘与鼠标的起点一致。
             hover: Some(selected),
             press: None,
+            drawer,
         });
         self.menu_rows.clear();
         true
     }
 
+    /// 收起菜单：抽屉原路推回去，动画跑完才把菜单从状态里摘掉。
     fn close_choice_menu(&mut self) {
-        self.menu = None;
+        if let Some(menu) = self.menu.as_mut() {
+            menu.drawer.close();
+            menu.hover = None;
+            menu.press = None;
+        }
         self.menu_rows.clear();
+    }
+
+    /// 菜单是否正在接受交互。
+    ///
+    /// 退场期间菜单仍然存在（要画动画），但它已经不该再响应悬停与点击。
+    fn menu_interactive(&self) -> bool {
+        self.menu.as_ref().is_some_and(|menu| menu.drawer.is_open())
     }
 
     fn menu_hit(&self, x: f64, y: f64) -> paint::MenuHit {
@@ -1065,6 +1650,7 @@ impl SettingsApp {
             menu.row,
             self.scroll,
             menu.entries.len(),
+            menu.drawer.progress(),
             x as f32,
             y as f32,
         )
@@ -1150,12 +1736,11 @@ impl SettingsApp {
                 _ => paths::home(),
             };
         }
-        let label = short_path(&start.display().to_string());
+        let label = paths::shorten_home(&start.display().to_string());
         let entries = picker_entries(&start);
-        let count = entries.len();
         self.picker = Some(Picker {
             dir: start,
-            label: label.clone(),
+            label,
             entries,
             scroll: 0.0,
             hover: None,
@@ -1165,26 +1750,23 @@ impl SettingsApp {
         });
         self.picker_rows.clear();
         self.picker_up.clear();
-        self.status = format!("浏览 {label}：{count} 项");
     }
 
     fn close_picker(&mut self) {
         self.picker = None;
         self.picker_rows.clear();
         self.picker_up.clear();
-        self.status = String::from("已取消选择");
     }
 
     /// 进入 `dir`：换目录、重列条目，并把滚动与悬停归零。
     fn enter_picker_dir(&mut self, dir: PathBuf) {
-        let label = short_path(&dir.display().to_string());
+        let label = paths::shorten_home(&dir.display().to_string());
         let entries = picker_entries(&dir);
-        let count = entries.len();
         let Some(picker) = self.picker.as_mut() else {
             return;
         };
         picker.dir = dir;
-        picker.label = label.clone();
+        picker.label = label;
         picker.entries = entries;
         picker.scroll = 0.0;
         picker.hover = None;
@@ -1193,10 +1775,9 @@ impl SettingsApp {
         picker.press_up = false;
         self.picker_rows.clear();
         self.picker_up.clear();
-        self.status = format!("浏览 {label}：{count} 项");
     }
 
-    /// 回到上一级目录；已经在根目录时只给提示，不关弹窗。
+    /// 回到上一级目录；已经在根目录时不动作，弹窗留着。
     fn enter_parent_dir(&mut self) -> bool {
         let Some(dir) = self.picker.as_ref().map(|picker| picker.dir.clone())
         else {
@@ -1204,7 +1785,7 @@ impl SettingsApp {
         };
         match dir.parent() {
             Some(parent) => self.enter_picker_dir(parent.to_path_buf()),
-            None => self.status = String::from("已经在最顶层目录"),
+            None => return false,
         }
         true
     }
@@ -1340,12 +1921,10 @@ impl SettingsApp {
             "builtin",
         );
         if let Err(error) = write_config(&patched) {
-            self.status = format!("写入失败：{error}");
+            eprintln!("[yl-settings] 写入失败：{error}");
             return true;
         }
         self.refresh();
-        self.status =
-            format!("已切换到内置「{}」壁纸", model::STYLE_LABELS[index]);
         notify_daemon();
         true
     }
@@ -1362,11 +1941,10 @@ impl SettingsApp {
             "file",
         );
         if let Err(error) = write_config(&patched) {
-            self.status = format!("写入失败：{error}");
+            eprintln!("[yl-settings] 写入失败：{error}");
             return true;
         }
         self.refresh();
-        self.status = format!("已选择图片 {}", short_path(path));
         notify_daemon();
         true
     }
@@ -1376,11 +1954,9 @@ impl SettingsApp {
         let Some(entry) = self.apps.get(row) else {
             return false;
         };
-        let name = entry.name.clone();
         let terminal = entry.terminal;
         let mut fields = entry.command().into_iter();
         let Some(program) = fields.next() else {
-            self.status = format!("{name} 没有可执行的命令");
             return true;
         };
         let args: Vec<String> = fields.collect();
@@ -1388,17 +1964,12 @@ impl SettingsApp {
         // 终端应用必须先包一层终端，否则多半因为拿不到 tty 直接退出。
         let mut command = Command::new("yl-term");
         command.arg("-e").arg(&program).args(&args);
-        let mut ok = terminal && spawn_reaped(&mut command);
+        let ok = terminal && spawn_reaped(&mut command);
         if !ok {
             let mut direct = Command::new(&program);
             direct.args(&args);
-            ok = spawn_reaped(&mut direct);
+            let _ = spawn_reaped(&mut direct);
         }
-        self.status = if ok {
-            format!("已启动 {name}")
-        } else {
-            format!("启动 {name} 失败")
-        };
         true
     }
 
@@ -1410,29 +1981,22 @@ impl SettingsApp {
         let Some(entry) = self.apps.get(row) else {
             return false;
         };
-        let name = entry.name.clone();
         if !entry.removable() {
-            self.status =
-                format!("{name} 来自系统目录，请用发行版的包管理器卸载");
             return true;
         }
         let source = entry.source.clone();
-        match std::fs::remove_file(&source) {
-            Ok(()) => {
-                self.status = format!("已卸载 {name}");
-                self.apps = yl_core::desktop::installed();
-                self.hover_row = None;
-                self.press_row = None;
-                self.rows.clear();
-                let last = self.apps.len().saturating_sub(1);
-                self.focus_row = if self.apps.is_empty() {
-                    None
-                } else {
-                    Some(row.min(last))
-                };
-                self.ensure_visible(self.focus_row.unwrap_or(0));
-            }
-            Err(error) => self.status = format!("卸载 {name} 失败：{error}"),
+        if std::fs::remove_file(&source).is_ok() {
+            self.apps = yl_core::desktop::installed();
+            self.hover_row = None;
+            self.press_row = None;
+            self.rows.clear();
+            let last = self.apps.len().saturating_sub(1);
+            self.focus_row = if self.apps.is_empty() {
+                None
+            } else {
+                Some(row.min(last))
+            };
+            self.ensure_visible(self.focus_row.unwrap_or(0));
         }
         true
     }
@@ -1448,15 +2012,38 @@ pub fn run() -> ExitCode {
     }
 }
 
-fn main_loop() -> Result<(), String> {
-    let mut state = SettingsApp::new();
-    if let Some(page) = std::env::args().nth(1) {
-        if let Some(index) = model::page_index(&page) {
-            state.select_page(index);
+/// 把这次启动的页转交给已经在跑的实例；返回是否交接成功。
+///
+/// 转交是单向的：本进程接下来就退出，没有理由再等一份用不到的应答。
+/// 失败说明对端其实连不上（例如 socket 权限不对），这时不能什么都不显示，
+/// 还是自己开一个窗口，至少点得开。
+fn forward_to_resident(page: Option<&str>) -> bool {
+    let request = ComponentRequest::Show {
+        view: page.unwrap_or_default().to_string(),
+    };
+    match transport::send_component_now(Component::Settings, &request) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("[yl-settings] 转交失败：{error}");
+            false
         }
     }
-    let mut app = App::connect().map_err(|error| error.to_string())?;
+}
+
+fn main_loop() -> Result<(), String> {
+    let page = std::env::args().nth(1);
     let listener = Listener::spawn(Component::Settings);
+    // 标准路径上已经有实例在监听：这次只是「又开了一个窗口」。设置窗口读写
+    // 同一份 `config.toml`，两块窗口同时开着时一边改了另一边不会跟着刷新，
+    // 用户看到的就是「改完没生效」。把这次的页转交过去然后退出，只留一个。
+    if !listener.listening() && forward_to_resident(page.as_deref()) {
+        return Ok(());
+    }
+    let mut state = SettingsApp::new();
+    if let Some(index) = page.as_deref().and_then(model::page_index) {
+        state.select_page(index);
+    }
+    let mut app = App::connect().map_err(|error| error.to_string())?;
     app.set_wake_fd(listener.wake_fd());
 
     // 窗口尺寸：上次记住的优先，否则按配置档位缩放基准尺寸。
@@ -1473,21 +2060,23 @@ fn main_loop() -> Result<(), String> {
     let mut dirty = true;
     // 上一帧是否真的提交出了内容：动画节拍靠它判断有没有帧在等上屏。
     let mut committed = true;
+    // 当前是否已为本窗口挂上快捷键抑制器。
+    let mut inhibited = false;
 
     loop {
         if surface.is_none() {
-            surface = Some(open_surface(&mut app, sizing.initial())?);
+            surface = Some(app.open_app_window("yl-settings", "系统设置", sizing.initial())?);
         }
 
-        let feedback_animating = state.sync_feedback(Instant::now());
-        // 动画期间跟着合成器节拍走：上一帧提交过就等它回报上屏再画下一帧，
-        // 没提交出内容时退回定时器节拍，避免空转。
-        let wait = match (dirty, feedback_animating) {
-            (true, _) => 0,
-            (false, true) if committed => app.frame_wait(surface, ANIM_WAIT_MS),
-            (false, true) => ANIM_WAIT_MS,
-            (false, false) => IDLE_WAIT_MS,
-        };
+        let now = Instant::now();
+        let feedback_animating = state.sync_feedback(now);
+        let wait = pace::wait_ms(
+            dirty,
+            feedback_animating,
+            committed,
+            state.idle_wait(now),
+            || app.frame_wait(surface, pace::ANIM_WAIT_MS),
+        );
         let events = app.pump(wait).map_err(|error| error.to_string())?;
 
         for request in listener.poll() {
@@ -1541,6 +2130,12 @@ fn main_loop() -> Result<(), String> {
                     event: InputEvent::Key { code, pressed },
                 } if Some(*id) == surface => {
                     dirty |= state.on_key(*code, *pressed);
+                }
+                Event::Input {
+                    id,
+                    event: InputEvent::Modifiers { depressed, .. },
+                } if Some(*id) == surface => {
+                    dirty |= state.on_modifiers(*depressed);
                 }
                 Event::Input {
                     id,
@@ -1600,6 +2195,25 @@ fn main_loop() -> Result<(), String> {
             return Ok(());
         }
 
+        // 捕获快捷键期间挂上抑制器，把全局键位临时透传给本窗口。
+        //
+        // 要改的键往往正是「当前已被占用」的那一个：不抑制的话，合成器会先执行
+        // 那个动作，窗口连按键都收不到。合成器不支持该协议时也记为已处理，
+        // 免得每轮都去重试。
+        if let Some(id) = surface {
+            match (state.capture.is_some(), inhibited) {
+                (true, false) => {
+                    let _ = app.inhibit_shortcuts(id);
+                    inhibited = true;
+                }
+                (false, true) => {
+                    app.release_shortcuts(id);
+                    inhibited = false;
+                }
+                _ => {}
+            }
+        }
+
         // 静止时不再唤醒：窗口的淡入淡出交给 niri 自己的动画。
         if !dirty && !feedback_animating {
             // 空闲轮次把拖出来的尺寸落一次盘：拖动期间合成器会连发多条
@@ -1634,25 +2248,13 @@ fn main_loop() -> Result<(), String> {
     }
 }
 
-fn open_surface(app: &mut App, size: (u32, u32)) -> Result<SurfaceId, String> {
-    let options = WindowOptions::app("yl-settings", "系统设置", size.0, size.1);
-    app.create_window(&options)
-        .map_err(|error| error.to_string())
-}
-
 fn config_path() -> PathBuf {
     paths::config_file()
 }
 
 /// 缩略图的基准色，与守护进程生成壁纸时取同一个种子色。
 fn wall_base_color() -> yl_core::Rgb {
-    let config = load_config();
-    config
-        .theme
-        .seeds
-        .iter()
-        .find_map(|seed| yl_core::Rgb::from_hex(seed))
-        .unwrap_or(palette::DEFAULT_SEEDS[0])
+    yl_core::preset::wallpaper_base(&load_config())
 }
 
 /// 把一张程序化壁纸画进缩略图画布，四角按圆角裁掉。
@@ -1756,16 +2358,6 @@ fn picker_entries(dir: &Path) -> Vec<PickerEntry> {
     folders
 }
 
-/// 把家目录前缀换成 `~`，状态栏与弹窗里不至于被长路径挤满。
-fn short_path(path: &str) -> String {
-    let home = paths::home();
-    let home = home.to_string_lossy();
-    match path.strip_prefix(home.as_ref()) {
-        Some(rest) => format!("~{}", rest),
-        None => path.to_string(),
-    }
-}
-
 fn read_config() -> String {
     std::fs::read_to_string(config_path()).unwrap_or_default()
 }
@@ -1849,6 +2441,266 @@ mod tests {
 
     fn app() -> SettingsApp {
         SettingsApp::new()
+    }
+
+    /// 把动画推进到停稳，用于断言「动画跑完之后」的状态。
+    fn settle(app: &mut SettingsApp) {
+        let mut now = Instant::now();
+        for _ in 0..120 {
+            now += std::time::Duration::from_millis(16);
+            app.sync_feedback(now);
+        }
+    }
+
+    #[test]
+    fn sidebar_renders_plate_search_and_selected_row() {
+        let mut app = app();
+        app.size = (WIDTH, HEIGHT);
+        let mut canvas = yl_ui::paint::Canvas::new(WIDTH, HEIGHT);
+        let mut text = TextEngine::new("Inter", "JetBrains Mono");
+        let scene = app.scene();
+        paint::draw(&mut canvas, &mut text, &scene);
+        let layout = app.layout();
+        let tokens = app.tokens;
+        let same = |pixel: [u8; 4], color: yl_ui::Color| {
+            pixel[0] == color.r && pixel[1] == color.g && pixel[2] == color.b
+        };
+        // 侧栏是一块比窗口底色更低的薄板，层次靠色调差表达。
+        let plate = canvas.pixel(layout.sidebar.x as u32 + 4, 4);
+        assert!(same(plate, tokens.surface_low), "侧栏底板应是 surface_low");
+        // 搜索框是填充胶囊，不是描边输入框。
+        let field = canvas.pixel(
+            (layout.search.right() - 6.0) as u32,
+            layout.search.center_y() as u32,
+        );
+        assert!(same(field, tokens.surface_high), "搜索框应是 surface_high");
+        // 选中页的高亮块铺满整行，右端不该被文字盖住。
+        let slot = app.nav_slot().expect("当前页应可见");
+        let rect = layout::nav_geom(&layout, &app.nav, 0.0).pages[slot];
+        let pill =
+            canvas.pixel((rect.right() - 6.0) as u32, rect.center_y() as u32);
+        assert!(same(pill, tokens.primary_container), "选中项应是主色容器");
+        // 头部之下才是导航：第一项必须落在头像与搜索框的下方。
+        assert!(rect.y >= layout.search.bottom());
+
+        let painted = |rect: yl_ui::Rect, against: yl_ui::Color| {
+            let step = 4.0;
+            let mut y = rect.y + 2.0;
+            while y < rect.bottom() - 2.0 {
+                let mut x = rect.x + 2.0;
+                while x < rect.right() - 2.0 {
+                    if !same(canvas.pixel(x as u32, y as u32), against) {
+                        return true;
+                    }
+                    x += step;
+                }
+                y += step;
+            }
+            false
+        };
+        // 头像与导航图标都必须真的落笔，否则只剩一块空板。
+        assert!(
+            painted(layout.avatar, tokens.surface_low),
+            "头像区域应有内容"
+        );
+        assert!(
+            painted(rect, tokens.primary_container),
+            "导航项应画出图标与文字"
+        );
+    }
+
+    #[test]
+    fn nav_group_card_edges_are_straight() {
+        // 整组卡片是一块，左右两条边在圆角之外必须是一条直线：逐行贴着左边缘
+        // 取样，任何一行露出侧栏底色就说明边上鼓出了「耳朵」。
+        let mut app = app();
+        app.size = (WIDTH, HEIGHT);
+        let mut canvas = yl_ui::paint::Canvas::new(WIDTH, HEIGHT);
+        let mut text = TextEngine::new("Inter", "JetBrains Mono");
+        let scene = app.scene();
+        paint::draw(&mut canvas, &mut text, &scene);
+        let layout = app.layout();
+        let tokens = app.tokens;
+        let geom = layout::nav_geom(&layout, scene.nav, scene.nav_scroll);
+        let first = geom.rows.first().expect("首行应可见");
+        let last = geom.rows.get(4).expect("末行应可见");
+        let radius = yl_ui::widget::RADIUS as u32;
+        let low = [
+            tokens.surface_low.r,
+            tokens.surface_low.g,
+            tokens.surface_low.b,
+        ];
+        let edge = first.x as u32;
+        for y in
+            (first.y as u32 + radius + 1)..(last.bottom() as u32 - radius - 1)
+        {
+            let p = canvas.pixel(edge, y);
+            assert_ne!(
+                [p[0], p[1], p[2]],
+                low,
+                "第 {y} 行卡片左边缘露出了侧栏底色"
+            );
+        }
+    }
+
+    #[test]
+    fn hover_paints_the_selection_shape_in_grey() {
+        let mut app = app();
+        app.size = (WIDTH, HEIGHT);
+        let layout = app.layout();
+        let geom = layout::nav_geom(&layout, &app.nav, app.nav_scroll);
+        // 第 0 行是分组头，第 1 行是当前页；第 3 行才是可悬停的其它页项。
+        let row = 3;
+        let rect = geom.rows[row];
+        assert_ne!(app.nav[row].page, Some(app.page), "悬停目标不能是当前页");
+        let mut text = TextEngine::new("Inter", "JetBrains Mono");
+        // 先拍一张没有悬停的基准画面。
+        let mut plain = yl_ui::paint::Canvas::new(WIDTH, HEIGHT);
+        paint::draw(&mut plain, &mut text, &app.scene());
+        assert!(app.on_motion(rect.center_x() as f64, rect.center_y() as f64));
+        settle(&mut app);
+        let mut hovered = yl_ui::paint::Canvas::new(WIDTH, HEIGHT);
+        paint::draw(&mut hovered, &mut text, &app.scene());
+        let tokens = app.tokens;
+        // 悬停块与选中块同一块内缩胶囊：位置、圆角都由 `nav_highlight` 给出。
+        let pill = layout::nav_highlight(rect, app.nav[row].reveal);
+        let y = pill.center_y() as u32;
+        let inside = (pill.right() - 5.0) as u32;
+        assert_ne!(
+            plain.pixel(inside, y),
+            hovered.pixel(inside, y),
+            "悬停应把胶囊铺成灰色"
+        );
+        // 胶囊左右同色：形状与选中态一致，是一条圆角块而不是整行背景。
+        assert_eq!(
+            hovered.pixel((pill.x + 5.0) as u32, y),
+            hovered.pixel(inside, y),
+            "悬停胶囊要铺满自己的宽度"
+        );
+        // 胶囊之外仍是卡片底色：悬停不该铺成整行。
+        assert_eq!(
+            plain.pixel((rect.x + 2.0) as u32, y),
+            hovered.pixel((rect.x + 2.0) as u32, y),
+            "悬停不该越过胶囊铺到卡片边缘"
+        );
+        // 与选中态的主色块必须明显不同：悬停是中性灰，选中是主色容器。
+        let slot = app.nav_slot().expect("当前页应可见");
+        let selection = plain
+            .pixel((geom.pages[slot].right() - 6.0) as u32, geom.pages[slot].center_y() as u32);
+        assert_eq!(
+            [selection[0], selection[1], selection[2]],
+            [
+                tokens.primary_container.r,
+                tokens.primary_container.g,
+                tokens.primary_container.b,
+            ],
+            "基准画面里选中块应是主色容器"
+        );
+        let hover = hovered.pixel(inside, y);
+        assert_ne!(
+            [hover[0], hover[1], hover[2]],
+            [selection[0], selection[1], selection[2]],
+            "悬停块不能画成主色"
+        );
+        // 灰色意味着三通道接近：主色容器的蓝分量明显更高。
+        assert!(
+            hover[2].abs_diff(hover[0]) < 12,
+            "悬停色应接近中性灰，实际是 {hover:?}"
+        );
+    }
+
+    #[test]
+    fn typing_filters_the_sidebar_nav() {
+        let mut app = app();
+        app.size = (WIDTH, HEIGHT);
+        let search = app.layout().search;
+        app.on_click(
+            PointerButton::Left,
+            search.center_x() as f64,
+            search.center_y() as f64,
+        );
+        assert!(app.focus_search, "点搜索框应该拿到焦点");
+        for code in [48, 30, 19] {
+            assert!(app.on_key(code, true));
+            app.on_key(code, false);
+        }
+        assert_eq!(app.search, "bar");
+        assert_eq!(app.nav.len(), 1, "只有 id 含 bar 的页留下");
+        assert_eq!(app.nav[0].page, model::page_index("bar"));
+        assert!(app.on_key(28, true), "回车跳到第一个命中项");
+        assert_eq!(app.page, model::page_index("bar").unwrap());
+        assert!(app.search.is_empty(), "选中后清空过滤词");
+    }
+
+    #[test]
+    fn avatar_click_opens_the_user_page() {
+        let mut app = app();
+        app.size = (WIDTH, HEIGHT);
+        let avatar = app.layout().avatar;
+        app.on_click(
+            PointerButton::Left,
+            avatar.center_x() as f64,
+            avatar.center_y() as f64,
+        );
+        assert_eq!(app.page, model::page_index("user").unwrap());
+    }
+
+    #[test]
+    fn rows_group_into_continuous_cards() {
+        let mut app = app();
+        app.size = (WIDTH, HEIGHT);
+        app.select_page(model::page_index("layout").unwrap());
+        let mut canvas = yl_ui::paint::Canvas::new(WIDTH, HEIGHT);
+        let mut text = TextEngine::new("Inter", "JetBrains Mono");
+        let scene = app.scene();
+        paint::draw(&mut canvas, &mut text, &scene);
+        let layout = app.layout();
+        let tokens = app.tokens;
+        let page = &PAGES[scene.page_index];
+        let ranges =
+            layout::group_ranges(page.rows.len(), &model::section_breaks(page));
+        assert!(ranges.len() > 1, "布局页至少要有两组，测试才有意义");
+        // 采样点落在卡片左内侧的空白带里：既避开文字与右侧控件，也不会被
+        // 卡片的大圆角切到。
+        let first = layout::row_rect(&layout, 0, scene.scroll);
+        let x = (first.x + 30.0) as u32;
+        let same = |pixel: [u8; 4], color: yl_ui::Color| {
+            pixel[0] == color.r && pixel[1] == color.g && pixel[2] == color.b
+        };
+        for (index, (start, end)) in ranges.iter().copied().enumerate() {
+            let head = layout::row_rect(&layout, start, scene.scroll);
+            let tail = layout::row_rect(&layout, end - 1, scene.scroll);
+            // 组首行与组尾行虽然各收了一档，但整组仍然是一张连续卡片。
+            let inside = canvas.pixel(x, (head.bottom() - 8.0) as u32);
+            assert!(
+                same(inside, tokens.surface_high),
+                "组 {index} 首行应是卡片表面"
+            );
+            let above = canvas.pixel(x, (tail.y + 8.0) as u32);
+            assert!(
+                same(above, tokens.surface_high),
+                "组 {index} 尾行仍是同一张卡片"
+            );
+            // 相邻两组之间是一整段窗口底色，不画任何东西。
+            if index > 0 {
+                let gap = canvas
+                    .pixel(x, (head.y - layout::ROW_CARD_GAP / 2.0) as u32);
+                assert!(
+                    same(gap, tokens.surface),
+                    "组 {index} 与上一组之间应留出空白"
+                );
+            }
+            // 组内行与行之间压一条细线，既不是卡片表面也不是窗口底色。
+            for slot in start + 1..end {
+                let rect = layout::row_rect(&layout, slot, scene.scroll);
+                let line = canvas.pixel(x, rect.y as u32);
+                assert!(
+                    !same(line, tokens.surface_high)
+                        && !same(line, tokens.surface),
+                    "组 {index} 的行 {slot} 上方应有分隔线"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1965,6 +2817,46 @@ mod tests {
     }
 
     #[test]
+    fn clicking_a_key_row_enters_capture_and_escape_cancels() {
+        let mut app = app();
+        app.size = (WIDTH, HEIGHT);
+        let keys = model::page_index("keys").expect("设置里必须有快捷键页");
+        app.select_page(keys);
+        let control = layout::control_rect(layout::row_rect(
+            &app.layout(),
+            0,
+            app.scroll,
+        ));
+        assert!(app.on_click(
+            PointerButton::Left,
+            control.center_x() as f64,
+            control.center_y() as f64,
+        ));
+        assert_eq!(app.capture, Some(0), "点快捷键行应进入捕获");
+        assert!(app.on_key(1, true), "Esc 退出捕获");
+        assert_eq!(app.capture, None);
+    }
+
+    #[test]
+    fn capture_waits_for_modifiers_and_rejects_bare_keys() {
+        let mut app = app();
+        app.size = (WIDTH, HEIGHT);
+        let keys = model::page_index("keys").expect("设置里必须有快捷键页");
+        app.select_page(keys);
+        app.begin_capture(0);
+        // 只按修饰键：还没按主键，不能提交，捕获态继续等待。
+        assert!(!app.on_key(125, true));
+        assert_eq!(app.capture, Some(0), "修饰键按下不算完成捕获");
+        // 松开修饰键后裸字母没有主修饰键，会把正常打字吞掉，因此不写回。
+        assert!(!app.on_key(125, false));
+        assert!(app.on_key(32, true));
+        assert_eq!(app.capture, Some(0), "缺主修饰键的组合被拒绝");
+        // 点别处也能退出，不至于被一次误触卡在捕获态。
+        app.on_click(PointerButton::Left, 1.0, 1.0);
+        assert_eq!(app.capture, None);
+    }
+
+    #[test]
     fn end_scrolls_to_last_row() {
         let mut app = app();
         app.size = (WIDTH, 240);
@@ -1979,9 +2871,9 @@ mod tests {
         let mut app = app();
         app.size = (WIDTH, HEIGHT);
         let layout = app.layout();
-        let nav = layout::nav_rects(&layout, PAGES.len(), 0.0)[2];
+        let nav = layout::nav_geom(&layout, &app.nav, 0.0).rows[2];
         let hit = app.hit(nav.center_x() as f64, nav.center_y() as f64);
-        assert_eq!(hit.page, Some(2));
+        assert_eq!(hit.page, app.nav[2].page);
         let row = layout::row_rect(&layout, 0, 0.0);
         let hit = app.hit((row.x + 20.0) as f64, row.center_y() as f64);
         assert_eq!(hit.row, Some(0));
@@ -1989,6 +2881,133 @@ mod tests {
         let control = layout::control_rect(row);
         let hit = app.hit(control.center_x() as f64, control.center_y() as f64);
         assert!(hit.control);
+    }
+
+    /// 推进动画直到停稳，返回跑了多少帧。
+    fn settle_frames(app: &mut SettingsApp) -> usize {
+        let mut now = Instant::now();
+        let mut frames = 0;
+        while app.sync_feedback(now) && frames < 240 {
+            now += std::time::Duration::from_millis(16);
+            frames += 1;
+        }
+        frames
+    }
+
+    #[test]
+    fn clicking_a_group_header_collapses_and_restores_it() {
+        let mut app = app();
+        app.size = (WIDTH, HEIGHT);
+        let header = layout::nav_geom(&app.layout(), &app.nav, 0.0).rows[0];
+        let hit = app.hit(header.center_x() as f64, header.center_y() as f64);
+        assert_eq!(hit.page, None, "分组头不是页项");
+        assert_eq!(hit.nav_group, Some(0));
+        app.on_click(
+            PointerButton::Left,
+            header.center_x() as f64,
+            header.center_y() as f64,
+        );
+        assert!(!app.expanded[0], "点分组头应把它收起");
+        // 收起是抽屉式过渡：点下的那一帧整组还满高，随后连续收缩到 0，
+        // 而不是整列一步跳变。
+        let full = layout::nav_total(&app.nav);
+        let frames = settle_frames(&mut app);
+        assert!(frames > 1, "收起应是逐帧过渡，而不是一步到位");
+        assert!(layout::nav_total(&app.nav) < full, "收起后整列应该变短");
+        assert!(
+            app.nav
+                .iter()
+                .filter(|entry| entry.group == 0 && entry.page.is_some())
+                .all(|entry| entry.reveal == 0.0),
+            "收起的分组里页项高度收成 0"
+        );
+        // 再点一次恢复展开，整列高度回到原样。
+        let header = layout::nav_geom(&app.layout(), &app.nav, 0.0).rows[0];
+        app.on_click(
+            PointerButton::Left,
+            header.center_x() as f64,
+            header.center_y() as f64,
+        );
+        assert!(app.expanded[0]);
+        settle_frames(&mut app);
+        assert_eq!(layout::nav_total(&app.nav), full, "展开后高度回到原样");
+    }
+
+    #[test]
+    fn collapsing_animation_shrinks_rows_continuously() {
+        let mut app = app();
+        app.size = (WIDTH, HEIGHT);
+        let full = layout::nav_total(&app.nav);
+        app.toggle_group(0);
+        let mut now = Instant::now();
+        let mut heights = Vec::new();
+        for _ in 0..10 {
+            now += std::time::Duration::from_millis(16);
+            app.sync_feedback(now);
+            heights.push(layout::nav_total(&app.nav));
+        }
+        // 高度必须单调变小，且中途真的停在 0 与满高之间：这就是抽屉的
+        // 平滑收起，而不是硬切。
+        assert!(
+            heights.windows(2).all(|pair| pair[1] <= pair[0]),
+            "收起过程中整列只该越来越短：{heights:?}"
+        );
+        assert!(
+            heights.iter().any(|height| *height > 0.0 && *height < full),
+            "中途应出现收了一半的中间态：{heights:?}"
+        );
+    }
+
+    #[test]
+    fn selecting_a_page_in_a_collapsed_group_expands_it() {
+        let mut app = app();
+        app.size = (WIDTH, HEIGHT);
+        app.toggle_group(0);
+        assert!(!app.expanded[0]);
+        // 键盘切到被收起分组里的页：分组要自动展开，页项才看得见。
+        let target = model::group_pages(&model::NAV_GROUPS[0])[1];
+        app.select_page(target);
+        assert!(app.expanded[0], "切到被收起的组时应自动展开");
+        settle_frames(&mut app);
+        assert_eq!(app.nav_slot(), Some(1), "展开后页项按组内顺序占位");
+    }
+
+    #[test]
+    fn collapsing_the_active_group_hides_the_pill_in_place() {
+        let mut app = app();
+        app.size = (WIDTH, HEIGHT);
+        // 选一个不在首组的页：收起它的分组后，页项会从整列里消失。
+        let group = 1;
+        let page = model::group_pages(&model::NAV_GROUPS[group])[0];
+        app.select_page(page);
+        settle_frames(&mut app);
+
+        let slot = app.nav_slot().expect("当前页应占一个槽位");
+        app.toggle_group(group);
+        settle_frames(&mut app);
+        // 高亮块不换槽位：它跟着自己那一行一起收缩到 0 高度，原地消失，
+        // 不会滑到别的页项上。
+        assert_eq!(
+            app.nav_pill.value(),
+            slot as f32,
+            "收起时高亮块应留在原槽位，不能滑到别的页项上"
+        );
+        let pill = layout::nav_geom(&app.layout(), &app.nav, 0.0)
+            .pages
+            .get(slot)
+            .copied()
+            .expect("槽位应仍在列里");
+        assert_eq!(pill.h, 0.0, "收起后高亮块高度应收到 0");
+        assert!(!app.sync_feedback(Instant::now()), "停稳后不应再请求帧");
+
+        app.toggle_group(group);
+        settle_frames(&mut app);
+        assert_eq!(
+            app.nav_pill.value(),
+            slot as f32,
+            "展开时高亮块原地长回来，不跨行滑动"
+        );
+        assert!(!app.sync_feedback(Instant::now()), "停稳后不应再请求帧");
     }
 
     /// 找第一个多选行，菜单相关的测试都从它出发。
@@ -2067,6 +3086,8 @@ mod tests {
         // 展开菜单不改值，只是把选项摊开。
         assert_eq!(app.values[row], before);
         assert!(app.on_key(1, true), "Esc 应收起菜单");
+        // 收起是抽屉退场：动画跑完才从状态里摘掉。
+        settle(&mut app);
         assert!(app.menu.is_none());
     }
 
@@ -2077,6 +3098,7 @@ mod tests {
         let (page, row) = first_choice_row();
         app.select_page(page);
         app.open_choice_menu(row);
+        settle(&mut app);
         let menu = app.menu.as_ref().expect("应能展开菜单");
         let selected = menu.selected;
         let geom = paint::menu_geom(
@@ -2085,17 +3107,18 @@ mod tests {
             app.scroll,
             menu.entries.len(),
         );
-        let second = geom.rows[1.min(geom.rows.len() - 1)];
+        // 挪到一个当前悬停之外的行，才能验证「悬停确实跟着指针走」。
+        let raw = if menu.selected == 0 { 1 } else { 0 };
+        let target = raw.min(geom.rows.len() - 1);
+        let second = geom.rows[target];
         assert!(
             app.on_motion(second.center_x() as f64, second.center_y() as f64)
         );
-        assert_eq!(
-            app.menu.as_ref().unwrap().hover,
-            Some(1.min(geom.rows.len() - 1))
-        );
+        assert_eq!(app.menu.as_ref().unwrap().hover, Some(target));
         assert_eq!(app.menu.as_ref().unwrap().selected, selected);
         // 点在菜单面板外：只收起，不穿透到后面的行。
         app.on_click(PointerButton::Left, 4.0, 4.0);
+        settle(&mut app);
         assert!(app.menu.is_none());
     }
 
@@ -2106,6 +3129,7 @@ mod tests {
         let (page, row) = first_choice_row();
         app.select_page(page);
         app.open_choice_menu(row);
+        settle(&mut app);
         let count = app.menu.as_ref().unwrap().entries.len();
         let geom = paint::menu_geom(&app.layout(), row, app.scroll, count);
         // 画出来的每一行都必须点得到，而且点到的是同一项。
@@ -2116,11 +3140,13 @@ mod tests {
             assert_eq!(hit.entry, Some(index));
         }
         // 面板内的空隙算「点中面板但没点中选项」，点击只会收起菜单。
+        let progress = app.menu.as_ref().unwrap().drawer.progress();
         let gap = paint::menu_hit(
             &app.layout(),
             row,
             app.scroll,
             count,
+            progress,
             geom.panel.x + 2.0,
             geom.panel.y + 2.0,
         );
@@ -2136,6 +3162,7 @@ mod tests {
         let (page, row) = first_choice_row();
         app.select_page(page);
         app.open_choice_menu(row);
+        settle(&mut app);
         let menu = app.menu.as_ref().unwrap();
         let geom = paint::menu_geom(
             &app.layout(),
@@ -2153,16 +3180,16 @@ mod tests {
     fn wheel_over_sidebar_scrolls_the_nav_column() {
         let mut app = app();
         app.size = (WIDTH, HEIGHT);
-        let max = layout::nav_max_scroll(&app.layout(), PAGES.len());
+        let max = layout::nav_max_scroll(&app.layout(), &app.nav);
         assert!(max > 0.0, "默认高度下导航栏应当可滚动");
         app.on_motion(8.0, 300.0);
         assert!(app.pointer_sidebar);
-        for _ in 0..10 {
+        for _ in 0..40 {
             app.on_scroll(-1.0);
         }
         assert_eq!(app.nav_scroll, max);
         assert_eq!(app.scroll, 0.0, "滚导航不该带动内容列表");
-        for _ in 0..10 {
+        for _ in 0..40 {
             app.on_scroll(1.0);
         }
         assert_eq!(app.nav_scroll, 0.0);
@@ -2185,11 +3212,11 @@ mod tests {
     fn clicking_a_scrolled_nav_item_selects_that_page() {
         let mut app = app();
         app.size = (WIDTH, HEIGHT);
-        app.nav_scroll = layout::nav_max_scroll(&app.layout(), PAGES.len());
-        let last =
-            *layout::nav_rects(&app.layout(), PAGES.len(), app.nav_scroll)
-                .last()
-                .expect("导航栏至少有一项");
+        app.nav_scroll = layout::nav_max_scroll(&app.layout(), &app.nav);
+        let last = *layout::nav_geom(&app.layout(), &app.nav, app.nav_scroll)
+            .rows
+            .last()
+            .expect("导航栏至少有一项");
         assert!(
             last.bottom() <= app.layout().sidebar.bottom() + 0.01,
             "滚到底时最后一项必须完整可见"
@@ -2207,9 +3234,9 @@ mod tests {
         let mut app = app();
         app.size = (WIDTH, HEIGHT);
         app.select_page(PAGES.len() - 1);
-        let rect =
-            layout::nav_rects(&app.layout(), PAGES.len(), app.nav_scroll)
-                [PAGES.len() - 1];
+        let slot = app.nav_slot().expect("目标页应可见");
+        let rect = layout::nav_geom(&app.layout(), &app.nav, app.nav_scroll)
+            .pages[slot];
         assert!(rect.y >= app.layout().sidebar.y);
         assert!(rect.bottom() <= app.layout().sidebar.bottom() + 0.01);
     }
@@ -2359,7 +3386,7 @@ mod tests {
     fn press_and_release_track_sidebar_target() {
         let mut app = app();
         app.size = (WIDTH, HEIGHT);
-        let nav = layout::nav_rects(&app.layout(), PAGES.len(), 0.0)[2];
+        let nav = layout::nav_geom(&app.layout(), &app.nav, 0.0).rows[2];
         app.on_press(
             PointerButton::Left,
             nav.center_x() as f64,
@@ -2375,7 +3402,7 @@ mod tests {
     fn right_press_does_not_mark_pressed() {
         let mut app = app();
         app.size = (WIDTH, HEIGHT);
-        let nav = layout::nav_rects(&app.layout(), PAGES.len(), 0.0)[1];
+        let nav = layout::nav_geom(&app.layout(), &app.nav, 0.0).rows[1];
         app.on_press(
             PointerButton::Right,
             nav.center_x() as f64,
@@ -2403,7 +3430,7 @@ mod tests {
     fn feedback_settles_and_stops_requesting_frames() {
         let mut app = app();
         app.size = (WIDTH, HEIGHT);
-        let nav = layout::nav_rects(&app.layout(), PAGES.len(), 0.0)[1];
+        let nav = layout::nav_geom(&app.layout(), &app.nav, 0.0).rows[1];
         assert!(app.on_motion(nav.center_x() as f64, nav.center_y() as f64));
         let mut now = Instant::now();
         assert!(app.sync_feedback(now));
@@ -2422,7 +3449,7 @@ mod tests {
     fn reset_feedback_clears_every_slot() {
         let mut app = app();
         app.size = (WIDTH, HEIGHT);
-        let nav = layout::nav_rects(&app.layout(), PAGES.len(), 0.0)[1];
+        let nav = layout::nav_geom(&app.layout(), &app.nav, 0.0).rows[1];
         app.on_motion(nav.center_x() as f64, nav.center_y() as f64);
         app.sync_feedback(Instant::now());
         app.reset_feedback();
@@ -2493,5 +3520,38 @@ mod tests {
         }
         assert!(!animating, "{frames} 帧后仍未收敛");
         assert_eq!(app.picker_rows.get(0).hover, 1.0);
+    }
+
+    #[test]
+    fn user_page_exposes_the_account_card() {
+        let mut app = app();
+        app.size = (WIDTH, HEIGHT);
+        let index = model::page_index("user").unwrap();
+        app.select_page(index);
+        let scene = app.scene();
+        let user = scene.user.as_ref().expect("用户页应给出账户卡片");
+        assert!(!user.user.is_empty(), "用户名不该为空");
+        assert!(!user.name.is_empty(), "姓名至少回落到用户名");
+        assert!(
+            user.avatar_path.starts_with('~')
+                || user.avatar_path == "默认头像（首字母）",
+            "头像来源要么是家目录下的文件，要么是首字母占位：{}",
+            user.avatar_path
+        );
+        // 其它页不该带账户卡片，免得绘制层把卡片画到配置行上。
+        app.select_page(0);
+        assert!(app.scene().user.is_none());
+    }
+
+    #[test]
+    fn user_page_content_is_not_a_config_row() {
+        let mut app = app();
+        app.size = (WIDTH, HEIGHT);
+        app.select_page(model::page_index("user").unwrap());
+        let layout = app.layout();
+        let x = layout.content.center_x() as f64;
+        let y = layout.content.center_y() as f64;
+        assert_eq!(app.hit(x, y).row, None, "账户页没有配置行");
+        assert!(!app.on_click(PointerButton::Left, x, y));
     }
 }

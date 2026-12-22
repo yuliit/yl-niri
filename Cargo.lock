@@ -915,6 +915,7 @@ dependencies = [
 name = "yl-settings"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "yl-core",
  "yl-ipc",
  "yl-ui",
