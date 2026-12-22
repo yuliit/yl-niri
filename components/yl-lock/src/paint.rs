@@ -25,7 +25,7 @@ use yl_ui::icon;
 use yl_ui::widget;
 use yl_ui::{
     radius_all, Canvas, Color, Frame, Rect, Shape, TextEngine, Tokens,
-    TypeScale,
+    TypeRole, TypeScale,
 };
 
 use crate::flip::FlipClock;
@@ -95,7 +95,8 @@ pub fn layout(width: u32, height: u32, scale: TypeScale) -> Layout {
     let tile_h = (raw * 0.5).floor() * 2.0;
     let tile_w = (tile_h * TILE_RATIO).round();
     let clock_w = tile_h * card_span();
-    let date_h = (scale.headline * 1.5).max(18.0);
+    // 日期与状态栏日期同属「日期」一档，字号跟着全桌面基准走。
+    let date_h = (scale.role(TypeRole::Body) * 1.5).max(18.0);
     let gap = tile_h * 0.16;
 
     // 整组（时钟 + 日期）略高于屏幕中线，和 Fliqlo 的构图一致。
@@ -127,8 +128,9 @@ pub fn layout(width: u32, height: u32, scale: TypeScale) -> Layout {
     // 登录层：头像 + 名字 + 密码框 + 提示，整组垂直居中。
     let avatar_d = (h * 0.095).clamp(56.0, 112.0);
     let field_w = (w * 0.28).clamp(232.0, 360.0).min((w - 48.0).max(120.0));
-    let name_h = (scale.headline * 1.5).max(20.0);
-    let hint_h = (scale.label_small * 1.7).max(14.0);
+    // 用户名是登录层的标题，与各窗口页头标题同一档。
+    let name_h = (scale.role(TypeRole::SectionTitle) * 1.5).max(20.0);
+    let hint_h = (scale.role(TypeRole::BodySmall) * 1.7).max(14.0);
     let gap_name = 16.0;
     let gap_field = 26.0;
     let gap_hint = 12.0;
@@ -397,7 +399,7 @@ impl Scene {
                 &mut self.cover,
                 &clock.time().date_text(),
                 layout.date,
-                scale.headline,
+                scale.role(TypeRole::Body),
                 tokens.on_surface.with_alpha(0.82),
             );
             for index in 0..6 {
@@ -768,7 +770,7 @@ fn draw_login(
     canvas: &mut Canvas,
     text: &mut TextEngine,
     tokens: &Tokens,
-    shape: &Shape,
+    _shape: &Shape,
     scale: TypeScale,
     layout: &Layout,
     view: &View,
@@ -778,7 +780,7 @@ fn draw_login(
         canvas,
         view.user,
         layout.name,
-        scale.headline,
+        scale.role(TypeRole::SectionTitle),
         tokens.on_surface,
     );
 
@@ -790,7 +792,14 @@ fn draw_login(
         layout.field.w,
         layout.field.h,
     );
-    widget::glass(canvas, field, shape.pill(field.h), tokens.surface_container);
+    // 密码框与设置、文件管理器的搜索框同一档：整桌面只有一套输入框语言，
+    // 圆角固定 16dp，锁屏不再单独用一颗药丸。
+    widget::glass(
+        canvas,
+        field,
+        widget::FIELD_RADIUS,
+        tokens.surface_container,
+    );
     let icon = Rect::new(
         layout.icon.x + shake,
         layout.icon.y,
@@ -843,7 +852,7 @@ fn draw_avatar(
         canvas,
         &initial,
         rect,
-        radius * 1.25,
+        widget::avatar_initial_size(radius),
         tokens.on_primary,
     );
 }
@@ -865,7 +874,7 @@ fn draw_password(
             canvas,
             "输入密码",
             field_text,
-            scale.label,
+            scale.role(TypeRole::Body),
             tokens.on_surface_variant.with_alpha(0.55),
         );
         // 空密码时画一根竖条光标，并按主循环给的相位闪烁：静态竖条和
@@ -893,7 +902,7 @@ fn draw_password(
             canvas,
             "…",
             more,
-            scale.label,
+            scale.role(TypeRole::Body),
             tokens.on_surface_variant,
         );
     }
@@ -917,7 +926,13 @@ fn draw_hint(
         }
         Status::Failed(reason) => (reason.clone(), tokens.error),
     };
-    text.draw_centered(canvas, &message, hint, scale.label_small, color);
+    text.draw_centered(
+        canvas,
+        &message,
+        hint,
+        scale.role(TypeRole::BodySmall),
+        color,
+    );
 }
 
 #[cfg(test)]
@@ -1325,11 +1340,8 @@ mod tests {
             draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
             paint_ms += tick.elapsed().as_secs_f64();
             let tick = std::time::Instant::now();
-            if let Some(dirty) = frame.canvas.take_damage() {
+            if let Some(dirty) = frame.damage_argb(&mut pixels) {
                 area = dirty;
-                frame
-                    .canvas
-                    .to_argb8888_premultiplied_rect_into(&mut pixels, dirty);
             }
             conv_ms += tick.elapsed().as_secs_f64();
             worst = worst.max(start.elapsed().as_secs_f64());

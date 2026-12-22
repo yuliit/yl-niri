@@ -18,8 +18,10 @@ pub const GUTTER_GAP: f32 = Spacing::standard().sm;
 pub const TEXT_PAD: f32 = Spacing::standard().sm;
 /// 行高相对字号的倍数。
 pub const LINE_HEIGHT: f32 = 1.45;
-/// 关闭按钮边长。
-pub const CLOSE_SIZE: f32 = 28.0;
+/// 关闭按钮边长：与全桌面其它窗口同一档。
+pub const CLOSE_SIZE: f32 = yl_ui::chrome::CLOSE_SIZE;
+/// 页头内边距：与全桌面其它窗口同一档。
+pub const CHROME_PAD: f32 = yl_ui::chrome::PAD;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
@@ -56,7 +58,7 @@ pub fn compute(
         Rect::new(0.0, 0.0, width, height),
         ChromeSpec {
             title_height: TOOLBAR_H,
-            pad: TEXT_PAD,
+            pad: CHROME_PAD,
             title_inset: 0.0,
             close_size: CLOSE_SIZE,
             right_inset: width * 0.34,

@@ -10,12 +10,13 @@ use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
+use yl_ui::pace;
 use yl_ui::{
     load_config, palette_from, text_engine_for, FeedbackSet, Frame,
     FrameUpload, MotionSpec, Rect, Shape, TextEngine, Tokens, TypeScale,
 };
 use yl_wayland::{
-    App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions,
+    App, Event, InputEvent, PointerButton, SurfaceId,
 };
 
 use crate::adjust::Adjust;
@@ -26,11 +27,11 @@ use crate::paint::{self, Scene};
 pub const WIDTH: u32 = 1100;
 pub const HEIGHT: u32 = 720;
 
-const IDLE_WAIT_MS: u32 = 500;
-const ANIM_WAIT_MS: u32 = 16;
 const ZOOM_MIN: f32 = 0.05;
 const ZOOM_MAX: f32 = 16.0;
 const ZOOM_STEP: f32 = 1.15;
+/// 拖动滑块时图像预览的重算节拍（毫秒）。
+const DRAG_PREVIEW_MS: u64 = 33;
 
 #[cfg(test)]
 const KEY_G: u32 = 34;
@@ -62,6 +63,12 @@ struct PicApp {
     pan_anchor: Option<(f64, f64)>,
     pan_start: (f32, f32),
     drag_slider: Option<Slider>,
+    /// 拖动中的滑块临时值：拖动期间只更新它，松手才提交给文档。
+    drag_value: f32,
+    /// 拖动开始前的参数，松手时作为撤销点。
+    drag_origin: Adjust,
+    /// 上一次拖动预览重算的时刻，用来节流整图重算。
+    drag_preview_at: Instant,
     shift: bool,
     ctrl: bool,
     hover_close: bool,
@@ -98,6 +105,9 @@ impl PicApp {
             pan_anchor: None,
             pan_start: (0.0, 0.0),
             drag_slider: None,
+            drag_value: 0.0,
+            drag_origin: Adjust::default(),
+            drag_preview_at: Instant::now(),
             shift: false,
             ctrl: false,
             hover_close: false,
@@ -192,6 +202,7 @@ impl PicApp {
             pan: self.pan,
             crop_mode: self.crop_mode,
             crop_drag: self.crop_drag,
+            drag: self.drag_slider.map(|slider| (slider, self.drag_value)),
             message: self.message.as_deref(),
             buttons: &self.buttons,
             close: self.close.get(0),
@@ -393,8 +404,14 @@ impl PicApp {
         }
 
         if let Some((slider, value)) = layout::slider_at(&layout, px, py) {
+            // 按下只记住「在拖哪个滑块、拖到哪」：像素重算要等松手才做，
+            // 拖动期间每一帧都重算整图会让拇指跟不上指针。
             self.drag_slider = Some(slider);
-            self.apply_slider(slider, value);
+            self.drag_value = value;
+            self.drag_origin = self.doc.adjust;
+            self.drag_preview_at = Instant::now();
+            // 先按落点预览一帧：点下去立刻能看到效果，不用等到指针移动。
+            self.doc.preview_adjust(self.adjust_with(slider, value));
             return true;
         }
 
@@ -460,9 +477,10 @@ impl PicApp {
         true
     }
 
-    fn apply_slider(&mut self, slider: Slider, value: f32) {
+    /// 在现有参数上只替换一个滑块的值，其余字段原样保留。
+    fn adjust_with(&self, slider: Slider, value: f32) -> Adjust {
         let value = value.clamp(-1.0, 1.0);
-        let adjust = match slider {
+        match slider {
             Slider::Brightness => Adjust {
                 brightness: value,
                 ..self.doc.adjust
@@ -475,8 +493,14 @@ impl PicApp {
                 saturation: value,
                 ..self.doc.adjust
             },
-        };
-        self.doc.set_adjust(adjust);
+        }
+    }
+
+    /// 把滑块临时值提交给文档：松手时调一次，撤销栈只多一步。
+    fn commit_slider(&mut self, slider: Slider, value: f32) {
+        let adjust = self.adjust_with(slider, value);
+        let origin = self.drag_origin;
+        self.doc.commit_adjust(adjust, origin);
     }
 
     fn on_motion(&mut self, x: f64, y: f64) -> bool {
@@ -491,8 +515,17 @@ impl PicApp {
         self.hover_button = hover_button;
 
         if let Some(slider) = self.drag_slider {
-            if let Some((_, value)) = layout::slider_at(&layout, px, py) {
-                self.apply_slider(slider, value);
+            // 拖动只认横坐标：指针滑出面板也继续跟着走，直到松手。
+            if let Some(value) = layout::slider_value_at(&layout, slider, px) {
+                self.drag_value = value;
+                // 整图重算按固定节拍走，不跟着指针的每一帧跑：大图上逐帧重算
+                // 会把事件队列堵住，拇指反而更卡。滑块本身每帧都跟手，图像
+                // 每 `DRAG_PREVIEW_MS` 才刷新一次。
+                let elapsed = self.drag_preview_at.elapsed().as_millis();
+                if elapsed >= u128::from(DRAG_PREVIEW_MS) {
+                    self.drag_preview_at = Instant::now();
+                    self.doc.preview_adjust(self.adjust_with(slider, value));
+                }
                 return true;
             }
             return hover_changed;
@@ -527,6 +560,11 @@ impl PicApp {
     }
 
     fn on_release(&mut self) -> bool {
+        // 松手才提交滑块：整条拖动只算一步撤销，中间状态不进撤销栈。
+        if let Some(slider) = self.drag_slider {
+            let value = self.drag_value;
+            self.commit_slider(slider, value);
+        }
         let was_dragging = self.drag_slider.is_some() || self.panning;
         self.drag_slider = None;
         self.panning = false;
@@ -618,17 +656,27 @@ fn main_loop() -> Result<(), String> {
 
     loop {
         if surface.is_none() {
-            surface = Some(open_surface(&mut app, sizing.initial())?);
+            surface = Some(app.open_app_window("yl-pic", "图片查看器", sizing.initial())?);
         }
 
         let feedback_animating = state.sync_feedback(Instant::now());
-        // 动画期间跟着合成器节拍走：上一帧提交过就等它回报上屏再画下一帧，
-        // 没提交出内容时退回定时器节拍，避免空转。
-        let wait = match (dirty && frame.is_some(), feedback_animating) {
-            (true, _) => 0,
-            (false, true) if committed => app.frame_wait(surface, ANIM_WAIT_MS),
-            (false, true) => ANIM_WAIT_MS,
-            (false, false) => IDLE_WAIT_MS,
+        // 出帧节拍一律跟着合成器走：上一帧还没回报上屏就先等它，画完之后再
+        // 等下一次回报。拖动时指针事件成串到达，逐条事件都提交新帧会让 buffer
+        // 交换排起队来，屏幕上放的其实是几帧前的画面——看起来就是滑块在身后
+        // 留下一串残影。`committed` 为假（上一帧没提交出内容）时退回定时器
+        // 节拍，避免等一个永远不会到来的帧事件。
+        let ready = app.ready_to_draw(surface);
+        let wait = if dirty {
+            // 上一帧还没上屏就先等它，画完之后再等下一次回报。
+            if ready { 0 } else { app.frame_wait(surface, pace::ANIM_WAIT_MS) }
+        } else {
+            pace::wait_ms(
+                false,
+                feedback_animating,
+                committed,
+                pace::IDLE_WAIT_MS,
+                || app.frame_wait(surface, pace::ANIM_WAIT_MS),
+            )
         };
         let events = app.pump(wait).map_err(|error| error.to_string())?;
 
@@ -753,6 +801,11 @@ fn main_loop() -> Result<(), String> {
             sizing.flush();
             continue;
         }
+        // 上一帧还在合成器手里：这一轮先不画，脏标记留着，等帧事件回报后再画。
+        // 否则每条指针事件都会排进 buffer 交换队列，画面落后于指针。
+        if !app.ready_to_draw(surface) {
+            continue;
+        }
         let Some(frame) = frame.as_mut() else {
             continue;
         };
@@ -778,12 +831,6 @@ fn main_loop() -> Result<(), String> {
         }
         dirty = false;
     }
-}
-
-fn open_surface(app: &mut App, size: (u32, u32)) -> Result<SurfaceId, String> {
-    let options = WindowOptions::app("yl-pic", "图片查看器", size.0, size.1);
-    app.create_window(&options)
-        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -814,6 +861,9 @@ mod tests {
             pan_anchor: None,
             pan_start: (0.0, 0.0),
             drag_slider: None,
+            drag_value: 0.0,
+            drag_origin: Adjust::default(),
+            drag_preview_at: Instant::now(),
             shift: false,
             ctrl: false,
             hover_close: false,
@@ -875,17 +925,43 @@ mod tests {
     }
 
     #[test]
-    fn slider_drag_updates_adjustment() {
+    fn slider_drag_commits_on_release() {
         let mut app = app_with(Document::blank());
         let layout = app.layout();
-        let rect = layout::slider_rects(&layout)[0].1;
+        let row = layout::slider_rects(&layout)[0].1;
         assert!(app.on_click(
             PointerButton::Left,
-            (rect.right() - 1.0) as f64,
-            rect.center_y() as f64
+            (row.right() - 1.0) as f64,
+            row.center_y() as f64
         ));
+        // 按下时先按落点预览一帧，但撤销栈还是空的：撤销点留到松手才记。
         assert!(app.doc.adjust.brightness > 0.9);
+        assert!(!app.doc.can_undo());
+        assert!(app.drag_value > 0.9);
         assert!(app.on_release());
+        assert!(app.doc.adjust.brightness > 0.9);
+        assert!(app.doc.can_undo());
+    }
+
+    #[test]
+    fn slider_drag_only_takes_one_undo_step() {
+        let mut app = app_with(Document::blank());
+        let layout = app.layout();
+        let row = layout::slider_rects(&layout)[0].1;
+        let y = row.center_y() as f64;
+        assert!(app.on_click(PointerButton::Left, (row.x + 1.0) as f64, y));
+        // 拖动过程中连续几帧都不碰撤销栈，只更新预览与临时值。
+        for step in 1..=5 {
+            let x = row.x + row.w * step as f32 / 25.0;
+            assert!(app.on_motion(x as f64, y));
+            assert!(!app.doc.can_undo());
+        }
+        assert!(app.on_release());
+        assert!((app.doc.adjust.brightness + 0.61).abs() < 0.05);
+        // 整条拖动只留一步：撤销一次就回到拖动之前。
+        assert!(app.doc.undo());
+        assert_eq!(app.doc.adjust.brightness, 0.0);
+        assert!(!app.doc.can_undo());
     }
 
     #[test]

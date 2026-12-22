@@ -781,23 +781,7 @@ pub fn matches_service(service: &Service, needle: &str) -> bool {
 
 /// 吞吐速率文本：在字节数后面补一个每秒。
 pub fn rate_text(bytes: u64) -> String {
-    format!("{}/s", human_bytes(bytes))
-}
-
-/// 字节数转可读单位。
-pub fn human_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
+    format!("{}/s", yl_core::units::human_bytes(bytes))
 }
 
 /// 百分比文本，保留一位小数。
@@ -1329,13 +1313,6 @@ cpu1 75 0 50 425 0 0 0 0 0 0
         assert!(!matches(&process, "chrome"));
     }
 
-    #[test]
-    fn human_bytes_switches_units() {
-        assert_eq!(human_bytes(512), "512 B");
-        assert_eq!(human_bytes(2048), "2.0 KB");
-        assert_eq!(human_bytes(1024 * 1024 * 3 / 2), "1.5 MB");
-        assert_eq!(human_bytes(1024 * 1024 * 1024), "1.0 GB");
-    }
 
     #[test]
     fn monitor_first_sample_reports_zero_cpu() {

@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use yl_core::generated::NotifyFile;
 use yl_ui::geom::Rect;
-use yl_ui::{Durations, Easing, Spacing, TextEngine, TypeScale};
+use yl_ui::{Durations, Easing, Spacing, TextEngine, TypeRole, TypeScale};
 
 use crate::stack::Notification;
 
@@ -83,16 +83,18 @@ pub fn layout(
     let width = card_width(file);
     let text_w = text_width(file);
     let gap = file.gap as f32;
-    let app_h = text.line_height(scale.label_small);
-    let title_h = text.line_height(scale.label);
-    let body_h = text.line_height(scale.label_small);
+    let app_size = scale.role(TypeRole::BodySmall);
+    let title_size = scale.role(TypeRole::Body);
+    let app_h = text.line_height(app_size);
+    let title_h = text.line_height(title_size);
+    let body_h = text.line_height(app_size);
 
     let mut cards = Vec::with_capacity(items.len());
     let mut y = SHADOW;
     for item in items {
-        let app = text.ellipsize(&item.app, text_w, scale.label_small);
-        let title = text.ellipsize(&item.title, text_w, scale.label);
-        let body = text.wrap(&item.body, text_w, scale.label_small, BODY_LINES);
+        let app = text.ellipsize(&item.app, text_w, app_size);
+        let title = text.ellipsize(&item.title, text_w, title_size);
+        let body = text.wrap(&item.body, text_w, app_size, BODY_LINES);
 
         let mut height = CARD_PAD * 2.0 + app_h;
         if !title.is_empty() {

@@ -58,16 +58,13 @@ impl Requests {
 pub fn spawn() -> Result<Requests, IpcError> {
     let server = Server::bind_yld()?;
     let (tx, receiver) = channel();
-    let (reader, writer) = match UnixStream::pair() {
+    let (reader, writer) = match yl_core::wake::pair() {
         Ok((reader, writer)) => (Some(reader), Some(writer)),
         Err(error) => {
             eprintln!("yld: 唤醒管道创建失败：{error}");
             (None, None)
         }
     };
-    if let Some(reader) = reader.as_ref() {
-        let _ = reader.set_nonblocking(true);
-    }
     thread::spawn(move || serve(server, tx, writer));
     Ok(Requests {
         receiver,

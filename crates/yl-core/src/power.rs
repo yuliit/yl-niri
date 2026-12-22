@@ -472,16 +472,6 @@ pub mod sysfs {
         }
     }
 
-    /// 读充电上限，返回 `None` 表示该机型不支持。
-    pub fn read_charge_limit(supply_root: &Path, name: &str) -> Option<u8> {
-        let path = supply_root.join(name).join("charge_control_end_threshold");
-        std::fs::read_to_string(path)
-            .ok()?
-            .trim()
-            .parse::<u8>()
-            .ok()
-    }
-
     /// 充电上限文件的路径，写回时用。
     pub fn charge_limit_path(supply_root: &Path, name: &str) -> PathBuf {
         supply_root.join(name).join("charge_control_end_threshold")

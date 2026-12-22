@@ -353,7 +353,11 @@ pub fn zlib(data: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
 }
 
 /// zlib 的 Adler-32 校验。
-fn adler32(data: &[u8]) -> u32 {
+/// zlib 的 Adler-32 校验和。
+///
+/// DEFLATE 流的尾校验与 PNG 的 `IDAT` 摘要用的是同一个算法，两处曾各写一份；
+/// 这里只保留一份，PNG 编码器直接复用。
+pub(crate) fn adler32(data: &[u8]) -> u32 {
     let mut low = 1u32;
     let mut high = 0u32;
     for &byte in data {

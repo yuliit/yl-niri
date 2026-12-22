@@ -11,6 +11,7 @@
 //! 组件（`yl-bar` / `yl-notify` / `yl-panel`）只需组合这几块，再把画布交给
 //! `yl-wayland` 上传到 `wl_shm`。
 
+pub mod change;
 pub mod chrome;
 pub mod config;
 pub mod geom;
@@ -18,6 +19,7 @@ pub mod hit;
 pub mod icon;
 pub mod layer;
 pub mod motion;
+pub mod pace;
 pub mod paint;
 pub mod style;
 pub mod text;
@@ -28,14 +30,15 @@ pub use config::{load_bar, load_config, load_notify, load_term, palette_from};
 pub use geom::{radius_all, radius_pill, Align, Insets, Radii, Rect};
 pub use layer::{Layer, LayerCache};
 pub use motion::{
-    enter_progress, slide_rect, spatial_token, DrawerTransition, Easing,
-    Feedback, FeedbackSet, FrameDriver, HoverSet, Interpolate, MotionSpec,
-    Slide, Speed, Spring, SpringToken, Tween, ValueSet,
+    caret_lit, caret_remaining, enter_progress, slide_rect, spatial_token,
+    DrawerTransition, Easing, Feedback, FeedbackSet, FrameDriver, HoverSet,
+    Interpolate, MotionSpec, Slide, Speed, Spring, SpringSet, SpringToken,
+    Tween, ValueSet, CARET_BLINK_MS,
 };
 pub use paint::{Canvas, Color, FrameUpload};
 pub use style::{
     Durations, Elevation, InteractionState, Shadow, Shape, Spacing, Tokens,
-    TypeScale,
+    TypeRole, TypeScale,
 };
 pub use text::{Layout, LayoutItem, TextEngine};
 pub use widget::{ButtonVariant, WidgetState};
@@ -106,19 +109,6 @@ impl Frame {
             driver: FrameDriver::new(DEFAULT_FPS),
             scratch: None,
         }
-    }
-
-    /// 指定采样率的构造方式，低刷新屏或省电模式可以降档。
-    pub fn with_fps(
-        width: u32,
-        height: u32,
-        tokens: Tokens,
-        text: TextEngine,
-        fps: u32,
-    ) -> Self {
-        let mut frame = Self::new(width, height, tokens, text);
-        frame.driver.set_fps(fps);
-        frame
     }
 
     pub fn driver(&self) -> &FrameDriver {

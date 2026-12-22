@@ -412,6 +412,16 @@ impl Daemon {
     fn render_configs(&self) -> Result<(), String> {
         let mut config = self.config.clone();
         yl_core::render::resolve_key_mode(&mut config);
+        // 采样结果先落盘：程序化壁纸只在这个进程的内存里，其他组件读不到图片，
+        // 只能读这份派生结果来「跟随壁纸」。失败不阻断派生配置的写入。
+        match self.wall.sample() {
+            Some(sample) => {
+                if let Err(error) = yl_core::sample_state::save(sample) {
+                    eprintln!("yld: 写入壁纸采样失败：{error}");
+                }
+            }
+            None => yl_core::sample_state::clear(),
+        }
         let palette = self.palette();
         let files = render_all(&RenderInput {
             config: &config,
@@ -564,10 +574,11 @@ impl Daemon {
 
     /// 生成壁纸用的基准色：与色板同一套取色优先级的主色。
     ///
-    /// 这样兜底壁纸和桌面配色是一家的，不会出现「蓝色主题配橙色背景」。
+    /// 这样兜底壁纸和桌面配色是一家的，不会出现「蓝色主题配橙色背景」。基准色
+    /// 只由配置决定，不读当前壁纸的采样——否则切一次风格色相就漂一次，锁屏与
+    /// 设置缩略图也会和桌面画面脱节。
     fn wall_base_color(&self) -> Rgb {
-        let sampled = self.wall.sample().map(|sample| sample.seeds);
-        preset::resolve_seeds(&self.config, true, sampled)[0]
+        preset::wallpaper_base(&self.config)
     }
 
     /// 启动时按配置应用一次色温。失败只记录：合成器不支持也不该拖垮守护。

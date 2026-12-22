@@ -3,17 +3,22 @@
 //! 绘制与命中测试共用 [`crate::layout`] 的矩形，因此两者不会漂移。这里不
 //! 持有任何状态，只做「输入状态、输出像素」。
 
+use yl_ui::chrome::{self, Chrome, ChromeScene, ChromeSpec};
 use yl_ui::icon;
 use yl_ui::paint::Canvas;
-use yl_ui::style::{Shape, Tokens};
+use yl_ui::style::{Shape, Spacing, Tokens};
 use yl_ui::text::TextEngine;
-use yl_ui::widget::{self, WidgetState};
-use yl_ui::{radius_all, Color, Feedback, FeedbackSet, Rect, TypeScale};
+use yl_ui::widget;
+use yl_ui::{
+    radius_all, Color, Feedback, FeedbackSet, Rect, TypeRole, TypeScale,
+};
+
+use yl_core::units::human_bytes;
 
 use crate::layout::{self, Layout};
 use crate::proc::{
-    human_bytes, percent_text, rate_text, Disk, Gpu, Memory, Process, Service,
-    SortKey, Startup, Tab,
+    percent_text, rate_text, Disk, Gpu, Memory, Process, Service, SortKey,
+    Startup, Tab,
 };
 
 /// 行首状态点的直径。
@@ -59,8 +64,12 @@ pub struct Scene<'a> {
     pub cursor: Option<usize>,
     pub scroll: f32,
     pub rows_fb: &'a FeedbackSet,
-    pub chips: &'a FeedbackSet,
+    pub sort_fb: &'a FeedbackSet,
     pub tabs_fb: &'a FeedbackSet,
+    /// 页签高亮块的连续下标：切换时在相邻两项之间滑过去。
+    pub tab_slide: f32,
+    /// 排序高亮块的连续下标，与页签栏共用同一条滑动曲线。
+    pub sort_slide: f32,
     pub close: Feedback,
     pub focus_search: bool,
     /// 状态栏右侧的操作反馈，优先于默认指标显示。
@@ -85,58 +94,77 @@ fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let t = scene.tokens;
     let layout = &scene.layout;
 
-    text.draw_ellipsized(
+    // 页头交给统一外壳：左侧图标 + 标题、右侧关闭按钮，高度与其它窗口同源。
+    // 排序标签占掉标题右侧的空间，靠 `right_inset` 让出来。
+    let chrome = toolbar_chrome(layout, &scene.scale);
+    chrome::draw(
         canvas,
-        "任务管理器",
-        Rect::new(
-            layout.title.x,
-            layout.title.y,
-            layout.title.w,
-            layout.title.h,
-        ),
-        scene.scale.title,
-        t.on_surface,
+        text,
+        &chrome,
+        &ChromeScene {
+            title: "任务管理器",
+            icon: Some("monitor"),
+            subtitle: None,
+            close: scene.close,
+            tokens: t,
+            shape: scene.shape,
+            scale: &scene.scale,
+        },
     );
 
     if scene.tab == Tab::Processes {
-        for (index, rect) in layout.chips.iter().enumerate() {
-            let Some(key) = SortKey::ALL.get(index).copied() else {
-                continue;
-            };
-            let selected = key == scene.sort;
-            let content = widget::chip(
-                canvas,
-                *rect,
-                selected,
-                WidgetState::Rest,
-                t,
-                scene.shape,
-            );
+        // 排序按钮与页签栏共用同一份分段控件原语：轨道、选中块与滑动曲线
+        // 完全同源，因此「切页签」和「切排序」的动画一模一样。
+        widget::segmented_track(
+            canvas,
+            layout.sort_ctrl,
+            t.surface_container,
+        );
+        let inner = layout.sort_ctrl.shrink(widget::SEGMENT_PAD);
+        let items: Vec<Rect> = (0..SortKey::ALL.len())
+            .map(|index| {
+                widget::segment_rect(inner, index, SortKey::ALL.len())
+            })
+            .collect();
+        for (index, rect) in layout.sort_items.iter().enumerate() {
             widget::feedback_overlay(
                 canvas,
                 *rect,
-                radius_all(scene.shape.small.min(rect.h * 0.5)),
+                radius_all(widget::RADIUS.min(rect.h * 0.5)),
                 t,
-                scene.chips.get(index),
+                scene.sort_fb.get(index),
             );
-            let color = if selected {
-                t.on_primary_container
-            } else {
-                t.on_surface_variant
+        }
+        widget::segmented_indicator(canvas, &items, scene.sort_slide, t);
+        for (index, key) in SortKey::ALL.iter().enumerate() {
+            let Some(rect) = items.get(index) else {
+                continue;
             };
+            // 高亮块覆盖到哪，文字就亮到哪：过渡期间两项同时处于中间色。
+            let emphasis = widget::segmented_emphasis(scene.sort_slide, index);
+            let color =
+                t.on_surface_variant.lerp(t.on_primary_container, emphasis);
             text.draw_centered(
                 canvas,
                 key.label(),
-                content,
-                scene.scale.label_small,
+                *rect,
+                scene.scale.role(TypeRole::BodySmall),
                 color,
             );
         }
     }
+}
 
-    let content =
-        widget::icon_button_feedback(canvas, layout.close, t, scene.close);
-    icon::close(canvas, content, t.on_surface);
+/// 工具栏对应的外壳几何：内边距、关闭按钮、标题右边界都与 `layout` 对齐。
+fn toolbar_chrome(layout: &Layout, scale: &TypeScale) -> Chrome {
+    let right_inset =
+        (layout.close.x - layout::CHROME_PAD - layout.title.right()).max(0.0);
+    let mut spec = ChromeSpec::new(&Spacing::standard(), scale)
+        .with_height(layout.toolbar.h)
+        .with_right_inset(right_inset);
+    spec.pad = layout::CHROME_PAD;
+    spec.close_size = layout::CLOSE_SIZE;
+    Chrome::compute(layout.toolbar, spec)
 }
 
 /// 指标卡的文本内容；抽成纯函数，方便不建窗口就能断言。
@@ -241,7 +269,7 @@ fn metric_card(
     if content.w <= 0.0 || content.h <= 0.0 {
         return;
     }
-    let caption = scene.scale.caption;
+    let caption = scene.scale.role(TypeRole::Caption);
     let label_rect =
         Rect::new(content.x, content.y, content.w, CARD_LABEL_H.min(content.h));
     text.draw_ellipsized(
@@ -274,7 +302,7 @@ fn metric_card(
             canvas,
             value,
             Rect::new(content.x, value_y, content.w, value_h),
-            scene.scale.headline,
+            scene.scale.role(TypeRole::Metric),
             t.on_surface,
         );
     }
@@ -299,36 +327,35 @@ fn draw_tabs(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     if layout.tab_ctrl.w <= 0.0 || layout.tab_ctrl.h <= 0.0 {
         return;
     }
-    let selected = scene.tab.index();
-    widget::segmented(
-        canvas,
-        layout.tab_ctrl,
-        Tab::ALL.len(),
-        selected,
-        t,
-        scene.shape,
-    );
+    // 轨道与选中块都走共享的分段控件原语：播放器标题栏的标签切换用的是
+    // 同一份实现，因此两处的留白、圆角、滑动曲线完全一致。
+    widget::segmented_track(canvas, layout.tab_ctrl, t.surface_highest);
+    let inner = layout.tab_ctrl.shrink(widget::SEGMENT_PAD);
+    let items: Vec<Rect> = (0..Tab::ALL.len())
+        .map(|index| widget::segment_rect(inner, index, Tab::ALL.len()))
+        .collect();
     for (index, rect) in layout.tab_items.iter().enumerate() {
         widget::feedback_overlay(
             canvas,
             *rect,
-            radius_all(scene.shape.pill(rect.h)),
+            radius_all(widget::RADIUS.min(rect.h * 0.5)),
             t,
             scene.tabs_fb.get(index),
         );
-        let Some(tab) = Tab::ALL.get(index).copied() else {
+    }
+    widget::segmented_indicator(canvas, &items, scene.tab_slide, t);
+    for (index, tab) in Tab::ALL.iter().enumerate() {
+        let Some(rect) = items.get(index) else {
             continue;
         };
-        let color = if index == selected {
-            t.on_primary_container
-        } else {
-            t.on_surface_variant
-        };
+        // 高亮块覆盖到哪，文字就亮到哪：过渡期间两项同时处于中间色。
+        let emphasis = widget::segmented_emphasis(scene.tab_slide, index);
+        let color = t.on_surface_variant.lerp(t.on_primary_container, emphasis);
         text.draw_centered(
             canvas,
             tab.label(),
             *rect,
-            scene.scale.label_small,
+            scene.scale.role(TypeRole::BodySmall),
             color,
         );
     }
@@ -350,7 +377,7 @@ fn draw_tabs(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             canvas,
             hint,
             hint_rect,
-            scene.scale.caption,
+            scene.scale.role(TypeRole::Caption),
             t.on_surface_variant.fade(0.6),
         );
     }
@@ -392,7 +419,7 @@ fn draw_process_header(
 ) {
     let t = scene.tokens;
     let columns = scene.layout.columns;
-    let size = scene.scale.caption;
+    let size = scene.scale.role(TypeRole::Caption);
 
     label(
         canvas,
@@ -439,7 +466,7 @@ fn plain_label(
         canvas,
         value,
         column,
-        scene.scale.caption,
+        scene.scale.role(TypeRole::Caption),
         scene.tokens.on_surface_variant,
     );
 }
@@ -508,7 +535,7 @@ fn draw_empty(
         canvas,
         hint,
         hint_rect,
-        scene.scale.body,
+        scene.scale.role(TypeRole::Body),
         scene.tokens.on_surface_variant,
     );
 }
@@ -559,7 +586,7 @@ fn draw_process_row(
     if selected {
         canvas.fill_rounded_rect(
             row,
-            radius_all(scene.shape.small),
+            radius_all(widget::ROW_RADIUS),
             t.primary_container,
         );
     }
@@ -581,7 +608,7 @@ fn draw_process_row(
         t.on_surface_variant
     };
     let cells = layout::cells(&scene.layout.columns, row);
-    let size = scene.scale.label_small;
+    let size = scene.scale.role(TypeRole::BodySmall);
 
     let dot = Rect::new(content.x, cells.name.center_y() - DOT * 0.5, DOT, DOT);
     icon::dot(canvas, dot, state_color(process, selected, t));
@@ -682,7 +709,7 @@ fn draw_service_row(
     if selected {
         canvas.fill_rounded_rect(
             row,
-            radius_all(scene.shape.small),
+            radius_all(widget::ROW_RADIUS),
             t.primary_container,
         );
     }
@@ -704,7 +731,7 @@ fn draw_service_row(
         t.on_surface_variant
     };
     let cells = layout::service_cells(&scene.layout.service_columns, row);
-    let size = scene.scale.label_small;
+    let size = scene.scale.role(TypeRole::BodySmall);
 
     let dot = Rect::new(content.x, cells.name.center_y() - DOT * 0.5, DOT, DOT);
     icon::dot(canvas, dot, service_color(&service.active, selected, t));
@@ -778,7 +805,7 @@ fn draw_startup_row(
     if selected {
         canvas.fill_rounded_rect(
             row,
-            radius_all(scene.shape.small),
+            radius_all(widget::ROW_RADIUS),
             t.primary_container,
         );
     }
@@ -800,7 +827,7 @@ fn draw_startup_row(
         t.on_surface_variant
     };
     let cells = layout::service_cells(&scene.layout.service_columns, row);
-    let size = scene.scale.label_small;
+    let size = scene.scale.role(TypeRole::BodySmall);
 
     let dot = Rect::new(content.x, cells.name.center_y() - DOT * 0.5, DOT, DOT);
     icon::dot(canvas, dot, startup_color(startup.enabled, selected, t));
@@ -900,7 +927,7 @@ fn draw_status(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         t,
     );
 
-    let size = scene.scale.caption;
+    let size = scene.scale.role(TypeRole::Caption);
     let mid = status.center_x();
     let left = Rect::new(
         status.x + layout::PAD,
@@ -1041,7 +1068,7 @@ fn draw_status(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         let chip = Rect::new(chip.x, chip.y, width, chip.h);
         canvas.fill_rounded_rect(
             chip,
-            radius_all(chip.h * 0.5),
+            radius_all(widget::RADIUS.min(chip.h * 0.5)),
             t.surface_high,
         );
         let inner =
@@ -1087,7 +1114,7 @@ mod tests {
         let rows = vec![process(1, "a", 'S'), process(2, "b", 'R')];
         let text = summary(&rows, memory(8 * 1024 * 1024, 6 * 1024 * 1024));
         assert!(text.contains("2 个进程"));
-        assert!(text.contains("2.0 MB"));
+        assert!(text.contains("2 MB"));
     }
 
     #[test]
@@ -1146,9 +1173,9 @@ mod tests {
         assert_eq!(texts.cpu, "37.0%");
         assert!(texts.cpu_sub.contains("4 核"));
         assert_eq!(texts.memory, "25.0%");
-        assert!(texts.memory_sub.contains("2.0 MB"));
+        assert!(texts.memory_sub.contains("2 MB"));
         assert_eq!(texts.disk, "60.0%");
-        assert!(texts.disk_sub.contains("读 1.0 KB/s"));
+        assert!(texts.disk_sub.contains("读 1 KB/s"));
         assert_eq!(texts.gpu, "12.0%");
         assert_eq!(texts.gpu_sub, "vmwgfx");
     }
@@ -1190,13 +1217,13 @@ mod tests {
             Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
         let spec = yl_ui::MotionSpec::from_config(&config.motion);
         let rows_fb = FeedbackSet::new(spec);
-        let chips = FeedbackSet::new(spec);
+        let sort_fb = FeedbackSet::new(spec);
         let tabs_fb = FeedbackSet::new(spec);
-        let chip_count = match tab {
+        let sort_count = match tab {
             Tab::Processes => SortKey::ALL.len(),
             Tab::Services | Tab::Startups => 0,
         };
-        let layout = layout::compute(880.0, 660.0, chip_count);
+        let layout = layout::compute(880.0, 660.0, sort_count);
         let disk = Disk {
             mount: "/".to_string(),
             total: 100,
@@ -1235,8 +1262,10 @@ mod tests {
             cursor: Some(0),
             scroll: 0.0,
             rows_fb: &rows_fb,
-            chips: &chips,
+            sort_fb: &sort_fb,
             tabs_fb: &tabs_fb,
+            tab_slide: tab.index() as f32,
+            sort_slide: SortKey::Cpu.index() as f32,
             close: Feedback::default(),
             focus_search: false,
             message: None,
@@ -1285,6 +1314,25 @@ mod tests {
                     .pixel(second.center_x() as u32, second.center_y() as u32)
             ),
             "选中行没有高亮"
+        );
+    }
+
+    #[test]
+    fn sort_segments_paint_a_sliding_highlight() {
+        let rows = vec![process(1, "alpha", 'R')];
+        let canvas = render(Tab::Processes, &rows, &[], &[]);
+        let layout = layout::compute(880.0, 660.0, SortKey::ALL.len());
+        // 采样点取每段左侧的空白处，避开居中的文字：选中段被高亮块覆盖，
+        // 未选中段只有轨道底色，两者必须不同。
+        let probe = |rect: Rect| {
+            canvas.pixel((rect.x + 4.0) as u32, rect.center_y() as u32)
+        };
+        assert!(
+            differs(
+                probe(layout.sort_items[SortKey::Cpu.index()]),
+                probe(layout.sort_items[SortKey::Memory.index()])
+            ),
+            "排序选中态没有区分"
         );
     }
 

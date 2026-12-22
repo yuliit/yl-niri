@@ -5,12 +5,10 @@
 use yl_core::png::Image;
 use yl_ui::chrome::{self, Chrome, ChromeScene, ChromeSpec};
 use yl_ui::paint::Canvas;
-use yl_ui::style::{Shape, Spacing, Tokens, TypeScale};
+use yl_ui::style::{Shape, Spacing, Tokens, TypeRole, TypeScale};
 use yl_ui::text::TextEngine;
 use yl_ui::{icon, widget};
-use yl_ui::{
-    radius_all, slide_rect, Color, Elevation, Feedback, FeedbackSet, Rect,
-};
+use yl_ui::{radius_all, Color, Elevation, Feedback, FeedbackSet, Rect};
 
 use crate::layout::{self, Control, Layout, Tab};
 use crate::library::Repeat;
@@ -115,8 +113,9 @@ fn draw_top(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let top = scene.layout.top;
     let tabs = layout::tab_rects(&scene.layout);
     let tabs_left = tabs.first().map(|(_, rect)| rect.x).unwrap_or(top.right());
-    let close_x = top.right() - layout::PAD - layout::CLOSE_SIZE;
-    let mut right_inset = (close_x - layout::PAD - tabs_left + 12.0).max(0.0);
+    let close_x = top.right() - layout::CHROME_PAD - layout::CLOSE_SIZE;
+    let mut right_inset =
+        (close_x - layout::CHROME_PAD - tabs_left + 12.0).max(0.0);
     // 顶栏的迷你均衡器：不管切到哪个视图，都能一眼看到音乐在动。
     // 标题区放不下时（窄窗）整块省略，不挤占标题与标签。
     const RHYTHM_W: f32 = 54.0;
@@ -145,6 +144,7 @@ fn draw_top(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         &chrome,
         &ChromeScene {
             title: scene.title,
+            icon: Some("music"),
             subtitle: Some(&subtitle),
             close: scene.close,
             tokens,
@@ -157,20 +157,9 @@ fn draw_top(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     }
     // 标签整体放在一条胶囊轨道里：轨道给「一组互斥选项」一个明确边界，
     // 选中块在轨道内部滑动，视觉上和面板、设置页的分段控件完全同源。
-    let track = tabs
-        .first()
-        .zip(tabs.last())
-        .map(|((_, first), (_, last))| {
-            Rect::new(
-                first.x - 4.0,
-                first.y - 4.0,
-                last.right() - first.x + 8.0,
-                first.h + 8.0,
-            )
-        });
-    if let Some(track) = track {
-        let radii = radius_all(scene.shape.pill(track.h));
-        widget::plate(canvas, track, radii, tokens, tokens.surface_container);
+    let rects: Vec<Rect> = tabs.iter().map(|(_, rect)| *rect).collect();
+    if let Some(track) = widget::segment_track(&rects) {
+        widget::segmented_track(canvas, track, tokens.surface_container);
     }
 
     // 先铺每项的悬停层，再铺滑动高亮块，最后统一描文字。
@@ -183,23 +172,15 @@ fn draw_top(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         widget::feedback_overlay(
             canvas,
             *rect,
-            radius_all(scene.shape.small),
+            radius_all(widget::ROW_RADIUS),
             tokens,
             feedback,
         );
     }
-    let rects: Vec<Rect> = tabs.iter().map(|(_, rect)| *rect).collect();
-    if let Some(pill) = slide_rect(&rects, scene.tab_slide) {
-        canvas.fill_rounded_rect(
-            pill,
-            radius_all(scene.shape.small),
-            tokens.primary_container,
-        );
-    }
+    widget::segmented_indicator(canvas, &rects, scene.tab_slide, tokens);
     for (index, (tab, rect)) in tabs.iter().enumerate() {
         // 高亮块覆盖到哪，文字就亮到哪：过渡期间两项同时处于中间色。
-        let emphasis =
-            (1.0 - (scene.tab_slide - index as f32).abs()).clamp(0.0, 1.0);
+        let emphasis = widget::segmented_emphasis(scene.tab_slide, index);
         let fg = tokens
             .on_surface_variant
             .lerp(tokens.on_primary_container, emphasis);
@@ -207,7 +188,7 @@ fn draw_top(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             canvas,
             tab.label(),
             *rect,
-            scene.scale.label_small,
+            scene.scale.role(TypeRole::BodySmall),
             fg,
         );
     }
@@ -450,15 +431,19 @@ fn draw_vinyl(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     );
     canvas.fill_circle(cx, cy, radius * 0.035, tokens.surface_container);
 
-    let title_h = scene.scale.line_height(scene.scale.title, true);
-    let sub_h = scene.scale.line_height(scene.scale.caption, false);
+    let title_h = scene
+        .scale
+        .line_height(scene.scale.role(TypeRole::SectionTitle), true);
+    let sub_h = scene
+        .scale
+        .line_height(scene.scale.role(TypeRole::Caption), false);
     let label_top = disc.bottom() + 18.0;
     let label = Rect::new(body.x, label_top, body.w, title_h);
     text.draw_centered(
         canvas,
         scene.title,
         label,
-        scene.scale.title,
+        scene.scale.role(TypeRole::SectionTitle),
         tokens.on_surface,
     );
     let sub = Rect::new(body.x, label.bottom(), body.w, sub_h);
@@ -466,7 +451,7 @@ fn draw_vinyl(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         canvas,
         scene.subtitle,
         sub,
-        scene.scale.caption,
+        scene.scale.role(TypeRole::Caption),
         tokens.on_surface_variant,
     );
 }
@@ -578,12 +563,14 @@ fn draw_spectrum(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     }
     // 卡片本身就是一块浮起的表面，M3 不再叠磨砂颗粒。
 
-    let caption_h = scene.scale.line_height(scene.scale.caption, false);
+    let caption_h = scene
+        .scale
+        .line_height(scene.scale.role(TypeRole::Caption), false);
     text.draw_ellipsized(
         canvas,
         &format!("{} 根柱 · 对数频率分桶", scene.bars.len()),
         Rect::new(card.x, card.y, card.w, caption_h),
-        scene.scale.caption,
+        scene.scale.role(TypeRole::Caption),
         tokens.on_surface_variant,
     );
 
@@ -612,7 +599,7 @@ fn draw_spectrum(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let count = scene.bars.len().max(1);
     let gap = 3.0_f32;
     let bar_w = ((plot.w - gap * (count as f32 - 1.0)) / count as f32).max(1.0);
-    let radii = radius_all((bar_w * 0.5).min(scene.shape.small));
+    let radii = radius_all((bar_w * 0.5).min(widget::RADIUS));
 
     for (i, value) in scene.bars.iter().enumerate() {
         let x = plot.x + i as f32 * (bar_w + gap);
@@ -659,14 +646,14 @@ fn draw_lyrics(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             canvas,
             "暂无歌词",
             area,
-            scene.scale.body,
+            scene.scale.role(TypeRole::Body),
             tokens.on_surface_variant.with_alpha(0.55),
         );
         return;
     }
 
     let row_h = layout::LYRIC_ROW_H;
-    let size = scene.scale.body;
+    let size = scene.scale.role(TypeRole::Body);
     let clip = canvas.clip();
     canvas.set_clip(Some(area));
 
@@ -720,7 +707,7 @@ fn draw_lyrics(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
                         area.w * 0.76,
                         row_h - 2.0,
                     ),
-                    radius_all(scene.shape.medium),
+                    radius_all(widget::RADIUS),
                     scene.accent.with_alpha(0.06),
                 );
                 scene.accent
@@ -819,7 +806,7 @@ fn draw_list(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             canvas,
             &format!("{}", index + 1),
             badge,
-            scene.scale.caption,
+            scene.scale.role(TypeRole::Caption),
             match selected {
                 true => tokens.primary,
                 false => tokens.on_surface_variant,
@@ -828,15 +815,31 @@ fn draw_list(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 
         let text_x = badge.right() + spacing.sm;
         let text_w = (content.right() - text_x).max(0.0);
-        let main_h = scene.scale.line_height(scene.scale.body, false);
-        let sub_h = scene.scale.line_height(scene.scale.caption, false);
+        let main_h = scene
+            .scale
+            .line_height(scene.scale.role(TypeRole::Body), false);
+        let sub_h = scene
+            .scale
+            .line_height(scene.scale.role(TypeRole::Caption), false);
         let total = main_h + sub_h;
         let top = content.center_y() - total * 0.5;
 
         let main = Rect::new(text_x, top, text_w, main_h);
-        text.draw_ellipsized(canvas, title, main, scene.scale.body, fg);
+        text.draw_ellipsized(
+            canvas,
+            title,
+            main,
+            scene.scale.role(TypeRole::Body),
+            fg,
+        );
         let sub = Rect::new(text_x, top + main_h, text_w, sub_h);
-        text.draw_ellipsized(canvas, subtitle, sub, scene.scale.caption, dim);
+        text.draw_ellipsized(
+            canvas,
+            subtitle,
+            sub,
+            scene.scale.role(TypeRole::Caption),
+            dim,
+        );
     }
 }
 
@@ -874,20 +877,20 @@ fn draw_bar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         canvas,
         &format!("{} / {}", clock(scene.position), clock(scene.duration)),
         left,
-        scene.scale.label_small,
+        scene.scale.role(TypeRole::BodySmall),
         tokens.on_surface_variant,
     );
     let volume = format!("音量 {:.0}%", scene.volume * 100.0);
-    let width = text.measure(&volume, scene.scale.label_small);
+    let width = text.measure(&volume, scene.scale.role(TypeRole::BodySmall));
     text.draw(
         canvas,
         &volume,
         right.right() - width,
         right.y
-            + (right.h + text.ascent(scene.scale.label_small)
-                - text.descent(scene.scale.label_small))
+            + (right.h + text.ascent(scene.scale.role(TypeRole::BodySmall))
+                - text.descent(scene.scale.role(TypeRole::BodySmall)))
                 * 0.5,
-        scene.scale.label_small,
+        scene.scale.role(TypeRole::BodySmall),
         tokens.on_surface_variant,
     );
 
@@ -935,9 +938,11 @@ fn draw_bar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         &hint,
         bar.x + spacing.xs,
         bar.bottom()
-            - scene.scale.line_height(scene.scale.caption, false)
+            - scene
+                .scale
+                .line_height(scene.scale.role(TypeRole::Caption), false)
             - spacing.xxs,
-        scene.scale.caption,
+        scene.scale.role(TypeRole::Caption),
         tokens.on_surface_variant,
     );
 }
@@ -950,12 +955,16 @@ fn draw_message(
 ) {
     let tokens = scene.tokens;
     let body = scene.layout.body;
-    let width = (text.measure(message, scene.scale.label_small) + 32.0)
+    let width = (text.measure(message, scene.scale.role(TypeRole::BodySmall))
+        + 32.0)
         .min(body.w - 2.0 * layout::PAD);
     if width <= 20.0 || body.h < 60.0 {
         return;
     }
-    let height = scene.scale.line_height(scene.scale.label_small, false) + 16.0;
+    let height = scene
+        .scale
+        .line_height(scene.scale.role(TypeRole::BodySmall), false)
+        + 16.0;
     let rect = Rect::new(
         body.center_x() - width * 0.5,
         body.bottom() - height - 16.0,
@@ -964,26 +973,14 @@ fn draw_message(
     );
     // 提示做成浮起的胶囊条：和面板的键帽、设置页的 toast 同一套形状，
     // 不再是一个贴边的方块。
-    let radii = radius_all(scene.shape.pill(rect.h));
-    let shadow = Elevation::standard().level(2);
-    canvas.soft_shadow(
-        rect,
-        radii,
-        shadow.blur,
-        shadow.offset_y,
-        tokens.shadow_color(shadow),
-    );
-    widget::glass(
-        canvas,
-        rect,
-        scene.shape.pill(rect.h),
-        tokens.surface_highest,
-    );
+    let radius = widget::RADIUS.min(rect.h * 0.5);
+    widget::shadow(canvas, rect, radius, tokens, 2);
+    widget::glass(canvas, rect, radius, tokens.surface_highest);
     text.draw_centered(
         canvas,
         message,
         rect,
-        scene.scale.label_small,
+        scene.scale.role(TypeRole::BodySmall),
         tokens.on_surface,
     );
 }

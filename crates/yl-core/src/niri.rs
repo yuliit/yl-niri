@@ -212,10 +212,8 @@ impl Watcher {
         let mut wake = None;
         let path = socket_path();
         if let Some(path) = path {
-            match UnixStream::pair() {
+            match crate::wake::pair() {
                 Ok((reader, writer)) => {
-                    // 读端非阻塞：清空管道时不能把主循环卡住。
-                    let _ = reader.set_nonblocking(true);
                     thread::spawn(move || serve(path, events, writer));
                     wake = Some(reader);
                 }

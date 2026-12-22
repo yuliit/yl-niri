@@ -1,8 +1,11 @@
-//! 公历日期换算，纯整数运算。
+//! 公历日期换算与时长格式化，纯整数运算。
 //!
 //! 日历视图需要「某年某月的 1 号是星期几」「这个月有几天」这两件事，用
 //! Howard Hinnant 的 `days_from_civil` / `civil_from_days` 两个公式就够了，
 //! 不必为此引入 `chrono`。算法对 1970 年前后的日期同样成立。
+//!
+//! 播放器、视频、录像的进度读数也在这里：三处只差补零规则，收敛成一个
+//! [`clock`] 加一份 [`ClockStyle`]，同一处界面的读数宽度才不会各自漂移。
 
 /// 一天的秒数。
 pub const SECS_PER_DAY: i64 = 86_400;
@@ -133,6 +136,46 @@ fn normalize(year: i32, month: u32) -> (i32, u32) {
 /// 星期标题，周一起算。
 pub const WEEKDAYS: [&str; 7] = ["一", "二", "三", "四", "五", "六", "日"];
 
+/// 时长读数的补零规则。
+///
+/// 同一条时间轴上的当前时间与总时长必须用同一种宽度，否则播放到十分钟时
+/// 冒号会左右跳动，所以规则按「一处界面」而不是「一处调用」来定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockStyle {
+    /// `M:SS`，满一小时 `H:MM:SS`：分钟位不补零。播放器的进度读数用这一档。
+    Compact,
+    /// `MM:SS`，满一小时 `H:MM:SS`：分钟位补零、小时位不补。视频进度用这一档。
+    Media,
+    /// `MM:SS`，满一小时 `HH:MM:SS`：时与分都补零。录像计时用这一档。
+    Timer,
+}
+
+/// 秒数格式化为时长读数；非有限值显示 `--:--`。
+pub fn clock(seconds: f64, style: ClockStyle) -> String {
+    if !seconds.is_finite() {
+        return String::from("--:--");
+    }
+    let total = seconds.max(0.0).round() as u64;
+    let (hours, minutes, secs) = split(total);
+    // 分钟位只在「不显示小时」时才允许不补零：一旦带上小时，`1:2:05` 这种
+    // 宽度会让读数左右抖动。
+    let minutes = if style == ClockStyle::Compact && hours == 0 {
+        minutes.to_string()
+    } else {
+        format!("{minutes:02}")
+    };
+    match (hours, style) {
+        (0, _) => format!("{minutes}:{secs:02}"),
+        (_, ClockStyle::Timer) => format!("{hours:02}:{minutes}:{secs:02}"),
+        _ => format!("{hours}:{minutes}:{secs:02}"),
+    }
+}
+
+/// 总秒数拆成时、分、秒。
+fn split(total: u64) -> (u64, u64, u64) {
+    (total / 3600, (total % 3600) / 60, total % 60)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,6 +203,23 @@ mod tests {
         assert!(!is_leap(1900));
         assert_eq!(days_in_month(2024, 2), 29);
         assert_eq!(days_in_month(2025, 2), 28);
+    }
+
+    #[test]
+    fn clock_pads_by_style() {
+        assert_eq!(clock(215.0, ClockStyle::Compact), "3:35");
+        assert_eq!(clock(3725.0, ClockStyle::Compact), "1:02:05");
+        assert_eq!(clock(59.4, ClockStyle::Media), "00:59");
+        assert_eq!(clock(3661.0, ClockStyle::Media), "1:01:01");
+        assert_eq!(clock(9.4, ClockStyle::Timer), "00:09");
+        assert_eq!(clock(3661.0, ClockStyle::Timer), "01:01:01");
+    }
+
+    #[test]
+    fn clock_clamps_bad_values() {
+        assert_eq!(clock(-5.0, ClockStyle::Timer), "00:00");
+        assert_eq!(clock(f64::INFINITY, ClockStyle::Media), "--:--");
+        assert_eq!(clock(f64::NAN, ClockStyle::Compact), "--:--");
     }
 
     #[test]

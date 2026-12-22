@@ -16,6 +16,7 @@ use std::process::{Command, Stdio};
 use yl_core::config::Power;
 use yl_core::idle::Action;
 use yl_core::power::{self, Capabilities};
+use yl_core::proc::{reap, sibling};
 
 /// 变暗时降到屏幕亮度的百分比。
 ///
@@ -91,7 +92,7 @@ impl Actor {
     }
 
     fn lock(&mut self) -> Result<String, String> {
-        let binary = sibling_binary("yl-lock").ok_or_else(|| {
+        let binary = sibling("yl-lock").ok_or_else(|| {
             String::from("未找到 yl-lock，请先构建 workspace")
         })?;
         let child = Command::new(binary)
@@ -117,13 +118,6 @@ impl Actor {
         reap(child);
         Ok(String::from("已请求挂起"))
     }
-}
-
-/// 后台等子进程退出，把它收掉，避免在进程表里留下 `<defunct>`。
-fn reap(mut child: std::process::Child) {
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
 }
 
 /// 取第一个可用的背光设备。
@@ -182,16 +176,6 @@ fn percent_of(max: u32, raw: u32) -> u32 {
 fn raw_for(max: u32, percent: u32) -> u32 {
     let clamped = percent.clamp(0, 100) as f64 / 100.0;
     ((clamped * max as f64).round() as u32).max(1)
-}
-
-/// 找与当前可执行文件同目录的兄弟程序。
-///
-/// 直接按同目录查找而不是走 `PATH`：workspace 里的 `yld` 与 `yl-lock` 总是
-/// 一起构建、一起安装，走 `PATH` 反而可能命中用户环境里另一个版本。
-fn sibling_binary(name: &str) -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let candidate = exe.parent()?.join(name);
-    candidate.is_file().then_some(candidate)
 }
 
 #[cfg(test)]

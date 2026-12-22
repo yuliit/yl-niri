@@ -11,7 +11,7 @@
 
 use std::time::Instant;
 
-use yl_ui::{Feedback, FeedbackSet, MotionSpec, ValueSet};
+use yl_ui::{change, Feedback, FeedbackSet, MotionSpec, ValueSet};
 
 use crate::apps::DockApp;
 use crate::layout::{self, DockLayout};
@@ -111,29 +111,17 @@ impl DockState {
 
     /// 指针移到了某个图标（或移出）。
     pub fn set_hover(&mut self, hover: Option<usize>) -> bool {
-        if self.hover == hover {
-            return false;
-        }
-        self.hover = hover;
-        true
+        change::set_if_changed(&mut self.hover, hover)
     }
 
     /// 指针的横向位置（或离开 Dock）。
     pub fn set_pointer(&mut self, pointer: Option<f32>) -> bool {
-        if self.pointer == pointer {
-            return false;
-        }
-        self.pointer = pointer;
-        true
+        change::set_if_changed(&mut self.pointer, pointer)
     }
 
     /// 左键按下 / 松开。
     pub fn set_press(&mut self, press: Option<usize>) -> bool {
-        if self.press == press {
-            return false;
-        }
-        self.press = press;
-        true
+        change::set_if_changed(&mut self.press, press)
     }
 
     /// 推进一帧动画，返回是否还有动画在跑。

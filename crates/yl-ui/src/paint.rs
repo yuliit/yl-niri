@@ -40,17 +40,6 @@ impl Color {
         }
     }
 
-    /// 由 `yl-core` 的颜色加透明度构造。
-    pub fn from_rgb_alpha(rgb: Rgb, alpha: f64) -> Self {
-        let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
-        Self {
-            r: rgb.r,
-            g: rgb.g,
-            b: rgb.b,
-            a,
-        }
-    }
-
     /// 由 `#rrggbb` 解析，失败回退为中性灰。
     pub fn hex(value: &str) -> Self {
         Self::from_rgb(yl_core::generated::hex_rgb(value))
@@ -437,8 +426,16 @@ impl Canvas {
         }
         for y in y0..y1 {
             let py = y as f32 + 0.5;
+            // 行心的纵向覆盖率：贴住上下边缘的那一行只盖住半格，必须按半透明
+            // 落笔。少了这一步，13px 高的胶囊顶上就会多出一条实心横线。
+            let cover_v = (0.5 + py - rect.y)
+                .min(0.5 + rect.bottom() - py)
+                .clamp(0.0, 1.0);
+            if cover_v <= 0.0 {
+                continue;
+            }
             let color = color_of_row(py);
-            let src = self.source_alpha(color.a, 1.0);
+            let src = self.source_alpha(color.a, cover_v);
             let (lx, rx) = row_span(rect, radii, py);
             let (in_x0, in_x1) = inner_span(lx, rx);
             let mid0 = in_x0.max(x0);
@@ -447,13 +444,15 @@ impl Canvas {
                 self.fill_span(y, mid0, mid1, color, src);
             }
             for x in x0..mid0 {
-                let coverage = span_coverage(x as f32 + 0.5, lx, rx);
+                let coverage =
+                    span_coverage(x as f32 + 0.5, lx, rx) * cover_v;
                 if coverage > 0.0 {
                     self.paint_px(x, y, color, coverage);
                 }
             }
             for x in mid1..x1 {
-                let coverage = span_coverage(x as f32 + 0.5, lx, rx);
+                let coverage =
+                    span_coverage(x as f32 + 0.5, lx, rx) * cover_v;
                 if coverage > 0.0 {
                     self.paint_px(x, y, color, coverage);
                 }
@@ -1368,23 +1367,34 @@ fn row_span(rect: Rect, radii: Radii, py: f32) -> (f32, f32) {
     let max_radius = rect.w.min(rect.h) * 0.5;
     let left_radius = left_radius.clamp(0.0, max_radius);
     let right_radius = right_radius.clamp(0.0, max_radius);
-    let left_center = match top {
-        true => rect.y + left_radius,
-        false => rect.bottom() - left_radius,
+    let (left_center, right_center) = match top {
+        true => (rect.y + left_radius, rect.y + right_radius),
+        false => (rect.bottom() - left_radius, rect.bottom() - right_radius),
     };
-    let right_center = match top {
-        true => rect.y + right_radius,
-        false => rect.bottom() - right_radius,
+    let left_depth = match top {
+        true => left_center - py,
+        false => py - left_center,
     };
-    let lx = rect.x + arc_inset(left_radius, (py - left_center).abs());
-    let rx = rect.right() - arc_inset(right_radius, (py - right_center).abs());
+    let right_depth = match top {
+        true => right_center - py,
+        false => py - right_center,
+    };
+    let lx = rect.x + arc_inset(left_radius, left_depth.max(0.0));
+    let rx = rect.right() - arc_inset(right_radius, right_depth.max(0.0));
     (lx, rx)
 }
 
 /// 圆弧在某一行向内收进的横向距离：行心离圆心越近收得越多。
+///
+/// 行心落到圆心所在的那条线（`distance >= radius`）时，整条行宽都只剩
+/// 直边部分，必须收进整个半径。早先这里返回 0，会在胶囊的上下边缘画满
+/// 一整行实心像素，看着就是上下各多出一条横线。
 fn arc_inset(radius: f32, distance: f32) -> f32 {
-    if radius <= 0.0 || distance >= radius {
+    if radius <= 0.0 {
         return 0.0;
+    }
+    if distance >= radius {
+        return radius;
     }
     radius - (radius * radius - distance * distance).sqrt()
 }
@@ -1567,6 +1577,24 @@ mod tests {
         let corner = canvas.pixel(0, 0)[3];
         assert!(corner < 255, "圆角处应被裁掉，实际 alpha = {corner}");
         assert_eq!(canvas.pixel(10, 10)[3], 255);
+    }
+
+    #[test]
+    fn tall_rounded_rect_keeps_straight_side_edges() {
+        // 高矩形只有上下各 `radius` 行被圆弧内收，中间竖直段必须贴住矩形边，
+        // 否则左右两侧会鼓出「耳朵」状的缺口。
+        let mut canvas = Canvas::new(40, 80);
+        canvas.fill_rounded_rect(
+            Rect::new(0.0, 0.0, 40.0, 80.0),
+            [8.0; 4],
+            Color::WHITE,
+        );
+        for y in 8..72 {
+            assert_eq!(canvas.pixel(0, y)[3], 255, "第 {y} 行左边应满覆盖");
+            assert_eq!(canvas.pixel(39, y)[3], 255, "第 {y} 行右边应满覆盖");
+        }
+        assert!(canvas.pixel(0, 0)[3] < 255, "左上角仍应是圆角");
+        assert!(canvas.pixel(0, 79)[3] < 255, "左下角仍应是圆角");
     }
 
     #[test]

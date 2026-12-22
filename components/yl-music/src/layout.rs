@@ -2,7 +2,7 @@
 //!
 //! 所有几何都按窗口尺寸推导，命中检测只看布局不碰状态，便于单测。
 
-use yl_ui::{Rect, Spacing};
+use yl_ui::{chrome, widget, Rect, Spacing};
 
 use crate::library::Repeat;
 
@@ -28,10 +28,10 @@ pub const TAB_W: f32 = 76.0;
 pub const TAB_GAP: f32 = Spacing::standard().xxs;
 /// 主体内边距。
 pub const PAD: f32 = Spacing::standard().lg;
-/// 顶栏关闭按钮的视觉边长。
-pub const CLOSE_SIZE: f32 = 32.0;
-/// 关闭按钮最小命中边长。
-pub const CLOSE_HIT: f32 = 44.0;
+/// 页头内边距：全桌面统一取 `md`，标题与关闭按钮到窗边的距离一致。
+pub const CHROME_PAD: f32 = Spacing::standard().pad();
+/// 顶栏关闭按钮的视觉边长：取全桌面共用的那一档。
+pub const CLOSE_SIZE: f32 = yl_ui::chrome::CLOSE_SIZE;
 
 /// 主体视图。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,7 +140,7 @@ pub fn compute(width: f32, height: f32) -> Layout {
 pub fn close_rect(layout: &Layout) -> Rect {
     let size = CLOSE_SIZE.min(layout.top.h);
     Rect::new(
-        (layout.top.right() - PAD - size).max(layout.top.x),
+        (layout.top.right() - CHROME_PAD - size).max(layout.top.x),
         layout.top.y + (layout.top.h - size) * 0.5,
         size,
         size,
@@ -149,15 +149,7 @@ pub fn close_rect(layout: &Layout) -> Rect {
 
 /// 关闭按钮的命中区（比视觉尺寸大一圈，便于点击）。
 pub fn close_at(layout: &Layout, x: f32, y: f32) -> bool {
-    let rect = close_rect(layout);
-    let grow = ((CLOSE_HIT - rect.w) * 0.5).max(0.0);
-    Rect::new(
-        rect.x - grow,
-        rect.y - grow,
-        rect.w + grow * 2.0,
-        rect.h + grow * 2.0,
-    )
-    .contains(x, y)
+    chrome::hits_close(close_rect(layout), x, y)
 }
 
 /// 顶栏空白处是否是拖动把手：页头内、且不在关闭按钮与视图标签上。
@@ -172,8 +164,8 @@ pub fn tab_rects(layout: &Layout) -> Vec<(Tab, Rect)> {
     let count = Tab::ALL.len() as f32;
     let total = count * TAB_W + (count - 1.0) * TAB_GAP;
     let y = layout.top.y + (layout.top.h - 28.0) * 0.5;
-    let right = layout.top.right() - PAD - CLOSE_SIZE - TAB_GAP;
-    let x0 = (right - total).max(PAD);
+    let right = layout.top.right() - CHROME_PAD - CLOSE_SIZE - TAB_GAP;
+    let x0 = (right - total).max(CHROME_PAD);
     Tab::ALL
         .iter()
         .enumerate()
@@ -250,14 +242,11 @@ pub fn lyrics_rect(layout: &Layout) -> Rect {
 }
 
 /// 第 `index` 行（`index` 是相对可见区的行号，0 起）。
+///
+/// 曲库不滚动，行号即相对可见区；行高与行矩形与文件管理器、任务管理器共用
+/// 同一份计算。
 pub fn row_rect(layout: &Layout, index: usize) -> Rect {
-    let area = list_rect(layout);
-    Rect::new(
-        area.x,
-        area.y + index as f32 * ROW_H,
-        area.w,
-        ROW_H.min((area.bottom() - area.y - index as f32 * ROW_H).max(0.0)),
-    )
+    widget::row_rect(list_rect(layout), ROW_H, index, 0.0)
 }
 
 /// 命中行号（相对可见区）。
@@ -271,7 +260,7 @@ pub fn row_at(layout: &Layout, x: f32, y: f32) -> Option<usize> {
 
 /// 可见区能放下多少行。
 pub fn visible_rows(layout: &Layout) -> usize {
-    (list_rect(layout).h / ROW_H).floor().max(0.0) as usize
+    widget::visible_rows(list_rect(layout).h, ROW_H)
 }
 
 /// 进度条上的横向位置换算成 0..=1。
@@ -326,7 +315,7 @@ mod tests {
         let l = layout();
         let rects = tab_rects(&l);
         assert_eq!(rects.len(), 4);
-        let right = l.top.right() - PAD - CLOSE_SIZE - TAB_GAP;
+        let right = l.top.right() - CHROME_PAD - CLOSE_SIZE - TAB_GAP;
         assert!((rects[3].1.right() - right).abs() < 0.01);
         for window in rects.windows(2) {
             assert!(
@@ -347,7 +336,7 @@ mod tests {
         let l = layout();
         let close = close_rect(&l);
         assert!(l.top.contains(close.center_x(), close.center_y()));
-        assert!((close.right() - (l.top.right() - PAD)).abs() < 0.01);
+        assert!((close.right() - (l.top.right() - CHROME_PAD)).abs() < 0.01);
         let (cx, cy) = close.center();
         assert!(close_at(&l, cx, cy));
         // 命中区比视觉尺寸大，按钮边缘外侧仍可点中。

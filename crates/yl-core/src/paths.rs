@@ -107,6 +107,19 @@ pub fn expand_tilde(input: &str) -> PathBuf {
     }
 }
 
+/// 把家目录前缀折成 `~`，用于界面上显示路径。
+///
+/// 与 [`expand_tilde`] 互逆：面板与弹窗里的路径动辄五六层，直接显示会把
+/// 一行文字挤到省略号，折成 `~/…` 之后剩下的部分才是用户真正关心的。
+pub fn shorten_home(path: &str) -> String {
+    let home = home();
+    let home = home.to_string_lossy();
+    match path.strip_prefix(home.as_ref()) {
+        Some(rest) => format!("~{}", rest),
+        None => path.to_string(),
+    }
+}
+
 /// 创建 yl-niri 的配置目录树。
 pub fn ensure_dirs() -> io::Result<()> {
     fs::create_dir_all(generated_dir())?;

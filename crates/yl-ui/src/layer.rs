@@ -8,7 +8,6 @@
 
 use std::collections::HashMap;
 
-use crate::geom::Rect;
 use crate::paint::{Canvas, Color};
 
 /// 单层缓存。
@@ -71,16 +70,6 @@ impl Layer {
     /// 把本层按整数偏移合成到目标画布。
     pub fn blit(&self, target: &mut Canvas, dx: i32, dy: i32) {
         target.draw_layer(&self.canvas, dx, dy);
-    }
-
-    /// 合成后本层在目标画布上覆盖的区域（用于脏区估算与命中测试）。
-    pub fn placement(&self, dx: i32, dy: i32) -> Rect {
-        Rect::new(
-            dx as f32,
-            dy as f32,
-            self.canvas.width() as f32,
-            self.canvas.height() as f32,
-        )
     }
 
     /// 估算常驻内存（字节）。
@@ -233,6 +222,7 @@ impl LayerCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geom::Rect;
 
     fn fill(layer: &mut Layer, color: Color) {
         layer.begin().clear(color);

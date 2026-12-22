@@ -6,7 +6,7 @@ use yl_ui::chrome::{self, ChromeScene};
 use yl_ui::paint::Canvas;
 use yl_ui::style::{Shape, Tokens};
 use yl_ui::text::TextEngine;
-use yl_ui::{widget, Color, Feedback, TypeScale};
+use yl_ui::{widget, Color, Feedback, TypeRole, TypeScale};
 
 use crate::buffer::{Buffer, Pos};
 use crate::highlight::{self, Language, Token};
@@ -62,6 +62,7 @@ fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         &chrome,
         &ChromeScene {
             title: &title,
+            icon: Some("note"),
             subtitle: Some(&path),
             close: scene.close,
             tokens: t,
@@ -79,16 +80,16 @@ fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         chrome.spec.right_inset,
         bar.h,
     );
+    let hint_size = scene.scale.role(TypeRole::BodySmall);
     let baseline = hint_rect.y
-        + (hint_rect.h + text.ascent(scene.scale.label_small)
-            - text.descent(scene.scale.label_small))
+        + (hint_rect.h + text.ascent(hint_size) - text.descent(hint_size))
             * 0.5;
     text.draw_mono(
         canvas,
         &hint,
         hint_rect.x,
         baseline,
-        scene.scale.label_small,
+        hint_size,
         t.on_surface_variant,
         false,
     );
@@ -235,11 +236,12 @@ fn draw_status(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     );
     let left =
         yl_ui::Rect::new(bar.x + 14.0, bar.y, (bar.w * 0.5).max(0.0), bar.h);
+    let status_size = scene.scale.role(TypeRole::BodySmall);
     text.draw_ellipsized(
         canvas,
         &info,
         left,
-        scene.scale.label_small,
+        status_size,
         t.on_surface_variant,
     );
 
@@ -250,12 +252,6 @@ fn draw_status(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             (bar.w * 0.5 - 14.0).max(0.0),
             bar.h,
         );
-        text.draw_ellipsized(
-            canvas,
-            message,
-            right,
-            scene.scale.label_small,
-            t.primary,
-        );
+        text.draw_ellipsized(canvas, message, right, status_size, t.primary);
     }
 }

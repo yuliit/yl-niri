@@ -11,14 +11,17 @@ use std::time::Instant;
 use yl_core::config::FilesView;
 use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
+use yl_core::proc::{reap, sibling_or_which as sibling};
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
+use yl_ui::pace;
 use yl_ui::{
-    load_config, palette_from, text_engine_for, FeedbackSet, Frame,
-    FrameUpload, MotionSpec, Shape, Slide, TextEngine, Tokens, TypeScale,
+    caret_lit, caret_remaining, load_config, palette_from, text_engine_for,
+    FeedbackSet, Frame, FrameUpload, MotionSpec, Shape, Slide, TextEngine,
+    Tokens, TypeScale,
 };
 use yl_wayland::{
-    App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions,
+    App, Event, InputEvent, PointerButton, SurfaceId,
 };
 
 use crate::entry::EntryKind;
@@ -32,10 +35,6 @@ use crate::prompt::Prompt;
 pub const WIDTH: u32 = 1000;
 pub const HEIGHT: u32 = 640;
 
-/// 无事件时的等待上限，只是兜底；正常唤醒靠 Wayland fd 与 IPC 监听。
-const IDLE_WAIT_MS: u32 = 500;
-/// 反馈动画期间的单帧等待上限：约 60fps，动画收敛后立刻回到阻塞。
-const ANIM_WAIT_MS: u32 = 16;
 /// 滚轮一格滚几行。
 const WHEEL_ROWS: f32 = 3.0;
 /// 双击判定窗口：两次左键落在同一行且间隔不超过这个时长。
@@ -147,6 +146,12 @@ struct FilesApp {
     /// 高亮块的目标项；目录不在快捷入口里时保留上一次的位置，仅隐藏高亮。
     place_target: f32,
     focus_search: bool,
+    /// 输入光标：搜索框与确认框共用一条锚点，两处光标相位一致。
+    ///
+    /// 相位由「距锚点多久」直接算，不靠每帧累加：等待间隔被空闲上限截断
+    /// 时，累加式相位会越走越慢，最后停在同一侧不闪。
+    caret_anchor: Instant,
+    caret_on: bool,
     shift: bool,
     ctrl: bool,
     /// 文件剪贴板；`None` 表示还没有复制或剪切过东西。
@@ -204,6 +209,8 @@ impl FilesApp {
             place_slide: Slide::new(spec),
             place_target: 0.0,
             focus_search: false,
+            caret_anchor: Instant::now(),
+            caret_on: true,
             shift: false,
             ctrl: false,
             clip: None,
@@ -267,6 +274,7 @@ impl FilesApp {
             prompt: self.prompt.as_ref(),
             dialog_fb: &self.dialog_fb,
             focus_search: self.focus_search,
+            caret_on: self.caret_on,
             now,
             menu: self.menu.as_ref().map(|menu| paint::MenuView {
                 geometry: &menu.geometry,
@@ -299,6 +307,7 @@ impl FilesApp {
                     if let Some(prompt) = self.prompt.as_mut() {
                         prompt.backspace();
                     }
+                    self.restart_caret();
                     true
                 }
                 _ => match keymap::text(code, self.shift) {
@@ -306,6 +315,7 @@ impl FilesApp {
                         if let Some(prompt) = self.prompt.as_mut() {
                             prompt.insert(ch);
                         }
+                        self.restart_caret();
                         true
                     }
                     None => false,
@@ -344,6 +354,7 @@ impl FilesApp {
                 let mut filter = self.nav.filter.clone();
                 filter.push(ch);
                 self.nav.set_filter(filter);
+                self.restart_caret();
                 return true;
             }
             match keymap::named(code) {
@@ -352,6 +363,7 @@ impl FilesApp {
                         self.focus_search = false;
                     } else {
                         self.nav.set_filter(String::new());
+                        self.restart_caret();
                     }
                     return true;
                 }
@@ -359,6 +371,7 @@ impl FilesApp {
                     let mut filter = self.nav.filter.clone();
                     filter.pop();
                     self.nav.set_filter(filter);
+                    self.restart_caret();
                     return true;
                 }
                 Some(NamedKey::Enter) => {
@@ -424,6 +437,7 @@ impl FilesApp {
             }
             Some(NamedKey::Space) => {
                 self.focus_search = true;
+                self.restart_caret();
                 true
             }
             Some(NamedKey::Delete) => self.start_delete(),
@@ -433,6 +447,7 @@ impl FilesApp {
                     return match ch {
                         '/' => {
                             self.focus_search = true;
+                            self.restart_caret();
                             true
                         }
                         'n' => self.start_new_folder(),
@@ -513,6 +528,7 @@ impl FilesApp {
         self.hover_button = None;
         self.hover_dialog = Some(1);
         self.press_dialog = None;
+        self.restart_caret();
         true
     }
 
@@ -628,8 +644,48 @@ impl FilesApp {
             | std::mem::take(&mut self.press_close)
     }
 
+    /// 此刻是否有光标要闪：搜索框聚焦，或确认框正等着输入。
+    fn caret_active(&self) -> bool {
+        self.focus_search
+            || self.prompt.as_ref().is_some_and(|prompt| prompt.editable())
+    }
+
+    /// 光标相位从「亮」重新计时。
+    ///
+    /// 聚焦、敲键、弹窗打开之后光标要立刻出现：相位继续沿用旧锚点的话，
+    /// 最坏要等一秒才亮，看起来像没响应。
+    fn restart_caret(&mut self) {
+        self.caret_anchor = Instant::now();
+        self.caret_on = true;
+    }
+
+    /// 有光标时按时间翻转相位，返回是否发生了变化。
+    fn sync_caret(&mut self, now: Instant) -> bool {
+        if !self.caret_active() {
+            return false;
+        }
+        let lit = caret_lit(now.duration_since(self.caret_anchor).as_millis());
+        if self.caret_on == lit {
+            return false;
+        }
+        self.caret_on = lit;
+        true
+    }
+
+    /// 静止时的唤醒上限：有光标就掐在翻转点上醒一次。
+    ///
+    /// 不把整窗抬到 60fps：光标一秒才翻一次，中间那些帧画出来完全一样。
+    fn idle_wait(&self, now: Instant) -> u32 {
+        if !self.caret_active() {
+            return pace::IDLE_WAIT_MS;
+        }
+        caret_remaining(now.duration_since(self.caret_anchor).as_millis())
+            .min(pace::IDLE_WAIT_MS)
+    }
+
     /// 把悬停 / 按下落点推给四组进度集，返回是否还有过渡在跑。
     fn sync_feedback(&mut self, now: Instant) -> bool {
+        let caret = self.sync_caret(now);
         let buttons = self.buttons.sync(
             Button::ALL.len(),
             self.hover_button.and_then(Button::index),
@@ -671,7 +727,7 @@ impl FilesApp {
             ),
             None => false,
         };
-        buttons || places || rows || close || dialog || pill || menu
+        buttons || places || rows || close || dialog || pill || menu || caret
     }
 
     /// 当前视图可悬停的行数：列表按行数，网格按格子数。
@@ -751,6 +807,7 @@ impl FilesApp {
                 }
                 Button::Search => {
                     self.focus_search = true;
+                    self.restart_caret();
                 }
                 Button::NewFolder => return self.start_new_folder(),
                 Button::Rename => return self.start_rename(),
@@ -1138,18 +1195,18 @@ fn main_loop() -> Result<(), String> {
 
     loop {
         if surface.is_none() {
-            surface = Some(open_surface(&mut app, sizing.initial())?);
+            surface = Some(app.open_app_window("yl-files", "文件管理器", sizing.initial())?);
         }
 
-        let feedback_animating = state.sync_feedback(Instant::now());
-        // 动画期间跟着合成器节拍走：上一帧提交过就等它回报上屏再画下一帧，
-        // 没提交出内容时退回定时器节拍，避免空转。
-        let wait = match (dirty, feedback_animating) {
-            (true, _) => 0,
-            (false, true) if committed => app.frame_wait(surface, ANIM_WAIT_MS),
-            (false, true) => ANIM_WAIT_MS,
-            (false, false) => IDLE_WAIT_MS,
-        };
+        let now = Instant::now();
+        let feedback_animating = state.sync_feedback(now);
+        let wait = pace::wait_ms(
+            dirty,
+            feedback_animating,
+            committed,
+            state.idle_wait(now),
+            || app.frame_wait(surface, pace::ANIM_WAIT_MS),
+        );
         let events = app.pump(wait).map_err(|error| error.to_string())?;
 
         for request in listener.poll() {
@@ -1307,12 +1364,6 @@ fn main_loop() -> Result<(), String> {
     }
 }
 
-fn open_surface(app: &mut App, size: (u32, u32)) -> Result<SurfaceId, String> {
-    let options = WindowOptions::app("yl-files", "文件管理器", size.0, size.1);
-    app.create_window(&options)
-        .map_err(|error| error.to_string())
-}
-
 /// 命令行参数或 IPC 带来的路径：目录直接进入，文件则定位到它所在目录。
 fn open_argument(state: &mut FilesApp, path: &str) {
     let target = paths::expand_tilde(path);
@@ -1390,16 +1441,6 @@ fn spawn_terminal(dir: &Path) -> bool {
         .is_ok()
 }
 
-/// 后台等子进程退出，把它收掉，避免在进程表里留下 `<defunct>`。
-///
-/// 文件管理器可能长期开着，打开过的图片、终端退出后不回收就会一直挂一个
-/// 僵尸进程。
-fn reap(mut child: std::process::Child) {
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-}
-
 /// 把文本放进系统剪贴板。与终端一样走 `wl-copy`，没有这个工具时安静失败。
 fn copy_text(text: &str) -> bool {
     use std::io::Write;
@@ -1420,29 +1461,6 @@ fn copy_text(text: &str) -> bool {
         None => false,
     };
     written && child.wait().map(|status| status.success()).unwrap_or(false)
-}
-
-fn sibling(name: &str) -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    which(name)
-}
-
-fn which(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -1496,6 +1514,8 @@ mod tests {
             place_slide: Slide::new(spec),
             place_target: 0.0,
             focus_search: false,
+            caret_anchor: Instant::now(),
+            caret_on: true,
             shift: false,
             ctrl: false,
             clip: None,

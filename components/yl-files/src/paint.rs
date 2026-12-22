@@ -6,13 +6,15 @@
 use std::time::SystemTime;
 
 use yl_core::config::FilesView;
+use yl_ui::chrome::{self, Chrome, ChromeScene, ChromeSpec};
 use yl_ui::icon;
 use yl_ui::paint::Canvas;
-use yl_ui::style::{Shape, Tokens};
+use yl_ui::style::{Shape, Spacing, Tokens};
 use yl_ui::text::TextEngine;
 use yl_ui::widget::{self, ButtonVariant, WidgetState};
 use yl_ui::{
-    radius_all, slide_rect, Color, Feedback, FeedbackSet, Rect, TypeScale,
+    radius_all, slide_rect, Color, Feedback, FeedbackSet, Rect, TypeRole,
+    TypeScale,
 };
 
 use crate::entry::EntryKind;
@@ -45,6 +47,8 @@ pub struct Scene<'a> {
     /// 确认框两个按钮的反馈进度：0 取消、1 确定。
     pub dialog_fb: &'a FeedbackSet,
     pub focus_search: bool,
+    /// 这一帧光标是否该亮：相位由主循环按时间算，绘制层只管画或不画。
+    pub caret_on: bool,
     pub now: SystemTime,
     /// 右键菜单；`None` 表示没有打开。
     pub menu: Option<MenuView<'a>>,
@@ -84,6 +88,24 @@ fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let layout = &scene.layout;
     let nav = scene.nav;
 
+    // 页头交给统一外壳：左侧文件夹图标 + 标题，右侧关闭按钮，
+    // 高度与字号和设置、终端等窗口完全同源。
+    let chrome = toolbar_chrome(layout, &scene.scale);
+    chrome::draw(
+        canvas,
+        text,
+        &chrome,
+        &ChromeScene {
+            title: "文件",
+            icon: Some("files"),
+            subtitle: None,
+            close: scene.close,
+            tokens: t,
+            shape: scene.shape,
+            scale: &scene.scale,
+        },
+    );
+
     nav_button(
         canvas,
         layout.back,
@@ -116,9 +138,10 @@ fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     );
 
     let field = layout.search;
-    // 搜索框与启动器共用同一份搜索框原语：M3 search bar 的填充胶囊，
-    // 靠 surface_container_high 的色调差浮在标题栏之上，不再各写一套半径与底色。
-    let radii = radius_all(field.h * 0.5);
+    // 搜索框与启动器共用同一份搜索框原语：M3 search bar 的填充容器，
+    // 靠 surface_container_high 的色调差浮在标题栏之上，不再各写一套底色。
+    // 圆角固定 16dp，与设置侧栏、面板的搜索框同一档，整桌面的输入框才是一套。
+    let radii = radius_all(widget::FIELD_RADIUS);
     let content = widget::search_field(canvas, field, t, scene.focus_search);
     if let Some(index) = Button::Search.index() {
         widget::feedback_overlay(
@@ -144,7 +167,7 @@ fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             canvas,
             placeholder,
             text_rect,
-            scene.scale.body,
+            scene.scale.role(TypeRole::Body),
             color,
         );
     } else {
@@ -152,13 +175,14 @@ fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             canvas,
             &nav.filter,
             text_rect,
-            scene.scale.body,
+            scene.scale.role(TypeRole::Body),
             t.on_surface,
         );
     }
-    if scene.focus_search {
-        let caret_x =
-            text_rect.x + text.measure(&nav.filter, scene.scale.body) + 1.0;
+    if scene.focus_search && scene.caret_on {
+        let caret_x = text_rect.x
+            + text.measure(&nav.filter, scene.scale.role(TypeRole::Body))
+            + 1.0;
         let caret =
             Rect::new(caret_x, text_rect.y + 8.0, 1.5, text_rect.h - 16.0);
         canvas.fill_rect(caret, t.primary);
@@ -211,10 +235,21 @@ fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             icon::eye(canvas, rect, color);
         },
     );
+}
 
-    let content =
-        widget::icon_button_feedback(canvas, layout.close, t, scene.close);
-    icon::close(canvas, content, t.on_surface);
+/// 工具栏对应的外壳几何：内边距、关闭按钮、标题右边界都与 `layout` 对齐。
+///
+/// 图标从 `PAD` 起画，标题紧接其后，整段宽度落在 [`layout::TITLE_SLOT`] 之内；
+/// 右侧四个操作按钮通过 `right_inset` 让出位置，标题不会压到按钮上。
+fn toolbar_chrome(layout: &Layout, scale: &TypeScale) -> Chrome {
+    let right = layout.close.x - layout::CHROME_PAD;
+    let right_inset = (right - layout.new_folder.x + layout::GAP).max(0.0);
+    let mut spec = ChromeSpec::new(&Spacing::standard(), scale)
+        .with_height(layout.toolbar.h)
+        .with_right_inset(right_inset);
+    spec.pad = layout::CHROME_PAD;
+    spec.close_size = layout::CLOSE_SIZE;
+    Chrome::compute(layout.toolbar, spec)
 }
 
 fn nav_button(
@@ -248,7 +283,7 @@ fn draw_address(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     if rect.w <= 0.0 {
         return;
     }
-    let radii = radius_all(scene.shape.small);
+    let radii = radius_all(widget::FIELD_RADIUS);
     canvas.fill_rounded_rect(rect, radii, t.surface_high);
     canvas.stroke_rounded_rect(rect, radii, 1.0, t.outline_variant.fade(0.5));
     let icon_rect = Rect::new(rect.x + 10.0, rect.center_y() - 9.0, 18.0, 18.0);
@@ -261,14 +296,15 @@ fn draw_address(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     );
     // 用 10 个「m」的平均宽度做保守估算，字符预算宁可少给也不会溢出。
     let average =
-        (text.measure("mmmmmmmmmm", scene.scale.body) / 10.0).max(1.0);
+        (text.measure("mmmmmmmmmm", scene.scale.role(TypeRole::Body)) / 10.0)
+            .max(1.0);
     let budget = (text_rect.w / average).max(4.0) as usize;
     let crumb = layout::breadcrumb(&scene.nav.dir, budget);
     text.draw_ellipsized(
         canvas,
         &crumb,
         text_rect,
-        scene.scale.body,
+        scene.scale.role(TypeRole::Body),
         t.on_surface,
     );
 }
@@ -290,7 +326,7 @@ fn draw_sidebar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     if let Some(pill) = pill {
         canvas.fill_rounded_rect(
             pill,
-            radius_all(scene.shape.small),
+            radius_all(widget::ROW_RADIUS),
             t.primary_container,
         );
     }
@@ -330,7 +366,7 @@ fn draw_sidebar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             canvas,
             place.label,
             label_rect,
-            scene.scale.body,
+            scene.scale.role(TypeRole::Body),
             label_color,
         );
     }
@@ -358,7 +394,7 @@ fn draw_content(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             canvas,
             hint,
             rect,
-            scene.scale.body,
+            scene.scale.role(TypeRole::Body),
             t.on_surface_variant,
         );
         return;
@@ -418,7 +454,8 @@ fn draw_list(
         } else {
             t.on_surface_variant
         };
-        let detail_width = text.measure(&detail, scene.scale.label_small);
+        let detail_size = scene.scale.role(TypeRole::Caption);
+        let detail_width = text.measure(&detail, detail_size);
         let detail_rect = Rect::new(
             rect.right() - detail_width - 12.0,
             rect.y,
@@ -429,7 +466,7 @@ fn draw_list(
             canvas,
             &detail,
             detail_rect,
-            scene.scale.label_small,
+            detail_size,
             detail_color,
         );
 
@@ -445,7 +482,7 @@ fn draw_list(
             canvas,
             &entry.name,
             name_rect,
-            scene.scale.body,
+            scene.scale.role(TypeRole::Body),
             name_color,
         );
     }
@@ -508,20 +545,17 @@ fn draw_grid(
             } else {
                 t.on_surface
             };
-            let name = text.ellipsize(
-                &entry.name,
-                label_rect.w,
-                scene.scale.label_small,
-            );
-            let baseline =
-                label_rect.y + text.ascent(scene.scale.label_small) + 2.0;
-            let width = text.measure(&name, scene.scale.label_small);
+            // 网格标签是同一份文件名的紧凑排布，字号取小一档，两行才放得下。
+            let name_size = scene.scale.role(TypeRole::BodySmall);
+            let name = text.ellipsize(&entry.name, label_rect.w, name_size);
+            let baseline = label_rect.y + text.ascent(name_size) + 2.0;
+            let width = text.measure(&name, name_size);
             text.draw(
                 canvas,
                 &name,
                 label_rect.x + (label_rect.w - width).max(0.0) * 0.5,
                 baseline,
-                scene.scale.label_small,
+                name_size,
                 name_color,
             );
         }
@@ -577,11 +611,12 @@ fn draw_status(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         (layout.status.w * 0.6).max(0.0),
         layout.status.h,
     );
+    let status_size = scene.scale.role(TypeRole::BodySmall);
     text.draw_ellipsized(
         canvas,
         &left_text,
         left,
-        scene.scale.label_small,
+        status_size,
         t.on_surface_variant,
     );
 
@@ -589,7 +624,7 @@ fn draw_status(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         Some(message) => message.clone(),
         None => format!("{} 项", nav.visible_len()),
     };
-    let width = text.measure(&right_text, scene.scale.label_small);
+    let width = text.measure(&right_text, status_size);
     let right = Rect::new(
         (layout.status.right() - width - 12.0).max(0.0),
         layout.status.y,
@@ -601,13 +636,7 @@ fn draw_status(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     } else {
         t.on_surface_variant
     };
-    text.draw_ellipsized(
-        canvas,
-        &right_text,
-        right,
-        scene.scale.label_small,
-        color,
-    );
+    text.draw_ellipsized(canvas, &right_text, right, status_size, color);
 }
 
 /// 右键菜单：投影 + 卡片 + 若干可点项。
@@ -631,7 +660,7 @@ fn draw_menu(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             widget::feedback_overlay(
                 canvas,
                 rect,
-                radius_all(shape.small),
+                radius_all(widget::ROW_RADIUS),
                 t,
                 view.feedback.get(index),
             );
@@ -647,7 +676,7 @@ fn draw_menu(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             canvas,
             item.label,
             label_rect,
-            scene.scale.body,
+            scene.scale.role(TypeRole::Body),
             color,
         );
     }
@@ -667,23 +696,15 @@ fn draw_dialog(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let bounds = canvas.bounds();
     canvas.fill_rect(bounds, t.on_surface.fade(0.32));
 
-    canvas.fill_rounded_rect(
-        dialog.card,
-        radius_all(shape.large),
-        t.surface_high,
-    );
-    canvas.stroke_rounded_rect(
-        dialog.card,
-        radius_all(shape.large),
-        1.0,
-        t.outline_variant,
-    );
+    let radii = radius_all(widget::RADIUS);
+    canvas.fill_rounded_rect(dialog.card, radii, t.surface_high);
+    canvas.stroke_rounded_rect(dialog.card, radii, 1.0, t.outline_variant);
 
     text.draw_ellipsized(
         canvas,
         prompt.title(),
         dialog.title,
-        scene.scale.title,
+        scene.scale.role(TypeRole::SectionTitle),
         t.on_surface,
     );
 
@@ -703,12 +724,13 @@ fn draw_dialog(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         canvas,
         &prompt.text,
         text_rect,
-        scene.scale.body,
+        scene.scale.role(TypeRole::Body),
         t.on_surface,
     );
-    if focused {
-        let caret_x =
-            field.x + text.measure(&prompt.text, scene.scale.body) + 1.0;
+    if focused && scene.caret_on {
+        let caret_x = field.x
+            + text.measure(&prompt.text, scene.scale.role(TypeRole::Body))
+            + 1.0;
         let caret = Rect::new(
             caret_x.min(field.right()),
             field.y + 6.0,
@@ -726,7 +748,7 @@ fn draw_dialog(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         canvas,
         &prompt.hint(),
         dialog.hint,
-        scene.scale.label_small,
+        scene.scale.role(TypeRole::BodySmall),
         hint_color,
     );
 
@@ -742,7 +764,7 @@ fn draw_dialog(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         canvas,
         "取消",
         cancel,
-        scene.scale.label,
+        scene.scale.role(TypeRole::Body),
         t.on_surface_variant,
     );
 
@@ -758,7 +780,7 @@ fn draw_dialog(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         canvas,
         prompt.confirm_label(),
         confirm,
-        scene.scale.label,
+        scene.scale.role(TypeRole::Body),
         if prompt.danger() { t.error } else { t.primary },
     );
 }

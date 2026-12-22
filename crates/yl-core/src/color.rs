@@ -201,14 +201,6 @@ impl Hsl {
         }
     }
 
-    /// 复制并替换饱和度，饱和度自动钳位到 0..1。
-    pub fn with_saturation(self, s: f64) -> Self {
-        Self {
-            s: s.clamp(0.0, 1.0),
-            ..self
-        }
-    }
-
     /// 色相旋转，结果归一化到 0..360。
     pub fn rotated(self, degrees: f64) -> Self {
         Self {

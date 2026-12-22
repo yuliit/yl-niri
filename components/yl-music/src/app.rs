@@ -16,15 +16,18 @@ use yl_core::paths;
 use yl_core::png::{self, Image};
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
+use yl_ui::pace;
 use yl_ui::{
     load_config, palette_from, text_engine_for, Color, FeedbackSet, Frame,
     MotionSpec, Shape, Slide, TextEngine, Tokens, Tween, TypeScale,
 };
 use yl_wayland::{
-    App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions,
+    App, Event, InputEvent, PointerButton, SurfaceId,
 };
 
-use crate::audio::{self, Output};
+use yl_core::audio::describe_error;
+
+use crate::audio::Output;
 use crate::layout::{self, Control, Layout, Tab};
 use crate::library::{self, Format, Queue, Track};
 use crate::lyrics::{self, Lyrics};
@@ -37,8 +40,6 @@ use crate::wav;
 pub const WIDTH: u32 = 1100;
 pub const HEIGHT: u32 = 720;
 
-/// 静止时的阻塞时长；播放中由帧驱动给出更短的间隔。
-const IDLE_WAIT_MS: u32 = 500;
 /// 音频预读量：只提前喂 0.25 秒，暂停和切歌时管道里不会有积压。
 const AUDIO_LEAD: f64 = 0.25;
 /// 单次快进/快退的秒数。
@@ -350,7 +351,7 @@ impl MusicApp {
             match self.output.play_file(&path, self.player.volume()) {
                 Ok(()) => self.audio_ok = true,
                 Err(error) => {
-                    self.message = Some(audio::describe_error(&error))
+                    self.message = Some(describe_error(&error))
                 }
             }
             return;
@@ -368,7 +369,7 @@ impl MusicApp {
                 self.fed = start;
                 self.pump_audio();
             }
-            Err(error) => self.message = Some(audio::describe_error(&error)),
+            Err(error) => self.message = Some(describe_error(&error)),
         }
     }
 
@@ -399,7 +400,7 @@ impl MusicApp {
         self.fed = target;
         if let Err(error) = self.output.feed(&chunk) {
             self.audio_ok = false;
-            self.message = Some(audio::describe_error(&error));
+            self.message = Some(describe_error(&error));
         }
     }
 
@@ -1016,14 +1017,10 @@ fn main_loop() -> Result<(), String> {
 
     loop {
         if surface.is_none() {
-            surface = Some(open_surface(&mut app, sizing.initial())?);
+            surface = Some(app.open_app_window("yl-music", "音乐播放器", sizing.initial())?);
         }
 
-        let wait = frame
-            .as_ref()
-            .and_then(|frame| frame.next_frame_in())
-            .map(|duration| (duration.as_millis() as u32).min(IDLE_WAIT_MS))
-            .unwrap_or(IDLE_WAIT_MS);
+        let wait = pace::next_frame_wait(frame.as_ref(), pace::IDLE_WAIT_MS);
         let events = app.pump(wait).map_err(|error| error.to_string())?;
 
         for request in listener.poll() {
@@ -1175,12 +1172,6 @@ fn main_loop() -> Result<(), String> {
             return Ok(());
         }
     }
-}
-
-fn open_surface(app: &mut App, size: (u32, u32)) -> Result<SurfaceId, String> {
-    let options = WindowOptions::app("yl-music", "音乐播放器", size.0, size.1);
-    app.create_window(&options)
-        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

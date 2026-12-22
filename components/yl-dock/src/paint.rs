@@ -9,7 +9,7 @@ use yl_core::icons;
 use yl_ui::geom::Rect;
 use yl_ui::icon;
 use yl_ui::widget;
-use yl_ui::{Canvas, Color, Feedback, Frame, Shape, TextEngine, Tokens};
+use yl_ui::{Canvas, Color, Feedback, Shape, TextEngine, Tokens};
 
 use crate::apps::DockApp;
 use crate::layout::{self, DockLayout, ICON_CELL, RADIUS};
@@ -28,20 +28,19 @@ const IMAGE_SIDE: f32 = GLYPH_SIDE * 0.79;
 const DOT_RADIUS: f32 = 2.6;
 
 /// 画一帧 Dock。
+///
+/// 只画内容，不碰表面的平移：进出场位移由主循环用
+/// [`yl_ui::Frame::drawer`] 统一套在外面，这里画出来的是「静止在底边」
+/// 的那一版，滑进滑出都不用另算坐标。
 pub fn draw(
-    frame: &mut Frame,
+    canvas: &mut Canvas,
+    text: &mut TextEngine,
+    tokens: &Tokens,
     bar: &BarFile,
     state: &DockState,
     cache: &mut icons::Cache,
     base: &DockLayout,
 ) {
-    let Frame {
-        canvas,
-        text,
-        tokens,
-        ..
-    } = frame;
-    let tokens: &Tokens = tokens;
     canvas.clear(Color::TRANSPARENT);
 
     let shape = Shape::from_bar(bar.island_radius, bar.chip_radius);
@@ -123,7 +122,7 @@ fn draw_chip(
     tokens: &Tokens,
     cell: Rect,
     feedback: Feedback,
-    shape: &Shape,
+    _shape: &Shape,
 ) {
     // 图标只占格子中间一块，方块以格子中心为准，边长留 4px 余量。
     let side = (cell.h - 4.0).max(1.0);
@@ -138,7 +137,7 @@ fn draw_chip(
         base,
         feedback,
         tokens,
-        shape.small,
+        widget::RADIUS.min(side * 0.5),
         widget::CHIP_DOCK,
     );
 }

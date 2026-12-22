@@ -4,7 +4,7 @@ use yl_core::generated::NotifyFile;
 use yl_ui::widget;
 use yl_ui::{
     radius_all, Canvas, Color, Elevation, Feedback, FeedbackSet, Frame, Rect,
-    Shape, TextEngine, Tokens, TypeScale,
+    TextEngine, Tokens, TypeRole, TypeScale,
 };
 
 use crate::card::{Card, ACCENT_W, SHADOW};
@@ -35,7 +35,6 @@ pub fn draw(
     canvas.clear(Color::TRANSPARENT);
 
     let scale = TypeScale::from_base(file.font_size);
-    let shape = Shape::from_bar(file.radius, file.radius);
 
     // 先铺全部投影、再铺卡片，避免上一条卡片的投影盖住下一条卡片本体。
     let shadow = Elevation::standard().level(2);
@@ -46,7 +45,7 @@ pub fn draw(
             .fade(card_alpha(card.enter, card.leave));
         canvas.soft_shadow(
             moved(card.rect, dx, dy),
-            radius_all(shape.large),
+            radius_all(widget::RADIUS),
             shadow.blur,
             shadow.offset_y,
             color,
@@ -56,7 +55,7 @@ pub fn draw(
         draw_card(
             canvas,
             tokens,
-            shape.large,
+            widget::RADIUS,
             card,
             feedback.get(index),
             text,
@@ -129,7 +128,7 @@ fn draw_card(
         canvas,
         &card.app,
         moved(card.app_row, dx, dy),
-        scale.label_small,
+        scale.role(TypeRole::BodySmall),
         tokens.on_surface_variant.fade(fade),
     );
     if !card.title.is_empty() {
@@ -137,7 +136,7 @@ fn draw_card(
             canvas,
             &card.title,
             moved(card.title_row, dx, dy),
-            scale.label,
+            scale.role(TypeRole::Body),
             tokens.on_surface.fade(fade),
         );
     }
@@ -146,7 +145,7 @@ fn draw_card(
             canvas,
             line,
             moved(*row, dx, dy),
-            scale.label_small,
+            scale.role(TypeRole::BodySmall),
             tokens.on_surface_variant.fade(fade),
         );
     }

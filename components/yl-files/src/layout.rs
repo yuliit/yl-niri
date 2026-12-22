@@ -5,10 +5,12 @@
 
 use std::path::{Path, PathBuf};
 
-use yl_ui::{Rect, Spacing};
+use yl_ui::{chrome, widget, Rect, Spacing};
 
 /// 工具栏高度：与其他组件共用同一档工具栏高度。
 pub const TOOLBAR_H: f32 = Spacing::standard().toolbar();
+/// 工具栏左侧「图标 + 标题」占用的宽度：导航按钮从它右侧开始排。
+pub const TITLE_SLOT: f32 = 108.0;
 /// 侧栏宽度。
 pub const SIDEBAR_W: f32 = 200.0;
 /// 状态栏高度。
@@ -20,12 +22,12 @@ pub const CELL_W: f32 = 112.0;
 pub const CELL_H: f32 = 104.0;
 /// 通用内边距。
 pub const PAD: f32 = Spacing::standard().sm;
+/// 页头内边距：全桌面统一取 `md`，标题与关闭按钮到窗边的距离一致。
+pub const CHROME_PAD: f32 = Spacing::standard().pad();
 /// 元素间距：工具按钮之间用最紧的一档。
 pub const GAP: f32 = Spacing::standard().xs;
-/// 关闭按钮边长。
-pub const CLOSE_SIZE: f32 = 32.0;
-/// 关闭按钮外扩命中区。
-pub const CLOSE_HIT: f32 = 44.0;
+/// 关闭按钮边长：取全桌面共用的那一档。
+pub const CLOSE_SIZE: f32 = yl_ui::chrome::CLOSE_SIZE;
 /// 确认框卡片尺寸与按钮尺寸。
 pub const DIALOG_W: f32 = 420.0;
 pub const DIALOG_H: f32 = 176.0;
@@ -168,12 +170,14 @@ pub fn compute(width: f32, height: f32, sidebar: bool) -> Layout {
 
     let button = 36.0;
     let cy = TOOLBAR_H * 0.5;
-    let back = Rect::new(PAD, cy - button * 0.5, button, button);
+    // 左侧先让出「图标 + 标题」的位置，导航按钮紧接其后。
+    let nav_x = CHROME_PAD + TITLE_SLOT;
+    let back = Rect::new(nav_x, cy - button * 0.5, button, button);
     let forward = Rect::new(back.right() + GAP, back.y, button, button);
     let up = Rect::new(forward.right() + GAP, back.y, button, button);
     let search_x = up.right() + GAP * 2.0;
     let close = Rect::new(
-        (width - PAD - CLOSE_SIZE).max(0.0),
+        (width - CHROME_PAD - CLOSE_SIZE).max(0.0),
         (cy - CLOSE_SIZE * 0.5).max(0.0),
         CLOSE_SIZE,
         CLOSE_SIZE,
@@ -188,9 +192,9 @@ pub fn compute(width: f32, height: f32, sidebar: bool) -> Layout {
     let search_w = (new_folder.x - GAP * 2.0 - search_x).max(60.0);
     let search = Rect::new(search_x, cy - 18.0, search_w, 36.0);
     let address = Rect::new(
-        PAD,
+        CHROME_PAD,
         TOOLBAR_H + (ADDRESS_H - ADDRESS_BAR_H) * 0.5,
-        (width - PAD * 2.0).max(0.0),
+        (width - CHROME_PAD * 2.0).max(0.0),
         ADDRESS_BAR_H,
     );
 
@@ -258,8 +262,7 @@ pub fn breadcrumb(path: &Path, max_chars: usize) -> String {
 
 /// 命中右上角关闭按钮（含外扩命中区）。
 pub fn close_at(layout: &Layout, x: f32, y: f32) -> bool {
-    let grow = ((CLOSE_HIT - layout.close.w) * 0.5).max(0.0);
-    layout.close.expand(grow).contains(x, y)
+    chrome::hits_close(layout.close, x, y)
 }
 
 /// 工具栏空白处与地址条是否是拖动把手。
@@ -332,23 +335,24 @@ pub fn place_rects(layout: &Layout, count: usize) -> Vec<Rect> {
     rects
 }
 
+/// 列表行可以铺开的区域：内容区左右留一档内边距，顶部也留一档。
+fn list_area(layout: &Layout) -> Rect {
+    Rect::new(
+        layout.content.x + PAD,
+        layout.content.y + PAD,
+        (layout.content.w - PAD * 2.0).max(0.0),
+        layout.content.h - PAD,
+    )
+}
+
 /// 内容区能完整显示多少行。
 pub fn visible_rows(layout: &Layout) -> usize {
-    if layout.content.h <= 0.0 {
-        return 0;
-    }
-    ((layout.content.h - PAD) / ROW_H).floor().max(0.0) as usize
+    widget::visible_rows(list_area(layout).h, ROW_H)
 }
 
 /// 第 `index` 行（从列表顶部数）的矩形。
 pub fn row_rect(layout: &Layout, index: usize, scroll: f32) -> Rect {
-    let y = layout.content.y + PAD + index as f32 * ROW_H - scroll * ROW_H;
-    Rect::new(
-        layout.content.x + PAD,
-        y,
-        (layout.content.w - PAD * 2.0).max(0.0),
-        ROW_H,
-    )
+    widget::row_rect(list_area(layout), ROW_H, index, scroll)
 }
 
 /// 网格模式一行的列数。
@@ -417,7 +421,7 @@ mod tests {
         let layout = compute(1000.0, 640.0, true);
         let close = layout.close;
         assert!(layout.toolbar.contains(close.center_x(), close.center_y()));
-        assert!((close.right() - (1000.0 - PAD)).abs() < 1e-6);
+        assert!((close.right() - (1000.0 - CHROME_PAD)).abs() < 1e-6);
         assert!(close.x > layout.search.right(), "关闭按钮不能压住搜索框");
         let (cx, cy) = close.center();
         assert!(close_at(&layout, cx, cy));
@@ -503,8 +507,8 @@ mod tests {
         let layout = compute(1000.0, 640.0, true);
         assert!(layout.address.y >= layout.toolbar.bottom());
         assert!(layout.address.bottom() <= layout.content.y);
-        assert_eq!(layout.address.x, PAD);
-        assert!((layout.address.right() - (1000.0 - PAD)).abs() < 1e-6);
+        assert_eq!(layout.address.x, CHROME_PAD);
+        assert!((layout.address.right() - (1000.0 - CHROME_PAD)).abs() < 1e-6);
         assert_eq!(layout.content.y, TOOLBAR_H + ADDRESS_H);
         assert_eq!(layout.sidebar.y, layout.content.y);
     }

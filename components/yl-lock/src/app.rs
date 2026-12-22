@@ -23,7 +23,6 @@ use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use yl_core::keymap::{self, NamedKey};
-use yl_core::palette;
 use yl_core::paths;
 use yl_core::wallgen::{self, Style};
 use yl_core::Rgb;
@@ -32,7 +31,7 @@ use yl_lock::flip::FlipClock;
 use yl_lock::paint::{self, Scene, View};
 use yl_lock::pam;
 use yl_lock::prompt::Prompt;
-use yl_ui::motion::{Easing, MotionSpec, Tween};
+use yl_ui::motion::{caret_lit, caret_remaining, Easing, MotionSpec, Tween};
 use yl_ui::{load_bar, text_engine_for, Frame, TextEngine, Tokens};
 use yl_wayland::{App, Event, InputEvent, SurfaceId};
 
@@ -44,15 +43,10 @@ const TICK_CHECKING_MS: u32 = 100;
 const TICK_IDLE_MS: u32 = 60_000;
 /// 单次等待的上限。看门狗与信号标志都要靠主循环醒来才能检查，不能睡太久。
 const TICK_MAX_MS: u32 = 1_000;
-/// 密码框光标的翻转间隔：亮 1 秒、灭 1 秒。
-///
-/// 与面板搜索框的 `CARET_BLINK_MS` 取同一个值，两个输入框的闪烁节奏才
-/// 一致；各写各的很容易一个快一个慢。
-const CARET_BLINK_MS: u128 = 1_000;
 /// 指针位移超过这个距离才唤醒：锁屏要「明显动一下鼠标」才拉起，
 /// 手抖、触控板轻微漂移都不该把登录层弹出来。
 ///
-/// 鼠标移动唤醒暂时关闭，这里连同 `anchor` 一起注释掉，等需要时再放开。
+/// 指针唤醒停用中，常量与 `anchor` 一并留在这里等恢复。
 // const WAKE_DISTANCE: f64 = 20.0;
 /// 登录阶段按住鼠标往下拖这么远，抽屉就落回去。
 const DRAG_BACK_DISTANCE: f64 = 72.0;
@@ -105,9 +99,7 @@ struct LockApp {
     /// NumLock 是否打开：只有打开时小键盘才是数字。
     num_lock: bool,
     auth: Auth,
-    /// 唤醒判定的参考点：指针进入锁表面时的位置。
-    ///
-    /// 鼠标移动唤醒暂时关闭，这个字段随之停用；恢复时一并放开。
+    /// 唤醒判定的参考点：指针进入锁表面时的位置（指针唤醒停用中）。
     // anchor: Option<(f64, f64)>,
     /// 登录阶段按下鼠标时的位置，用来判定「往下拖」这一手势。
     drag: Option<(f64, f64)>,
@@ -135,7 +127,6 @@ impl LockApp {
             caps: false,
             num_lock: true,
             auth,
-            // 鼠标移动唤醒暂时关闭：参考点字段一并停用。
             // anchor: None,
             drag: None,
             motion,
@@ -197,7 +188,6 @@ impl LockApp {
         self.drag = None;
         // 参考点作废：抽屉落回之后，指针再动 20px 才会重新唤醒，
         // 否则刚收起来就又被同一次移动弹回去。
-        // 鼠标移动唤醒暂时关闭，参考点字段一并停用。
         // self.anchor = None;
         true
     }
@@ -275,10 +265,7 @@ impl LockApp {
         }
     }
 
-    /// 指针进入锁表面：原本在这里记下唤醒判定的参考点。
-    ///
-    /// 鼠标移动唤醒暂时关闭，保留空实现即可：事件循环照旧把
-    /// `PointerEnter` 转进来，恢复时把注释里的赋值放回去。
+    /// 指针进入锁表面：唤醒停用期间保留空实现，事件循环不必为此分支。
     fn on_pointer_enter(&mut self, _x: f64, _y: f64) -> bool {
         // self.anchor = Some((x, y));
         false
@@ -286,9 +273,8 @@ impl LockApp {
 
     /// 指针移动：登录阶段往下拖则落回抽屉。
     ///
-    /// Cover 阶段靠「明显动一下鼠标」唤醒的逻辑暂时关闭，锁屏现在只认
-    /// 按键与点击；恢复时把下面注释掉的整段放回来，并同步放开
-    /// `WAKE_DISTANCE` 与 `anchor`。
+    /// Cover 阶段只认按键与点击，不看指针移动；恢复唤醒时把
+    /// `WAKE_DISTANCE` 与 `anchor` 一并放开。
     fn on_pointer_motion(&mut self, _x: f64, y: f64) -> bool {
         if self.stage == Stage::Login {
             if let Some((_, ay)) = self.drag {
@@ -464,10 +450,7 @@ impl LockApp {
     /// 相位由「距起点多久」直接算出来，不靠每帧累加：等待间隔被
     /// [`TICK_MAX_MS`] 截断时，累加式相位会越走越慢，最后停在同一侧。
     fn sync_caret(&mut self, now: Instant) -> bool {
-        let lit = (now.duration_since(self.caret_anchor).as_millis()
-            / CARET_BLINK_MS)
-            % 2
-            == 0;
+        let lit = caret_lit(now.duration_since(self.caret_anchor).as_millis());
         if self.caret_on == lit {
             return false;
         }
@@ -477,9 +460,7 @@ impl LockApp {
 
     /// 距离光标下一次翻转还有多少毫秒。
     fn caret_remaining(&self, now: Instant) -> u32 {
-        let elapsed = now.duration_since(self.caret_anchor).as_millis();
-        let phase = (elapsed % CARET_BLINK_MS) as u32;
-        (CARET_BLINK_MS as u32 - phase).max(1)
+        caret_remaining(now.duration_since(self.caret_anchor).as_millis())
     }
 
     /// 下一次等待多久。
@@ -578,12 +559,7 @@ impl WallSource {
                 }
             }
         }
-        let base = config
-            .theme
-            .seeds
-            .iter()
-            .find_map(|seed| Rgb::from_hex(seed))
-            .unwrap_or(palette::DEFAULT_SEEDS[0]);
+        let base = yl_core::preset::wallpaper_base(config);
         Self::Generated {
             style: config.wallpaper.generate_style().unwrap_or_default(),
             seed: wallgen::DEFAULT_SEED,
@@ -904,16 +880,13 @@ pub fn run() -> Result<(), String> {
                     surface.frame.canvas.height(),
                 );
                 // 整屏都没动（静止的锁屏就是这样）：不必提交，合成器那边
-                // 什么都不会发生，进程可以立刻回到事件阻塞。
-                let Some(area) = surface.frame.canvas.take_damage() else {
+                // 什么都不会发生，进程可以立刻回到事件阻塞。只转换脏区：
+                // 像素缓冲仍是一份完整镜像，共享内存那边也只写这几行。整屏
+                // 13MB 的转换与上传正是翻页卡顿的来源。
+                let Some(area) = surface.frame.damage_argb(&mut surface.pixels)
+                else {
                     continue;
                 };
-                // 只转换脏区：像素缓冲仍是一份完整镜像，共享内存那边也只
-                // 写这几行。整屏 13MB 的转换与上传正是翻页卡顿的来源。
-                surface.frame.canvas.to_argb8888_premultiplied_rect_into(
-                    &mut surface.pixels,
-                    area,
-                );
                 let pixels = &surface.pixels;
                 let damage = (
                     area.x as i32,
@@ -988,6 +961,7 @@ fn local_now() -> (Clock, u32) {
 mod tests {
     use super::*;
     use yl_lock::prompt::Status;
+    use yl_ui::motion::CARET_BLINK_MS;
 
     /// 造一个不启动认证线程的 `LockApp`：结果通道的发送端当场丢弃，
     /// 等价于「认证线程已经没了」。
@@ -1045,7 +1019,7 @@ mod tests {
         assert_eq!(app.stage(), Stage::Login);
     }
 
-    // 鼠标移动唤醒暂时关闭：以下三条用例连同实现一起注释，等放开时恢复。
+    // 指针唤醒停用：以下用例连同实现一起注释，恢复时一并放开。
     // #[test]
     // fn small_pointer_movement_does_not_wake() {
     //     let (mut app, _task) = idle_app();
@@ -1125,7 +1099,7 @@ mod tests {
         assert_eq!(app.stage(), Stage::Login);
     }
 
-    // 鼠标移动唤醒暂时关闭，这条用例随实现一起注释。
+    // 指针唤醒停用，这条用例随实现一起注释。
     // #[test]
     // fn motion_without_anchor_only_records_it() {
     //     let (mut app, _task) = idle_app();

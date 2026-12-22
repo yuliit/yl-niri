@@ -6,15 +6,13 @@ use super::{spatial_token, MotionSpec, Speed, Spring};
 
 /// 抽屉式进出场：整块内容沿垂直方向滑进滑出，不缩放、不淡入。
 ///
-/// 照 Dux Shell（DMS）`DPopoutHost.qml` 的定向抽屉来：
 /// 一条 `0 → 1` 的进度弹簧驱动 `位移 = 行程 × (1 − 进度)`，收起时整块退到
 /// 表面之外被裁掉，展开时从边缘滑进来。观感是抽屉被拉开 / 推回去，而不是
 /// 原地缩放淡入。
 ///
-/// 弹簧取 [`spatial_token`] 的 `Speed::Default`：DMS 的 `defaultSpatial`
-/// 就是 `[380, 2 × 0.8 × √380]`，与本仓库 Expressive 方案的默认空间弹簧
-/// 逐位相同；Standard 方案的 `[700, 2 × 0.9 × √700]` 也正好对上它的
-/// `standardDefaultSpatial`。手感不用另调，跟着 `[motion]` 的 `scheme` 走。
+/// 弹簧取 [`spatial_token`] 的 `Speed::Default`：Expressive 方案的默认空间
+/// 弹簧是 `[380, 2 × 0.8 × √380]`，Standard 方案是 `[700, 2 × 0.9 × √700]`。
+/// 手感不用另调，跟着 `[motion]` 的 `scheme` 走。
 ///
 /// 只有一条弹簧：位移是唯一的动画属性，没有透明度或缩放需要另配一条
 /// 「效果」弹簧。`reduce_motion` 打开时整段动画退化成硬切，收起即刻结束。
@@ -80,6 +78,16 @@ impl DrawerTransition {
             return;
         }
         self.progress.set_target(target);
+    }
+
+    /// 立刻落到当前目标，用于首帧布局与动效关闭。
+    ///
+    /// 默认展开的抽屉如果建出来再 [`DrawerTransition::open`]，首帧会从收起态
+    /// 滑一遍，等于窗口刚出现时整块内容再演一次进场。首帧直接落位更干净。
+    pub fn settle(&mut self) {
+        let target = if self.open { 1.0 } else { 0.0 };
+        self.progress.snap_to(target);
+        self.last = None;
     }
 
     /// 当前进度，`0` 收起、`1` 展开。

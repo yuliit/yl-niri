@@ -10,10 +10,12 @@
 //! - `token`：M3 弹簧令牌（[`Speed`] / [`SpringToken`] / [`spatial_token`]）；
 //! - `spec`：把 `config.toml` 的 `[motion]` 变成上面这些原语的 [`MotionSpec`]；
 //! - `drawer`：抽屉式进出场的单轴平移（[`DrawerTransition`]）；
-//! - `feedback`：悬停 / 按下 / 开关进度的多槽位平滑（[`HoverSet`] / [`ValueSet`] / [`FeedbackSet`]）；
+//! - `feedback`：悬停 / 按下 / 开关进度的多槽位平滑（[`HoverSet`] / [`ValueSet`] / [`SpringSet`] / [`FeedbackSet`]）；
 //! - `slide`：单轴滑动与入场进度（[`Slide`] / [`slide_rect`] / [`enter_progress`]）；
-//! - `driver`：[`FrameDriver`] 决定「这一帧画不画、下一帧什么时候画」。
+//! - `driver`：[`FrameDriver`] 决定「这一帧画不画、下一帧什么时候画」；
+//! - `caret`：文本光标的闪烁相位（[`caret_lit`] / [`caret_remaining`]）。
 
+mod caret;
 mod curve;
 mod drawer;
 mod driver;
@@ -23,10 +25,11 @@ mod spec;
 mod spring;
 mod token;
 
+pub use caret::{caret_lit, caret_remaining, CARET_BLINK_MS};
 pub use curve::{Easing, Interpolate};
 pub use drawer::DrawerTransition;
 pub use driver::FrameDriver;
-pub use feedback::{Feedback, FeedbackSet, HoverSet, ValueSet};
+pub use feedback::{Feedback, FeedbackSet, HoverSet, SpringSet, ValueSet};
 pub use slide::{enter_progress, slide_rect, Slide};
 pub use spec::MotionSpec;
 pub use spring::{Spring, Tween};

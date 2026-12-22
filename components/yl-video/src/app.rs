@@ -13,15 +13,18 @@ use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
+use yl_ui::pace;
 use yl_ui::{
     load_config, palette_from, text_engine_for, FeedbackSet, Frame,
     FrameUpload, MotionSpec, Shape, TextEngine, Tokens, TypeScale,
 };
 use yl_wayland::{
-    App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions,
+    App, Event, InputEvent, PointerButton, SurfaceId,
 };
 
-use crate::audio::{self, Output};
+use yl_core::audio::describe_error;
+
+use crate::audio::Output;
 use crate::decode::{Decoder, MediaInfo};
 use crate::frame::{self, VideoFrame};
 use crate::layout::{self, Control, Layout};
@@ -32,8 +35,6 @@ use crate::timeline::{Advance, PlayState, Timeline};
 pub const WIDTH: u32 = 1280;
 pub const HEIGHT: u32 = 720;
 
-/// 静止时的阻塞时长。
-const IDLE_WAIT_MS: u32 = 500;
 /// 指针停下多久后隐藏控制条。
 const HIDE_DELAY: f64 = 2.5;
 /// 单次音量调节步长。
@@ -218,7 +219,7 @@ impl VideoApp {
             self.timeline.position(),
             self.timeline.volume(),
         ) {
-            self.message = Some(audio::describe_error(&error));
+            self.message = Some(describe_error(&error));
         }
     }
 
@@ -587,14 +588,10 @@ fn main_loop() -> Result<(), String> {
 
     loop {
         if surface.is_none() {
-            surface = Some(open_surface(&mut app, sizing.initial())?);
+            surface = Some(app.open_app_window("yl-video", "视频播放器", sizing.initial())?);
         }
 
-        let wait = frame
-            .as_ref()
-            .and_then(|frame| frame.next_frame_in())
-            .map(|duration| (duration.as_millis() as u32).min(IDLE_WAIT_MS))
-            .unwrap_or(IDLE_WAIT_MS);
+        let wait = pace::next_frame_wait(frame.as_ref(), pace::IDLE_WAIT_MS);
         let events = app.pump(wait).map_err(|error| error.to_string())?;
 
         for request in listener.poll() {
@@ -746,12 +743,6 @@ fn main_loop() -> Result<(), String> {
             return Ok(());
         }
     }
-}
-
-fn open_surface(app: &mut App, size: (u32, u32)) -> Result<SurfaceId, String> {
-    let options = WindowOptions::app("yl-video", "视频播放器", size.0, size.1);
-    app.create_window(&options)
-        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

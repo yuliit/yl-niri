@@ -13,12 +13,13 @@ use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
+use yl_ui::pace;
 use yl_ui::{
     load_config, palette_from, text_engine_for, FeedbackSet, Frame,
     FrameUpload, MotionSpec, Shape, TextEngine, Tokens, TypeScale,
 };
 use yl_wayland::{
-    App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions,
+    App, Event, InputEvent, PointerButton, SurfaceId,
 };
 
 use crate::buffer::Buffer;
@@ -31,9 +32,6 @@ use crate::paint::{self, Scene, FONT_SIZE};
 pub const WIDTH: u32 = 1000;
 pub const HEIGHT: u32 = 700;
 
-const IDLE_WAIT_MS: u32 = 500;
-/// 反馈动画期间的单帧等待上限：约 60fps，动画收敛后立刻回到阻塞。
-const ANIM_WAIT_MS: u32 = 16;
 const WHEEL_LINES: isize = 3;
 
 const KEY_A: u32 = 30;
@@ -381,18 +379,17 @@ fn main_loop() -> Result<(), String> {
 
     loop {
         if surface.is_none() {
-            surface = Some(open_surface(&mut app, sizing.initial())?);
+            surface = Some(app.open_app_window("yl-note", "文本编辑器", sizing.initial())?);
         }
 
         let feedback_animating = state.sync_feedback(Instant::now());
-        // 动画期间跟着合成器节拍走：上一帧提交过就等它回报上屏再画下一帧，
-        // 没提交出内容时退回定时器节拍，避免空转。
-        let wait = match (dirty, feedback_animating) {
-            (true, _) => 0,
-            (false, true) if committed => app.frame_wait(surface, ANIM_WAIT_MS),
-            (false, true) => ANIM_WAIT_MS,
-            (false, false) => IDLE_WAIT_MS,
-        };
+        let wait = pace::wait_ms(
+            dirty,
+            feedback_animating,
+            committed,
+            pace::IDLE_WAIT_MS,
+            || app.frame_wait(surface, pace::ANIM_WAIT_MS),
+        );
         let events = app.pump(wait).map_err(|error| error.to_string())?;
 
         for request in listener.poll() {
@@ -543,12 +540,6 @@ fn main_loop() -> Result<(), String> {
         }
         dirty = false;
     }
-}
-
-fn open_surface(app: &mut App, size: (u32, u32)) -> Result<SurfaceId, String> {
-    let options = WindowOptions::app("yl-note", "文本编辑器", size.0, size.1);
-    app.create_window(&options)
-        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

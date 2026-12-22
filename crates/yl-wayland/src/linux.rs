@@ -32,6 +32,10 @@ use wayland_protocols::ext::workspace::v1::client::{
     ext_workspace_group_handle_v1, ext_workspace_handle_v1,
     ext_workspace_manager_v1,
 };
+use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
+    zwp_keyboard_shortcuts_inhibit_manager_v1,
+    zwp_keyboard_shortcuts_inhibitor_v1,
+};
 use wayland_protocols::xdg::shell::client::{
     xdg_surface, xdg_toplevel, xdg_wm_base,
 };
@@ -355,6 +359,16 @@ struct State {
     gamma: Vec<GammaEntry>,
     /// `ext_workspace_manager_v1`：工作区列表的入口，合成器不支持时为 `None`。
     workspace_manager: Option<ext_workspace_manager_v1::ExtWorkspaceManagerV1>,
+    /// `zwp_keyboard_shortcuts_inhibit_manager_v1`：临时屏蔽全局快捷键的入口。
+    ///
+    /// 设置窗口捕获新键位时，按下的组合往往正是「当前已被占用」的那一个：
+    /// 合成器会先命中全局 binds 执行动作，窗口收不到这次按键。挂上抑制器后
+    /// 合成器改为把按键转发给客户端，捕获才能拿到真实按键。
+    inhibit_manager:
+        Option<zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1>,
+    /// 已创建的快捷键抑制器，按表面索引；表面销毁或主动释放时一并清掉。
+    inhibitors:
+        HashMap<SurfaceId, zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1>,
     /// 工作区分组对象。协议要求客户端持有它，否则合成器会销毁。
     workspace_groups:
         Vec<ext_workspace_group_handle_v1::ExtWorkspaceGroupHandleV1>,
@@ -408,6 +422,8 @@ impl Default for State {
             gamma_manager: None,
             gamma: Vec::new(),
             workspace_manager: None,
+            inhibit_manager: None,
+            inhibitors: HashMap::new(),
             workspace_groups: Vec::new(),
             workspaces: HashMap::new(),
             workspaces_dirty: false,
@@ -675,9 +691,63 @@ impl App {
         self.state.create_window(&qh, options)
     }
 
-    /// 合成器是否提供 `xdg_wm_base`。组件据此决定用窗口还是退回 layer 表面。
-    pub fn supports_windows(&self) -> bool {
-        self.state.xdg_shell.is_some()
+    /// 打开一个普通应用窗口：`app_id` 取二进制名，标题由调用方给。
+    ///
+    /// 播放器、终端、文件管理器这些组件都只有「一个整窗」，窗口参数完全一样，
+    /// 差别只有标题。`app_id` 必须与二进制同名，`yl render` 生成的窗口圆角与
+    /// 阴影规则按这个名字匹配。
+    pub fn open_app_window(
+        &mut self,
+        app_id: &str,
+        title: &str,
+        size: (u32, u32),
+    ) -> Result<SurfaceId, String> {
+        let options = WindowOptions::app(app_id, title, size.0, size.1);
+        self.create_window(&options)
+            .map_err(|error| error.to_string())
+    }
+
+    /// 捕获快捷键期间让合成器把全局键位透传给本窗口，返回是否真的挂上了。
+    ///
+    /// 不做这件事的话，按下「已被某个动作占用」的组合时，合成器会先执行那个
+    /// 动作，窗口根本收不到按键——恰好是最需要改绑的那一类组合。
+    ///
+    /// 抑制器只在窗口持有键盘焦点时生效，因此窗口失焦后按键又会回到合成器，
+    /// 不会把全局快捷键永久关掉。合成器不支持该协议时返回 `false`，调用方
+    /// 照常进入捕获即可，只是碰到已占用的组合会被合成器抢走。
+    pub fn inhibit_shortcuts(&mut self, id: SurfaceId) -> bool {
+        if self.state.inhibitors.contains_key(&id) {
+            return true;
+        }
+        let Some(manager) = self.state.inhibit_manager.as_ref() else {
+            return false;
+        };
+        let Some(entry) = self.state.surfaces.get(&id) else {
+            return false;
+        };
+        // 抑制器按 seat 生效：桌面只有一个 seat，取第一个即可。
+        let Some(seat) = self
+            .state
+            .seats
+            .iter()
+            .find_map(|entry| entry.wl.as_ref())
+        else {
+            return false;
+        };
+        let qh = self.queue.handle();
+        let inhibitor =
+            manager.inhibit_shortcuts(&entry.surface, seat, &qh, id);
+        self.state.inhibitors.insert(id, inhibitor);
+        let _ = self.queue.flush();
+        true
+    }
+
+    /// 结束捕获：销毁抑制器，全局快捷键立刻恢复。
+    pub fn release_shortcuts(&mut self, id: SurfaceId) {
+        if let Some(inhibitor) = self.state.inhibitors.remove(&id) {
+            inhibitor.destroy();
+            let _ = self.queue.flush();
+        }
     }
 
     /// 让合成器接管一次窗口拖动（按住标题栏拖动窗口）。
@@ -766,13 +836,6 @@ impl App {
         Ok((seat, toplevel, serial))
     }
 
-    /// 合成器是否提供 `ext_workspace_manager_v1`。
-    ///
-    /// 不提供时状态栏应当隐藏工作区指示器而不是显示一排点不动的占位块。
-    pub fn supports_workspaces(&self) -> bool {
-        self.state.workspace_manager.is_some()
-    }
-
     /// 当前工作区快照，按显示顺序排列。
     pub fn workspaces(&self) -> Vec<WorkspaceInfo> {
         self.state.workspace_snapshot()
@@ -819,11 +882,6 @@ impl App {
     /// 解锁并销毁锁对象。收到 [`Event::Locked`] 之后必须走这条路径。
     pub fn unlock_session(&mut self) {
         self.state.destroy_lock();
-    }
-
-    /// 会话锁是否已被合成器确认生效。
-    pub fn session_lock_held(&self) -> bool {
-        self.state.lock.as_ref().is_some_and(|lock| lock.locked)
     }
 
     /// 为锁期间新接入的 output 补建锁表面，返回新增的表面。
@@ -916,6 +974,11 @@ impl App {
     /// 上点哪个组件都没反应。显式交还键盘是客户端能做的最强保证。
     pub fn destroy_surface(&mut self, id: SurfaceId) {
         let focused = self.state.keyboard_focus == Some(id);
+        // 抑制器绑在这个表面上，表面没了就必须一起销毁：留着它会让合成器
+        // 以为「某个已经不存在的窗口仍要独占按键」。
+        if let Some(inhibitor) = self.state.inhibitors.remove(&id) {
+            inhibitor.destroy();
+        }
         if let Some(entry) = self.state.surfaces.remove(&id) {
             self.state.surface_ids.remove(&entry.surface.id());
             match &entry.role {
@@ -1151,11 +1214,6 @@ impl App {
     /// 方向键要等到下一次兜底唤醒才动一格。
     pub fn repeat_wait_ms(&self) -> Option<u32> {
         self.state.repeat_wait_ms(Instant::now())
-    }
-
-    /// 取走尚未消费的事件。
-    pub fn drain_events(&mut self) -> Vec<Event> {
-        self.state.take_events()
     }
 
     /// 同步往返一次，确保此前的请求都已被合成器处理。
@@ -1887,6 +1945,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                         registry.bind(name, version.min(1), qh, ());
                     state.workspace_manager = Some(proxy);
                 }
+                "zwp_keyboard_shortcuts_inhibit_manager_v1" => {
+                    let proxy: zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1 =
+                        registry.bind(name, version.min(1), qh, ());
+                    state.inhibit_manager = Some(proxy);
+                }
                 "wl_seat" => {
                     let index = state.seats.len();
                     let proxy: wl_seat::WlSeat =
@@ -2300,6 +2363,40 @@ impl Dispatch<ext_idle_notification_v1::ExtIdleNotificationV1, u32> for State {
             }
             _ => {}
         }
+    }
+}
+
+/// 管理器本身没有事件，绑定成功即可创建抑制器。
+impl
+    Dispatch<
+        zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
+        (),
+    > for State
+{
+    fn event(
+        _state: &mut Self,
+        _proxy: &zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
+        _event: <zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1 as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+/// 抑制器会告知「现在是否真的生效」，但捕获逻辑不依赖它：
+/// 合成器没把抑制器挂到焦点表面上时，按键照常走全局 binds，用户再按一次即可。
+impl Dispatch<zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1, SurfaceId>
+    for State
+{
+    fn event(
+        _state: &mut Self,
+        _proxy: &zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
+        _event: zwp_keyboard_shortcuts_inhibitor_v1::Event,
+        _id: &SurfaceId,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
     }
 }
 

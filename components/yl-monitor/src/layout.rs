@@ -3,8 +3,8 @@
 //! 绘制与命中测试共用同一份计算，因此「看到的行」和「点到的行」永远不会
 //! 错位。这里全是纯函数，给定宽高就能断言，不需要建窗口。
 
-use yl_ui::widget::segment_rect;
-use yl_ui::{Rect, Spacing};
+use yl_ui::widget::{self, segment_rect};
+use yl_ui::{chrome, Rect, Spacing};
 
 /// 工具栏高度，与其他组件共用同一档。
 pub const TOOLBAR_H: f32 = Spacing::standard().toolbar();
@@ -30,6 +30,8 @@ pub const ROW_H: f32 = 30.0;
 pub const STATUS_H: f32 = Spacing::standard().lg;
 /// 通用内边距。
 pub const PAD: f32 = Spacing::standard().sm;
+/// 页头内边距：全桌面统一取 `md`，标题与关闭按钮到窗边的距离一致。
+pub const CHROME_PAD: f32 = Spacing::standard().pad();
 /// 元素间距。
 pub const GAP: f32 = Spacing::standard().xs;
 /// 排序按钮默认宽度。
@@ -37,10 +39,8 @@ pub const CHIP_W: f32 = 58.0;
 /// 排序按钮压缩后的下限，再窄就只能靠滚动条读。
 pub const CHIP_MIN_W: f32 = 36.0;
 pub const CHIP_H: f32 = 28.0;
-/// 关闭按钮边长。
-pub const CLOSE_SIZE: f32 = 32.0;
-/// 关闭按钮外扩命中区。
-pub const CLOSE_HIT: f32 = 44.0;
+/// 关闭按钮边长：取全桌面共用的那一档。
+pub const CLOSE_SIZE: f32 = yl_ui::chrome::CLOSE_SIZE;
 /// 标题至少要留出的宽度。
 pub const TITLE_MIN_W: f32 = 110.0;
 /// 各列固定宽度；名称列吃掉剩余空间。
@@ -82,8 +82,10 @@ pub struct ServiceColumns {
 pub struct Layout {
     pub toolbar: Rect,
     pub title: Rect,
-    /// 排序按钮，从左到右排列。
-    pub chips: Vec<Rect>,
+    /// 排序分段控件的轨道。
+    pub sort_ctrl: Rect,
+    /// 排序分段控件的四段，从左到右。
+    pub sort_items: Vec<Rect>,
     pub close: Rect,
     /// 指标卡区。
     pub metrics: Rect,
@@ -107,26 +109,24 @@ pub fn compute(width: f32, height: f32, chip_count: usize) -> Layout {
     let status_h = STATUS_H.min(height);
     let status = Rect::new(0.0, height - status_h, width, status_h);
     let close = Rect::new(
-        (width - PAD - CLOSE_SIZE).max(0.0),
+        (width - CHROME_PAD - CLOSE_SIZE).max(0.0),
         ((TOOLBAR_H - CLOSE_SIZE) * 0.5).max(0.0),
         CLOSE_SIZE,
         CLOSE_SIZE,
     );
 
-    let cy = TOOLBAR_H * 0.5;
-    let chip_w = chip_width(close, chip_count);
-    let mut chips = vec![Rect::new(0.0, 0.0, 0.0, 0.0); chip_count];
-    let mut right = close.x - GAP;
-    for index in (0..chip_count).rev() {
-        right -= chip_w;
-        chips[index] = Rect::new(right, cy - CHIP_H * 0.5, chip_w, CHIP_H);
-        right -= GAP;
-    }
-    let title_right = chips
-        .first()
-        .map(|chip| chip.x - GAP)
-        .unwrap_or(close.x - GAP);
-    let title = Rect::new(PAD, 0.0, (title_right - PAD).max(0.0), TOOLBAR_H);
+    let (sort_ctrl, sort_items) = sort_control(close, chip_count);
+    let title_right = if chip_count == 0 {
+        close.x - GAP
+    } else {
+        sort_ctrl.x - GAP
+    };
+    let title = Rect::new(
+        CHROME_PAD,
+        0.0,
+        (title_right - CHROME_PAD).max(0.0),
+        TOOLBAR_H,
+    );
 
     let metrics = Rect::new(0.0, TOOLBAR_H, width, METRICS_H.min(height));
     let metric_cards = metric_cards(metrics);
@@ -147,7 +147,8 @@ pub fn compute(width: f32, height: f32, chip_count: usize) -> Layout {
     Layout {
         toolbar,
         title,
-        chips,
+        sort_ctrl,
+        sort_items,
         close,
         metrics,
         metric_cards,
@@ -198,12 +199,36 @@ fn tab_control(band: Rect) -> (Rect, Vec<Rect>) {
     (ctrl, items)
 }
 
+/// 排序分段控件：轨道与各段矩形；命中测试与绘制共用。
+///
+/// 与页签栏的分段控件同一套几何：轨道是一条胶囊，段之间不留缝，选中块在
+/// 轨道内部滑动。轨道右侧贴住关闭键左侧的 `GAP`，左侧与标题之间再留一道
+/// `GAP`，窄窗口时整条轨道按 [`CHIP_MIN_W`] 收缩，不会压到标题。
+fn sort_control(close: Rect, count: usize) -> (Rect, Vec<Rect>) {
+    if count == 0 {
+        return (Rect::new(0.0, 0.0, 0.0, 0.0), Vec::new());
+    }
+    let seg_w = chip_width(close, count);
+    let w = seg_w * count as f32;
+    let ctrl = Rect::new(
+        (close.x - GAP - w).max(0.0),
+        (TOOLBAR_H - CHIP_H).max(0.0) * 0.5,
+        w,
+        CHIP_H.min(TOOLBAR_H),
+    );
+    let items = (0..count)
+        .map(|index| segment_rect(ctrl, index, count))
+        .collect();
+    (ctrl, items)
+}
+
 fn chip_width(close: Rect, chip_count: usize) -> f32 {
     if chip_count == 0 {
         return CHIP_W;
     }
+    // 段之间不留缝，宽度只扣掉「贴关闭键」与「贴标题」两道 GAP。
     let available =
-        (close.x - GAP - PAD - TITLE_MIN_W - GAP * chip_count as f32).max(0.0);
+        (close.x - GAP * 2.0 - PAD - TITLE_MIN_W).max(0.0);
     (available / chip_count as f32)
         .clamp(CHIP_MIN_W, CHIP_W)
         .min(CHIP_W)
@@ -280,22 +305,21 @@ fn service_columns(width: f32, header: Rect) -> ServiceColumns {
 
 /// 命中右上角关闭按钮（含外扩命中区）。
 pub fn close_at(layout: &Layout, x: f32, y: f32) -> bool {
-    let grow = ((CLOSE_HIT - layout.close.w) * 0.5).max(0.0);
-    layout.close.expand(grow).contains(x, y)
+    chrome::hits_close(layout.close, x, y)
 }
 
-/// 命中排序按钮。
-pub fn chip_at(layout: &Layout, x: f32, y: f32) -> Option<usize> {
-    layout.chips.iter().position(|rect| rect.contains(x, y))
+/// 命中排序分段控件。
+pub fn sort_at(layout: &Layout, x: f32, y: f32) -> Option<usize> {
+    layout.sort_items.iter().position(|rect| rect.contains(x, y))
 }
 
-/// 工具栏空白处是否是拖动把手：工具栏内，且不在关闭按钮与排序按钮上。
+/// 工具栏空白处是否是拖动把手：工具栏内，且不在关闭按钮与排序控件上。
 ///
 /// 标题与指标数字只是文字，不响应点击，因此页头大部分都能拖动。
 pub fn title_at(layout: &Layout, x: f32, y: f32) -> bool {
     layout.toolbar.contains(x, y)
         && !close_at(layout, x, y)
-        && chip_at(layout, x, y).is_none()
+        && sort_at(layout, x, y).is_none()
 }
 
 /// 命中页签。
@@ -303,23 +327,24 @@ pub fn tab_at(layout: &Layout, x: f32, y: f32) -> Option<usize> {
     layout.tab_items.iter().position(|rect| rect.contains(x, y))
 }
 
+/// 列表行可以铺开的区域：内容区左右留一档内边距。
+fn list_area(layout: &Layout) -> Rect {
+    Rect::new(
+        layout.content.x + PAD,
+        layout.content.y,
+        (layout.content.w - PAD * 2.0).max(0.0),
+        layout.content.h,
+    )
+}
+
 /// 内容区能完整显示多少行。
 pub fn visible_rows(layout: &Layout) -> usize {
-    if layout.content.h <= 0.0 {
-        return 0;
-    }
-    (layout.content.h / ROW_H).floor().max(0.0) as usize
+    widget::visible_rows(list_area(layout).h, ROW_H)
 }
 
 /// 第 `index` 行（从列表顶部数）的矩形，`scroll` 以行为单位。
 pub fn row_rect(layout: &Layout, index: usize, scroll: f32) -> Rect {
-    let y = layout.content.y + index as f32 * ROW_H - scroll * ROW_H;
-    Rect::new(
-        layout.content.x + PAD,
-        y,
-        (layout.content.w - PAD * 2.0).max(0.0),
-        ROW_H,
-    )
+    widget::row_rect(list_area(layout), ROW_H, index, scroll)
 }
 
 /// 把表头的列 x/宽套到某一行上，得到每个单元格的矩形。
@@ -440,10 +465,10 @@ mod tests {
         // 标题所在的页头空白处可以拖动窗口。
         let (tx, ty) = layout.title.center();
         assert!(title_at(&layout, tx, ty));
-        // 关闭键与排序按钮上不能拖动，否则点它们会变成拖窗口。
+        // 关闭键与排序控件上不能拖动，否则点它们会变成拖窗口。
         let (cx, cy) = layout.close.center();
         assert!(!title_at(&layout, cx, cy));
-        let (chip_x, chip_y) = layout.chips[0].center();
+        let (chip_x, chip_y) = layout.sort_items[0].center();
         assert!(!title_at(&layout, chip_x, chip_y));
         // 内容区不是拖动区。
         let (bx, by) = layout.content.center();
@@ -453,40 +478,42 @@ mod tests {
     #[test]
     fn close_sits_in_the_toolbar_corner() {
         let layout = compute(1000.0, 640.0, 4);
-        assert!((layout.close.right() - (1000.0 - PAD)).abs() < 1e-6);
+        assert!((layout.close.right() - (1000.0 - CHROME_PAD)).abs() < 1e-6);
         let (cx, cy) = layout.close.center();
         assert!(close_at(&layout, cx, cy));
         assert!(!close_at(&layout, layout.toolbar.center_x(), cy));
     }
 
     #[test]
-    fn chips_are_right_aligned_before_close() {
+    fn sort_segments_are_contiguous_and_right_aligned() {
         let layout = compute(1000.0, 640.0, 4);
-        assert_eq!(layout.chips.len(), 4);
-        let last = layout.chips.last().copied().expect("chip");
+        assert_eq!(layout.sort_items.len(), 4);
+        let last = layout.sort_items.last().copied().expect("segment");
         assert_eq!(last.right(), layout.close.x - GAP);
-        for pair in layout.chips.windows(2) {
-            assert_eq!(pair[0].right() + GAP, pair[1].x);
+        // 段之间不留缝：相邻两段共用一条边，选中块滑动时不会跳过空隙。
+        for pair in layout.sort_items.windows(2) {
+            assert_eq!(pair[0].right(), pair[1].x);
         }
-        assert!(layout.chips[0].x >= layout.title.right());
+        assert_eq!(layout.sort_ctrl.x, layout.sort_items[0].x);
+        assert!(layout.sort_ctrl.x >= layout.title.right());
     }
 
     #[test]
-    fn no_chips_leaves_title_full_width() {
+    fn no_sort_segments_leaves_title_full_width() {
         let layout = compute(1000.0, 640.0, 0);
-        assert!(layout.chips.is_empty());
+        assert!(layout.sort_items.is_empty());
         assert_eq!(layout.title.right(), layout.close.x - GAP);
     }
 
     #[test]
-    fn narrow_window_shrinks_chips_instead_of_overlapping() {
+    fn narrow_window_shrinks_segments_instead_of_overlapping() {
         let layout = compute(420.0, 480.0, 4);
-        for chip in &layout.chips {
-            assert!(chip.w >= CHIP_MIN_W - 1e-6);
-            assert!(chip.w <= CHIP_W);
+        for segment in &layout.sort_items {
+            assert!(segment.w >= CHIP_MIN_W - 1e-6);
+            assert!(segment.w <= CHIP_W);
         }
         assert!(layout.title.w >= 0.0);
-        assert!(layout.chips[0].x >= layout.title.right());
+        assert!(layout.sort_items[0].x >= layout.title.right());
     }
 
     #[test]

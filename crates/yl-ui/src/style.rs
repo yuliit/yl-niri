@@ -320,8 +320,6 @@ pub struct TypeScale {
     pub headline: f32,
     /// 窗口级大标题（设置页、播放器标题栏）。
     pub display: f32,
-    /// 标题下方的副标题。
-    pub subtitle: f32,
     /// 注释级最小字号。
     pub caption: f32,
 }
@@ -341,7 +339,6 @@ impl TypeScale {
             title: (base * 1.571).round(),
             headline: (base * 2.0).round(),
             display: (base * 2.571).round(),
-            subtitle: (base * 1.143).round().max(9.0),
             caption: (base * 0.786).round().max(8.0),
         }
     }
@@ -350,6 +347,45 @@ impl TypeScale {
     pub fn line_height(&self, size: f32, heading: bool) -> f32 {
         size * if heading { 1.27 } else { 1.5 }
     }
+
+    /// 按文本角色取字号。
+    ///
+    /// 组件不该再按字段名自选字号：先说明这段文字「是什么」，由这里统一
+    /// 换算。要调某一档只改这张表，全桌面一起变，不会再出现同一个角色在
+    /// 两个窗口里字号不同。
+    pub fn role(self, role: TypeRole) -> f32 {
+        match role {
+            TypeRole::WindowTitle | TypeRole::SectionTitle => self.title,
+            TypeRole::Display => self.display,
+            TypeRole::Metric => self.headline,
+            TypeRole::Body => self.label,
+            TypeRole::BodySmall => self.label_small,
+            TypeRole::Caption => self.caption,
+        }
+    }
+}
+
+/// 文本角色：一整套设计语言里「这段字是什么」的唯一答案。
+///
+/// 每个角色对应字号阶梯上的一档，组件只声明角色、不碰具体像素。同一个角色
+/// 在设置页、任务管理器、文件管理器、音乐播放器里必然同号，跨窗口才有一致
+/// 的阅读节奏。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeRole {
+    /// 窗口标题栏的标题，以及标题下方的副标题。
+    WindowTitle,
+    /// 页面内的小标题：空状态、对话框、卡片头、页头。
+    SectionTitle,
+    /// 展示性文字：锁屏时间、播放器「正在播放」、启动器大标题。
+    Display,
+    /// 指标卡的大数字，全桌面只此一处允许超过标题。
+    Metric,
+    /// 列表行主文本、控件标签、输入框内容。
+    Body,
+    /// 标签栏文字、表头、紧凑的次要信息。
+    BodySmall,
+    /// 注释、单位、时间戳这类最小一档。
+    Caption,
 }
 
 /// 间距刻度：4 的倍数，所有内边距与间隔都应取自这里。
@@ -375,20 +411,6 @@ impl Spacing {
             lg: 24.0,
             xl: 32.0,
             xxl: 48.0,
-        }
-    }
-
-    /// 以某个基准步长推导整套刻度（基准最小 2）。
-    pub fn from_step(step: f32) -> Self {
-        let s = step.max(2.0);
-        Self {
-            xxs: s,
-            xs: s * 2.0,
-            sm: s * 3.0,
-            md: s * 4.0,
-            lg: s * 6.0,
-            xl: s * 8.0,
-            xxl: s * 12.0,
         }
     }
 
@@ -649,6 +671,21 @@ mod tests {
         assert!(scale.label_small < scale.label);
         assert!(scale.title > scale.body);
         assert!(scale.headline >= scale.title);
+    }
+
+    #[test]
+    fn roles_pick_one_step_of_the_ladder() {
+        let scale = TypeScale::from_base(13);
+        // 同一个角色只对应阶梯上的一档，不会随组件漂移
+        assert_eq!(scale.role(TypeRole::WindowTitle), scale.title);
+        assert_eq!(scale.role(TypeRole::SectionTitle), scale.title);
+        assert_eq!(scale.role(TypeRole::Display), scale.display);
+        assert_eq!(scale.role(TypeRole::Metric), scale.headline);
+        assert_eq!(scale.role(TypeRole::Body), scale.label);
+        assert_eq!(scale.role(TypeRole::BodySmall), scale.label_small);
+        assert_eq!(scale.role(TypeRole::Caption), scale.caption);
+        // 正文与紧凑正文必须拉开一档，标签栏才不会和列表行同号
+        assert!(scale.role(TypeRole::Body) > scale.role(TypeRole::BodySmall));
     }
 
     #[test]

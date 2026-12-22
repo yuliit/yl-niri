@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
 
+use yl_core::net::parse_wireless;
 use yl_core::proc;
 
 /// 本地 `ip` 查询的上限：只读一次 netlink，正常都是毫秒级。
@@ -599,29 +600,6 @@ fn parse_addrs(text: &str) -> Vec<(String, Addr)> {
     out
 }
 
-/// 解析 `/proc/net/wireless`：跳过两行表头，取链路质量列。
-fn parse_wireless(text: &str) -> Vec<(String, u8)> {
-    text.lines()
-        .skip(2)
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            let iface = fields.next()?.trim_end_matches(':').to_string();
-            let quality: f32 =
-                fields.nth(1)?.trim_end_matches('.').parse().ok()?;
-            Some((iface, signal_level(quality)))
-        })
-        .collect()
-}
-
-/// 链路质量（常见满格 70）折算成 0..=4 档，与状态栏的扇形口径一致。
-fn signal_level(quality: f32) -> u8 {
-    if quality <= 0.0 {
-        return 0;
-    }
-    let share = (quality / 70.0).clamp(0.0, 1.0);
-    (share * 4.0).ceil().clamp(1.0, 4.0) as u8
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -694,15 +672,6 @@ mod tests {
     }
 
     #[test]
-    fn quality_maps_to_four_buckets() {
-        assert_eq!(signal_level(0.0), 0);
-        assert_eq!(signal_level(1.0), 1);
-        assert_eq!(signal_level(35.0), 2);
-        assert_eq!(signal_level(53.0), 4);
-        assert_eq!(signal_level(200.0), 4);
-    }
-
-    #[test]
     fn links_skip_interfaces_without_a_connection() {
         let text = "enp0s3:Wired connection 1\nwlp2s0:--\nlo:lo\n";
         let found = parse_links(text);
@@ -757,18 +726,6 @@ ipv4.dns:
         assert!(found.address.is_none());
         assert!(found.gateway.is_empty());
         assert!(found.dns.is_empty());
-    }
-
-    #[test]
-    fn wireless_file_parsing() {
-        let text = "Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
- face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22
- wlp2s0: 0000   52.  -52.  -256        0      0      0      0      0        0
-";
-        let levels = parse_wireless(text);
-        assert_eq!(levels.len(), 1);
-        assert_eq!(levels[0].0, "wlp2s0");
-        assert!(levels[0].1 >= 1);
     }
 
     #[test]

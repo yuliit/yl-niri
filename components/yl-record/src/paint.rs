@@ -6,7 +6,7 @@
 use yl_core::config::RecordFormat;
 use yl_ui::{
     icon, widget, Canvas, Color, Feedback, FeedbackSet, Rect, Shape,
-    TextEngine, Tokens, TypeScale,
+    TextEngine, Tokens, TypeRole, TypeScale,
 };
 
 use crate::layout::{Button, Layout};
@@ -30,11 +30,11 @@ pub struct Scene<'a> {
 
 pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     canvas.clear(Color::TRANSPARENT);
-    // HUD 整块是一枚实心胶囊：底板与面板浮层共用同一份实现。
+    // HUD 整块是一枚实心浮层：底板与面板浮层共用同一份实现、同一个圆角。
     widget::glass(
         canvas,
         canvas.bounds(),
-        scene.shape.extra_large,
+        widget::RADIUS,
         scene.tokens.surface_low,
     );
     draw_state(canvas, text, scene);
@@ -93,7 +93,7 @@ fn draw_state(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         canvas,
         &label,
         scene.layout.state,
-        scene.scale.label,
+        scene.scale.role(TypeRole::Body),
         tokens.on_surface,
     );
 }
@@ -107,7 +107,7 @@ fn draw_format(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         canvas,
         scene.format.label(),
         content,
-        scene.scale.caption,
+        scene.scale.role(TypeRole::Caption),
         tokens.on_surface_variant,
     );
 }
@@ -123,7 +123,7 @@ fn draw_timer(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             canvas,
             message,
             content,
-            scene.scale.label_small,
+            scene.scale.role(TypeRole::BodySmall),
             tokens.on_surface_variant,
         );
         return;
@@ -132,7 +132,7 @@ fn draw_timer(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         canvas,
         &clock(scene.elapsed),
         scene.layout.timer,
-        scene.scale.headline,
+        scene.scale.role(TypeRole::Metric),
         tokens.on_surface,
     );
 }
@@ -233,7 +233,7 @@ mod tests {
             tokens,
             shape,
             scale: TypeScale::from_base(13),
-            layout: crate::layout::compute(360.0, 96.0),
+            layout: crate::layout::compute(360.0, 106.0),
             state,
             elapsed,
             countdown,
@@ -256,7 +256,7 @@ mod tests {
     fn recording_dot_is_red() {
         let tokens = tokens();
         let shape = Shape::from_bar(16, 12);
-        let mut canvas = Canvas::new(360, 96);
+        let mut canvas = Canvas::new(360, 106);
         let mut text = TextEngine::new("sans", "mono");
         let scene =
             scene(State::Recording, 3.0, 0.0, 0.5, None, &tokens, &shape);
@@ -276,7 +276,7 @@ mod tests {
     fn idle_dot_is_not_red() {
         let tokens = tokens();
         let shape = Shape::from_bar(16, 12);
-        let mut canvas = Canvas::new(360, 96);
+        let mut canvas = Canvas::new(360, 106);
         let mut text = TextEngine::new("sans", "mono");
         let scene = scene(State::Idle, 0.0, 0.0, 0.0, None, &tokens, &shape);
 
@@ -299,7 +299,7 @@ mod tests {
     fn stop_icon_uses_error_color() {
         let tokens = tokens();
         let shape = Shape::from_bar(16, 12);
-        let mut canvas = Canvas::new(360, 96);
+        let mut canvas = Canvas::new(360, 106);
         let mut text = TextEngine::new("sans", "mono");
         let scene =
             scene(State::Recording, 1.0, 0.0, 0.0, None, &tokens, &shape);
@@ -319,7 +319,7 @@ mod tests {
     fn message_replaces_timer() {
         let tokens = tokens();
         let shape = Shape::from_bar(16, 12);
-        let mut canvas = Canvas::new(360, 96);
+        let mut canvas = Canvas::new(360, 106);
         let mut text = TextEngine::new("sans", "mono");
         let scene = scene(
             State::Idle,

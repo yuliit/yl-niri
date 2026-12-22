@@ -175,19 +175,9 @@ impl Timeline {
     }
 }
 
-/// 把秒数格式化成 `mm:ss`，超过一小时补小时位；时长未知时显示 `--:--`。
+/// 把秒数格式化成视频读数：`mm:ss`，超过一小时补小时位。
 pub fn clock(seconds: f64) -> String {
-    if !seconds.is_finite() {
-        return String::from("--:--");
-    }
-    let total = seconds.max(0.0).round() as u64;
-    let (hours, minutes, secs) =
-        (total / 3600, (total % 3600) / 60, total % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{secs:02}")
-    } else {
-        format!("{minutes:02}:{secs:02}")
-    }
+    yl_core::civil::clock(seconds, yl_core::civil::ClockStyle::Media)
 }
 
 #[cfg(test)]

@@ -477,21 +477,11 @@ fn zlib_stored(data: &[u8]) -> Vec<u8> {
             offset = end;
         }
     }
-    out.extend_from_slice(&adler32(data).to_be_bytes());
+    out.extend_from_slice(&crate::inflate::adler32(data).to_be_bytes());
     out
 }
 
 /// zlib 流尾部的 Adler-32 校验。
-fn adler32(data: &[u8]) -> u32 {
-    let mut low = 1u32;
-    let mut high = 0u32;
-    for &byte in data {
-        low = (low + byte as u32) % 65521;
-        high = (high + low) % 65521;
-    }
-    (high << 16) | low
-}
-
 /// 追加一个长度 + 类型 + 数据 + CRC 的 PNG 块。
 fn push_chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
     let table = crc_table();
@@ -504,16 +494,6 @@ fn push_chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn adler(data: &[u8]) -> u32 {
-        let mut low = 1u32;
-        let mut high = 0u32;
-        for &byte in data {
-            low = (low + byte as u32) % 65521;
-            high = (high + low) % 65521;
-        }
-        (high << 16) | low
-    }
 
     /// 用存储块拼一个合法的 zlib 流，测试不依赖压缩实现。
     fn stored_zlib(data: &[u8]) -> Vec<u8> {
@@ -532,7 +512,7 @@ mod tests {
                 offset = end;
             }
         }
-        out.extend_from_slice(&adler(data).to_be_bytes());
+        out.extend_from_slice(&crate::inflate::adler32(data).to_be_bytes());
         out
     }
 

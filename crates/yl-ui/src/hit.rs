@@ -87,11 +87,11 @@ pub fn hit_list_row(
 /// 滑杆上坐标对应的取值，范围 `[0, 1]`。
 ///
 /// `rect` 与 [`widget::slider`](crate::widget::slider) 接收的矩形相同，
-/// 内部按同样的半径预留，保证拖到两端正好是 0 和 1。
+/// 内部直接取绘制层的同一份几何，保证点在哪滑块就滑到哪。
 pub fn hit_slider_value(rect: Rect, x: f32) -> f32 {
-    let radius = (rect.h * 0.32).clamp(3.0, 12.0);
-    let left = rect.x + radius;
-    let span = (rect.w - radius * 2.0).max(1.0);
+    let metrics = crate::widget::slider_metrics(rect);
+    let left = metrics.track.x + metrics.inset;
+    let span = (metrics.track.w - metrics.inset * 2.0).max(1.0);
     ((x - left) / span).clamp(0.0, 1.0)
 }
 

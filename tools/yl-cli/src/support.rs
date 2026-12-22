@@ -1,6 +1,6 @@
 //! 配置加载、色板构建与外部进程调用等公共支撑。
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context};
@@ -36,17 +36,12 @@ pub fn build_input(
     config: &Config,
     override_wall: Option<&Path>,
 ) -> PaletteInput {
-    let wall = match override_wall {
-        Some(path) => path.to_path_buf(),
-        None => paths::expand_tilde(&config.wallpaper.path),
-    };
-
     // 只在真的会用到壁纸时才解码：显式指定深浅模式且设了预设 / 种子时，
     // 亮度与采样结果都不会被读取。
     let need_luma = config.theme.mode == ThemeMode::Auto;
     let need_seeds = preset::uses_wallpaper(config);
     let sample = if need_luma || need_seeds {
-        sample_wallpaper(&wall)
+        wallpaper_sample(config, override_wall)
     } else {
         None
     };
@@ -63,6 +58,30 @@ pub fn build_input(
     )
 }
 
+/// 当前壁纸的采样结果。
+///
+/// 顺序是「图片文件 > 派生结果」：来源是 `file` 且文件存在时，直接解码最新图片，
+/// 比读上一次落盘的结果更可靠；内置壁纸没有文件可解码，改读 `yld` 写下的
+/// `generated/wallpaper.toml`，否则命令行会退化成内置默认种子，和屏幕上的壁纸
+/// 对不上。
+pub fn wallpaper_sample(
+    config: &Config,
+    override_wall: Option<&Path>,
+) -> Option<Sample> {
+    let wall = match override_wall {
+        Some(path) => path.to_path_buf(),
+        None => paths::expand_tilde(&config.wallpaper.path),
+    };
+    if (override_wall.is_some() || config.wallpaper.uses_file())
+        && wall.is_file()
+    {
+        if let Some(sample) = sample_wallpaper(&wall) {
+            return Some(sample);
+        }
+    }
+    yl_core::sample_state::load()
+}
+
 /// 缩放壁纸到 [`SAMPLE`] 尺寸并采样。
 pub fn sample_wallpaper(path: &Path) -> Option<Sample> {
     let image = image::open(path).ok()?;
@@ -73,29 +92,9 @@ pub fn sample_wallpaper(path: &Path) -> Option<Sample> {
 }
 
 /// 在 `PATH` 中查找可执行文件。
-pub fn which(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
+pub use yl_core::proc::which;
 /// 优先使用与当前可执行文件同目录的兄弟二进制，回退到 `PATH`。
-pub fn sibling_binary(name: &str) -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    which(name)
-}
+pub use yl_core::proc::sibling_or_which as sibling_binary;
 
 /// 执行命令并返回标准输出（去尾空白）。
 pub fn run_capture(program: &str, args: &[&str]) -> anyhow::Result<String> {

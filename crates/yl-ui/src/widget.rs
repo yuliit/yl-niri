@@ -12,9 +12,45 @@
 //! 同名同签名的图元，这一层可以原样复用，不需要改任何一个控件函数。
 
 use crate::geom::{radius_all, Insets, Radii, Rect};
-use crate::motion::Feedback;
+use crate::motion::{slide_rect, Feedback};
 use crate::paint::{Canvas, Color};
 use crate::style::{Elevation, InteractionState, Shape, Spacing, Tokens};
+
+/// 全桌面统一的控件圆角：按钮、标签、列表行、卡片、浮层、输入框都取这一档。
+///
+/// 只有比这一档更矮的控件才按半高收成胶囊（标签、开关、分段控件），
+/// 这样「一行里的方块」圆角完全相同，不会出现同一个页面里三种曲率。
+pub const RADIUS: f32 = 14.0;
+/// 输入框的统一圆角：搜索栏、文本字段都走这一档，整桌面的输入框同一种形状。
+pub const FIELD_RADIUS: f32 = RADIUS;
+/// 菜单与列表行的统一圆角：选中高亮、悬停状态层都按这一档收边。
+pub const ROW_RADIUS: f32 = RADIUS;
+/// 开关轨道的标准尺寸，与 M3 的开关一致。
+pub const SWITCH_W: f32 = 52.0;
+/// 开关轨道的标准高度。
+pub const SWITCH_H: f32 = 32.0;
+/// 开关轨道的圆角：取统一圆角，比轨道半高略小，看上去是「方一点的胶囊」。
+///
+/// 滑块是正圆，轨道两端用统一圆角而不是半圆，开关才和旁边的按钮、
+/// 标签是同一套曲率；轨道再矮时按半高收边，不会画出畸形圆角。
+pub fn switch_radius(track_h: f32) -> f32 {
+    RADIUS.min(track_h * 0.5)
+}
+
+/// 在控件区域右侧摆一枚开关，返回轨道矩形。
+///
+/// 尺寸按 [`SWITCH_W`] / [`SWITCH_H`] 取，区域放不下时按高度等比缩，
+/// 比例始终不变。绘制与命中都用这一份几何，点到的位置永远落在画出来的轨道上。
+pub fn switch_track(area: Rect) -> Rect {
+    let h = SWITCH_H.min(area.h).max(0.0);
+    let w = (h * SWITCH_W / SWITCH_H).min(area.w);
+    Rect::new(
+        area.right() - w,
+        area.center_y() - h * 0.5,
+        w,
+        h,
+    )
+}
 
 /// 控件状态。比 [`InteractionState`] 多一个 `Disabled`，因为禁用不是交互态，
 /// 而是「整体降透明度」。
@@ -124,10 +160,10 @@ pub fn button(
     rect: Rect,
     state: WidgetState,
     tokens: &Tokens,
-    shape: &Shape,
+    _shape: &Shape,
     variant: ButtonVariant,
 ) -> Rect {
-    let radii = radius_all(shape.pill(rect.h));
+    let radii = radius_all(RADIUS.min(rect.h * 0.5));
     let (container, _) = button_colors(tokens, variant);
     let interaction = state.interaction();
 
@@ -203,18 +239,34 @@ pub fn icon_button(
 
 /// 开关滑块的几何：`on_t ∈ [0, 1]` 为开启动画进度，返回滑块圆的外接矩形。
 ///
+/// 滑块尺寸按 M3 开关的三档取：关 0.5 轨道高、开 0.75、按下 0.875。
+/// 关时缩在轨道一端，开时既长大又靠向另一端——拨动是「长大并滑过去」，
+/// 而不是一枚小圆平移，这也是它看起来比固定大小滑块更有分量的原因。
+///
 /// 抽成公开函数，动画与命中测试都用同一份几何，避免视觉位置和点击区域对不上。
 pub fn switch_thumb(rect: Rect, on_t: f32) -> Rect {
+    switch_thumb_at(rect, on_t, false)
+}
+
+fn switch_thumb_at(rect: Rect, on_t: f32, pressed: bool) -> Rect {
+    let t = on_t.clamp(0.0, 1.0);
     let h = rect.h.min(rect.w * 0.62);
     let track = Rect::new(rect.x, rect.center_y() - h * 0.5, rect.w, h);
-    let thumb = h * 0.75;
-    let inset = (h - thumb) * 0.5;
-    let travel = (track.w - thumb - inset * 2.0).max(0.0);
-    let x = track.x + inset + travel * on_t.clamp(0.0, 1.0);
-    Rect::new(x, track.center_y() - thumb * 0.5, thumb, thumb)
+    let ratio = if pressed { 0.875 } else { 0.5 + 0.25 * t };
+    let side = h * ratio;
+    let inset = (h - side) * 0.5;
+    let travel = (track.w - side - inset * 2.0).max(0.0);
+    let x = track.x + inset + travel * t;
+    Rect::new(x, track.center_y() - side * 0.5, side, side)
 }
 
 /// 画 M3 开关。`on_t` 由动画层提供，0 为关、1 为开，中间值画出过渡态。
+///
+/// 关着的开关是一枚 2px 描边的空轨道，开启过程中描边随进度淡出、底色转主色：
+/// 「开 / 关」因此有两种不同的轮廓，而不只是灰底和彩底的区别。
+///
+/// 轨道取 [`switch_radius`]（半高）收成胶囊：滑块是圆形的，只有轨道两端也是
+/// 半圆时两者才同心，轨道与滑块之间不会留下月牙状的缝。
 pub fn switch(
     canvas: &mut Canvas,
     rect: Rect,
@@ -225,23 +277,32 @@ pub fn switch(
     let t = on_t.clamp(0.0, 1.0);
     let h = rect.h.min(rect.w * 0.62);
     let track = Rect::new(rect.x, rect.center_y() - h * 0.5, rect.w, h);
-    let radii = radius_all(h * 0.5);
+    let radii = radius_all(switch_radius(h));
 
-    let track_color = if state.is_disabled() {
+    let fill = if state.is_disabled() {
         tokens.on_surface.fade(0.12)
     } else {
         tokens.surface_highest.lerp(tokens.primary, t)
     };
-    canvas.fill_rounded_rect(track, radii, track_color);
+    canvas.fill_rounded_rect(track, radii, fill);
+    if !state.is_disabled() && t < 1.0 {
+        canvas.stroke_rounded_rect(
+            track,
+            radii,
+            2.0,
+            tokens.outline.fade((1.0 - t) as f64),
+        );
+    }
     if state.has_layer() {
         canvas.fill_rounded_rect(
             track,
             radii,
-            tokens.state_layer(track_color, state.interaction()),
+            tokens.state_layer(fill, state.interaction()),
         );
     }
 
-    let thumb = switch_thumb(rect, t);
+    let pressed = matches!(state, WidgetState::Press | WidgetState::Drag);
+    let thumb = switch_thumb_at(rect, t, pressed);
     let thumb_color = if state.is_disabled() {
         tokens.on_surface.fade(0.32)
     } else {
@@ -254,31 +315,69 @@ pub fn switch(
         thumb_color,
     );
 
-    // 开启后滑块里画一个勾，随进度淡入，避免开关只靠颜色区分。
-    if t > 0.35 {
-        let s = thumb.w;
-        let cx = thumb.center_x();
-        let cy = thumb.center_y();
-        let ink = tokens.on_primary.fade(t as f64);
-        canvas.stroke_line(
-            (cx - s * 0.20, cy),
-            (cx - s * 0.04, cy + s * 0.16),
-            s * 0.10,
-            ink,
+    // 打开态在滑块里打一枚对号：滑块与轨道是同一色系的两块同色面，
+    // 只靠滑块位置很难一眼看出「开」，对号把状态说清楚。
+    if !state.is_disabled() && t > 0.5 {
+        let side = thumb.w * 0.58;
+        let glyph = Rect::new(
+            thumb.center_x() - side * 0.5,
+            thumb.center_y() - side * 0.5,
+            side,
+            side,
         );
-        canvas.stroke_line(
-            (cx - s * 0.04, cy + s * 0.16),
-            (cx + s * 0.22, cy - s * 0.16),
-            s * 0.10,
-            ink,
+        crate::icon::check(
+            canvas,
+            glyph,
+            tokens.primary.with_alpha(((t - 0.5) * 2.0) as f64),
         );
     }
 
     track
 }
 
-/// 画滑杆，返回滑块圆的外接矩形。`value ∈ [0, 1]`。
-/// 画滑杆，返回滑块圆的外接矩形。`value ∈ [0, 1]`。
+/// 滑杆的几何：轨道矩形、滑块在轨道内的水平内缩、滑块宽高。
+///
+/// 绘制与命中换算共用这一份几何：滑块的中心活动范围是「轨道两端各缩进
+/// `inset`」，`inset` 取滑块半宽，滑块端点在 0 与 1 时正好贴住轨道两端，
+/// 而不是缩在离端点还有一截的地方。
+pub struct SliderMetrics {
+    pub track: Rect,
+    pub inset: f32,
+    pub handle_w: f32,
+    pub handle_h: f32,
+}
+
+pub fn slider_metrics(rect: Rect) -> SliderMetrics {
+    let track_h = 16.0_f32.min(rect.h);
+    let handle_w = 4.0;
+    SliderMetrics {
+        track: Rect::new(
+            rect.x,
+            rect.center_y() - track_h * 0.5,
+            rect.w,
+            track_h,
+        ),
+        inset: handle_w * 0.5,
+        handle_w,
+        handle_h: (track_h + 12.0).min(rect.h),
+    }
+}
+
+/// 画滑杆，返回滑块的外接矩形。`value ∈ [0, 1]`。
+///
+/// 造型取自音量滑杆：一条 16px 厚的胶囊轨道，配一根比轨道更高、更窄的竖条
+/// 滑块。轨道先整条铺底再叠填充段，是**一根连续**的滑轨——滑块不把轨道
+/// 切成两截；滑块上下各探出轨道 6px，即使同为主色也能一眼看出它在哪。
+///
+/// 悬停与按下都不另画状态层：滑块本身只有 4px 宽，在它后面铺一块比轨道还高
+/// 的色块，看起来是「多出来一层底」而不是滑块在响应指针。滑块自己就是指针
+/// 位置的直接读数，悬停时保持干净。
+///
+/// 填充段只在轨道起点那端收圆角，靠滑块的一侧切平：跟着值一起跑的圆头
+/// 会一直浮在轨道中间，看着像另一颗药丸叠上来。
+///
+/// 滑块画成「亮芯 + 一圈底板色缝隙」的胶囊：缝隙顺着圆角兜住上下两端，
+/// 整条读作「亮条 + 一圈黑边」。
 pub fn slider(
     canvas: &mut Canvas,
     rect: Rect,
@@ -287,15 +386,12 @@ pub fn slider(
     tokens: &Tokens,
 ) -> Rect {
     let value = value.clamp(0.0, 1.0);
-    let radius = (rect.h * 0.32).clamp(3.0, 12.0);
-    let cy = rect.center_y();
-    let track = Rect::new(
-        rect.x + radius,
-        cy - 2.0,
-        (rect.w - radius * 2.0).max(0.0),
-        4.0,
-    );
-    let radii = radius_all(2.0);
+    let metrics = slider_metrics(rect);
+    let track = metrics.track;
+    let cy = track.center_y();
+    let radii = radius_all(track.h * 0.5);
+    let span = (track.w - metrics.inset * 2.0).max(0.0);
+    let thumb_x = track.x + metrics.inset + span * value;
 
     let active = if state.is_disabled() {
         tokens.on_surface.fade(0.24)
@@ -303,29 +399,45 @@ pub fn slider(
         tokens.primary
     };
     canvas.fill_rounded_rect(track, radii, tokens.on_surface.fade(0.16));
-
-    let thumb_x = track.x + track.w * value;
     let filled = Rect::new(track.x, track.y, thumb_x - track.x, track.h);
     if filled.w > 0.0 {
-        canvas.fill_rounded_rect(filled, radii, active);
-    }
-
-    if state.has_layer() {
-        canvas.fill_circle(
-            thumb_x,
-            cy,
-            radius * 1.7,
-            tokens.state_overlay(state.interaction()),
+        // 圆角只留在轨道起点那一端，靠滑块的一侧切平：跟着值一起跑的圆头
+        // 会一直浮在轨道中间，看着像另一颗药丸叠上来。
+        canvas.fill_rounded_rect(
+            filled,
+            [radii[0], 0.0, 0.0, radii[3]],
+            active,
         );
     }
-    let thumb_color = if state.is_disabled() {
-        tokens.on_surface.fade(0.32)
-    } else {
-        active
-    };
-    canvas.fill_circle(thumb_x, cy, radius, thumb_color);
 
-    Rect::new(thumb_x - radius, cy - radius, radius * 2.0, radius * 2.0)
+    let handle = Rect::new(
+        (thumb_x - metrics.handle_w * 0.5).round(),
+        (cy - metrics.handle_h * 0.5).round(),
+        metrics.handle_w,
+        metrics.handle_h,
+    );
+    // 描边用底板色（M3 的「间隙」画法）：滑块不是贴着轨道画一圈描边，
+    // 而是和轨道之间留一道底色的缝。深色主题里这道缝是
+    // 近黑的一条线——左边压着填充段的亮条、右边压着轨道，两边都亮，中间那道
+    // 黑线一眼就能看见；用 outline 那种中灰反而和轨道亮度接近，糊成一片。
+    let gap = tokens.surface;
+    // 滑块画成胶囊：底色缝顺着圆角把上下两端也兜住，整条读作「亮条 + 一圈
+    // 黑边」；直角竖条只有左右两列是深色，上下两端还是敞开的，不像描边。
+    let handle_radius = metrics.handle_w * 0.5;
+    canvas.fill_rounded_rect(handle, radius_all(handle_radius), gap);
+    let core = Rect::new(
+        handle.x + 1.0,
+        handle.y + 1.0,
+        (handle.w - 2.0).max(0.0),
+        (handle.h - 2.0).max(0.0),
+    );
+    canvas.fill_rounded_rect(
+        core,
+        radius_all((handle_radius - 1.0).max(0.0)),
+        active,
+    );
+
+    handle
 }
 
 /// 画复选框。`checked ∈ [0, 1]` 为勾选动画进度。
@@ -430,9 +542,9 @@ pub fn chip(
     selected: bool,
     state: WidgetState,
     tokens: &Tokens,
-    shape: &Shape,
+    _shape: &Shape,
 ) -> Rect {
-    let radii = radius_all(shape.small.min(rect.h * 0.5));
+    let radii = radius_all(RADIUS.min(rect.h * 0.5));
     if selected {
         let fill =
             tokens.state_layer(tokens.primary_container, state.interaction());
@@ -458,9 +570,9 @@ pub fn badge(
     canvas: &mut Canvas,
     rect: Rect,
     tone: Color,
-    shape: &Shape,
+    _shape: &Shape,
 ) -> Rect {
-    let radii = radius_all(shape.small.min(rect.h * 0.5));
+    let radii = radius_all(RADIUS.min(rect.h * 0.5));
     canvas.fill_rounded_rect(rect, radii, tone);
     content_inset(rect, rect.h * 0.42)
 }
@@ -474,37 +586,78 @@ pub fn segment_rect(rect: Rect, index: usize, count: usize) -> Rect {
     Rect::new(rect.x + w * index as f32, rect.y, w, rect.h)
 }
 
-/// 画分段控件：外框 + 选中段填充，段之间一条细分隔线。
+/// 标签轨道与选中块之间的留白：与列表行高亮块同一档。
+///
+/// 播放器、任务管理器的标签栏都按这一档留白，两个窗口的标签切换因此长得
+/// 一模一样：选中块四周永远能看到一圈轨道底色。
+pub const SEGMENT_PAD: f32 = 4.0;
+
+/// 一组互斥标签的外框：把所有项的包围盒向外扩出 [`SEGMENT_PAD`]。
+///
+/// 标签项之间可以留缝（播放器按固定宽度排、任务管理器等分），外框只看首尾
+/// 两项，缝宽不影响轨道尺寸。
+pub fn segment_track(items: &[Rect]) -> Option<Rect> {
+    let first = items.first()?;
+    let last = items.last()?;
+    Some(Rect::new(
+        first.x - SEGMENT_PAD,
+        first.y - SEGMENT_PAD,
+        last.right() - first.x + SEGMENT_PAD * 2.0,
+        first.h + SEGMENT_PAD * 2.0,
+    ))
+}
+
+/// 画标签轨道：一条胶囊底，给「一组互斥选项」一个明确边界。
+///
+/// 轨道色由调用方给：它坐在标题栏上取 `surface_container`，坐在卡片上取
+/// `surface_highest`，形状与留白不随之改变。
+pub fn segmented_track(canvas: &mut Canvas, track: Rect, tone: Color) {
+    let radii = radius_all(RADIUS.min(track.h * 0.5));
+    canvas.fill_rounded_rect(track, radii, tone);
+}
+
+/// 画选中块：`position` 是连续下标，切换时在相邻两项之间滑过去。
+///
+/// 传入的是标签项矩形而不是整数下标，于是「等分」与「定宽留缝」两种排布
+/// 共用同一份插值，调用方不必自己算位置。
+pub fn segmented_indicator(
+    canvas: &mut Canvas,
+    items: &[Rect],
+    position: f32,
+    tokens: &Tokens,
+) {
+    if let Some(pill) = slide_rect(items, position) {
+        canvas.fill_rounded_rect(
+            pill,
+            radius_all(RADIUS.min(pill.h * 0.5)),
+            tokens.primary_container,
+        );
+    }
+}
+
+/// 选中块覆盖到哪，文字就亮到哪：过渡期间两项同时处于中间色。
+pub fn segmented_emphasis(position: f32, index: usize) -> f32 {
+    (1.0 - (position - index as f32).abs()).clamp(0.0, 1.0)
+}
+
+/// 画分段控件：轨道 + 选中段，段之间不再画分隔线。
 pub fn segmented(
     canvas: &mut Canvas,
     rect: Rect,
     count: usize,
     selected: usize,
     tokens: &Tokens,
-    shape: &Shape,
+    _shape: &Shape,
 ) {
     if count == 0 {
         return;
     }
-    let radii = radius_all(shape.pill(rect.h));
-    canvas.fill_rounded_rect(rect, radii, tokens.surface_highest);
-
-    if selected < count {
-        let seg = segment_rect(rect, selected, count).shrink(2.0);
-        canvas.fill_rounded_rect(
-            seg,
-            radius_all(shape.pill(seg.h)),
-            tokens.primary_container,
-        );
-    }
-
-    for index in 1..count {
-        let x = rect.x + rect.w / count as f32 * index as f32;
-        canvas.fill_rect(
-            Rect::new(x - 0.5, rect.y + rect.h * 0.18, 1.0, rect.h * 0.64),
-            tokens.outline_variant.fade(0.5),
-        );
-    }
+    segmented_track(canvas, rect, tokens.surface_highest);
+    let inner = rect.shrink(SEGMENT_PAD);
+    let items: Vec<Rect> = (0..count)
+        .map(|index| segment_rect(inner, index, count))
+        .collect();
+    segmented_indicator(canvas, &items, selected as f32, tokens);
 }
 
 /// 下拉选择器的触发键：收起时是表面色胶囊，展开时换成主色容器。
@@ -516,10 +669,10 @@ pub fn menu_button(
     rect: Rect,
     open: bool,
     tokens: &Tokens,
-    shape: &Shape,
+    _shape: &Shape,
     feedback: Feedback,
 ) -> Rect {
-    let radii = radius_all(shape.pill(rect.h));
+    let radii = radius_all(RADIUS.min(rect.h * 0.5));
     let (fill, base) = match open {
         true => (tokens.primary_container, tokens.on_primary_container),
         false => (tokens.surface_high, tokens.on_surface),
@@ -537,12 +690,12 @@ pub fn card(
     canvas: &mut Canvas,
     rect: Rect,
     tokens: &Tokens,
-    shape: &Shape,
+    _shape: &Shape,
     level: u8,
     outlined: bool,
     pad: f32,
 ) -> Rect {
-    let radii = radius_all(shape.medium);
+    let radii = radius_all(RADIUS);
     let base = tokens.elevated(tokens.surface_container, level);
     canvas.fill_rounded_rect(rect, radii, base);
     if outlined {
@@ -560,6 +713,66 @@ pub fn card(
 /// 名字沿用 `glass` 是为了不动调用点，实现已经是纯色表面。
 pub fn glass(canvas: &mut Canvas, rect: Rect, radius: f32, color: Color) {
     canvas.fill_rounded_rect(rect, radius_all(radius), color);
+}
+
+/// 一层浮层投影：投影只落在轮廓之外，不会盖住主体本身。
+///
+/// 调用顺序永远是「先投影、后主体」，所以浮层底板的三段式（投影、填充、
+/// 描边）在这里拆成两个可组合的图元，由 [`floating`] 拼起来。
+pub fn shadow(
+    canvas: &mut Canvas,
+    rect: Rect,
+    radius: f32,
+    tokens: &Tokens,
+    level: u8,
+) {
+    let shadow = Elevation::standard().level(level);
+    canvas.soft_shadow(
+        rect,
+        radius_all(radius),
+        shadow.blur,
+        shadow.offset_y,
+        tokens.shadow_color(shadow),
+    );
+}
+
+/// 实心表面 + 1px 轮廓：浮层底板本体，不带投影。
+///
+/// 表面色与窗口底色只差一档明度，落在深色窗口上时轮廓看不出来，眼睛会把
+/// 内部第一行内容当成浮层上缘。描一圈 `outline_variant` 把上缘画实。描边
+/// 向内收半像素，整条线都落在表面之内，贴着表面边缘也不会被裁掉一半。
+pub fn outlined(
+    canvas: &mut Canvas,
+    rect: Rect,
+    radius: f32,
+    tokens: &Tokens,
+    fill: Color,
+) {
+    let radii = radius_all(radius);
+    canvas.fill_rounded_rect(rect, radii, fill);
+    canvas.stroke_rounded_rect(
+        rect.shrink(0.5),
+        radii,
+        1.0,
+        tokens.outline_variant,
+    );
+}
+
+/// 浮层卡片：投影 + 实心表面 + 1px 轮廓。
+///
+/// 状态栏弹出的抽屉、托盘浮层、右键菜单、通知卡片都压在别的东西之上，
+/// 只靠表面色的明度差不足以分层，必须补一层投影。`level` 决定投影高度，
+/// 投影刻度见 [`Elevation::standard`]。
+pub fn floating(
+    canvas: &mut Canvas,
+    rect: Rect,
+    radius: f32,
+    tokens: &Tokens,
+    level: u8,
+    fill: Color,
+) {
+    shadow(canvas, rect, radius, tokens, level);
+    outlined(canvas, rect, radius, tokens, fill);
 }
 
 /// 整窗底色：一块实心的 M3 表面色，不描边也不做圆角。
@@ -593,18 +806,8 @@ pub fn scrim(canvas: &mut Canvas, rect: Rect) {
 ///
 /// 对话框压在被遮罩的窗口上，投影是它和遮罩之间唯一的分层线索，
 /// 所以这里固定带一层高投影，不像普通卡片那样可以选。
-pub fn dialog(canvas: &mut Canvas, rect: Rect, tokens: &Tokens, shape: &Shape) {
-    let radii = radius_all(shape.large);
-    let shadow = Elevation::standard().level(4);
-    canvas.soft_shadow(
-        rect,
-        radii,
-        shadow.blur,
-        shadow.offset_y,
-        tokens.shadow_color(shadow),
-    );
-    canvas.fill_rounded_rect(rect, radii, tokens.surface_container);
-    canvas.stroke_rounded_rect(rect, radii, 1.0, tokens.outline_variant);
+pub fn dialog(canvas: &mut Canvas, rect: Rect, tokens: &Tokens, _shape: &Shape) {
+    floating(canvas, rect, RADIUS, tokens, 4, tokens.surface_container);
 }
 
 /// 浮在内容之上的菜单底板：投影 + 近不透明表面 + 细描边。
@@ -617,19 +820,40 @@ pub fn menu_surface(
     canvas: &mut Canvas,
     rect: Rect,
     tokens: &Tokens,
-    shape: &Shape,
+    _shape: &Shape,
 ) {
-    let radii = radius_all(shape.medium);
-    let shadow = Elevation::standard().level(3);
-    canvas.soft_shadow(
+    floating(
+        canvas,
         rect,
-        radii,
-        shadow.blur,
-        shadow.offset_y,
-        tokens.shadow_color(shadow),
+        RADIUS,
+        tokens,
+        3,
+        tokens.surface_high.with_alpha(0.96),
     );
-    canvas.fill_rounded_rect(rect, radii, tokens.surface_high.with_alpha(0.96));
-    canvas.stroke_rounded_rect(rect, radii, 1.0, tokens.outline_variant);
+}
+
+/// 一列等高行的可见行数：给定可摆行的区域高度与行高，能完整放几行。
+///
+/// 文件管理器、任务管理器、设置页的列表都是等高行，滚动以整行为单位。
+/// 三处曾各写一份取整公式，`floor` 与 `max` 的先后稍有差别就会差一行，
+/// 收敛到这一份之后「能滚到底」在所有列表上表现一致。
+pub fn visible_rows(height: f32, row_height: f32) -> usize {
+    if height <= 0.0 || row_height <= 0.0 {
+        return 0;
+    }
+    (height / row_height).floor().max(0.0) as usize
+}
+
+/// 第 `index` 行（从列表顶部数）的矩形，`scroll` 以行为单位。
+///
+/// `area` 是行可以铺开的区域（已经扣掉内边距），行高由调用方给定。
+pub fn row_rect(area: Rect, row_height: f32, index: usize, scroll: f32) -> Rect {
+    Rect::new(
+        area.x,
+        area.y + index as f32 * row_height - scroll * row_height,
+        area.w,
+        row_height,
+    )
 }
 
 /// 画列表行：悬停/按下时铺一层状态背景，返回去掉左右内边距的内容区。
@@ -638,9 +862,9 @@ pub fn list_row(
     rect: Rect,
     state: WidgetState,
     tokens: &Tokens,
-    shape: &Shape,
+    _shape: &Shape,
 ) -> Rect {
-    let radii = radius_all(shape.small);
+    let radii = radius_all(ROW_RADIUS);
     if state.has_layer() {
         canvas.fill_rounded_rect(
             rect,
@@ -659,10 +883,10 @@ pub fn list_row_fade(
     canvas: &mut Canvas,
     rect: Rect,
     tokens: &Tokens,
-    shape: &Shape,
+    _shape: &Shape,
     t: f32,
 ) -> Rect {
-    hover_overlay(canvas, rect, radius_all(shape.small), tokens, t);
+    hover_overlay(canvas, rect, radius_all(ROW_RADIUS), tokens, t);
     content_inset(rect, rect.h * 0.30)
 }
 
@@ -951,14 +1175,17 @@ pub fn button_feedback_state(
 }
 
 /// 按反馈进度画列表行，与 [`list_row_fade`] 的区别是同时支持按下进度。
+///
+/// 圆角固定取 [`ROW_RADIUS`]，`shape` 只为保持调用方签名不变，不再参与计算：
+/// 菜单、列表、侧栏的选中与悬停必须长得一模一样。
 pub fn list_row_feedback(
     canvas: &mut Canvas,
     rect: Rect,
     tokens: &Tokens,
-    shape: &Shape,
+    _shape: &Shape,
     feedback: Feedback,
 ) -> Rect {
-    feedback_overlay(canvas, rect, radius_all(shape.small), tokens, feedback);
+    feedback_overlay(canvas, rect, radius_all(ROW_RADIUS), tokens, feedback);
     content_inset(rect, rect.h * 0.30)
 }
 
@@ -973,7 +1200,7 @@ pub fn selected_row(
 ) -> Rect {
     canvas.fill_rounded_rect(
         rect,
-        radius_all(shape.small),
+        radius_all(ROW_RADIUS),
         tokens.primary_container,
     );
     list_row(canvas, rect, WidgetState::Rest, tokens, shape)
@@ -992,14 +1219,14 @@ const FOCUS_RING_W: f32 = 2.0;
 pub fn focus_ring(
     canvas: &mut Canvas,
     rect: Rect,
-    shape: &Shape,
+    _shape: &Shape,
     tokens: &Tokens,
 ) {
     let ring = rect.shrink(FOCUS_RING_W * 0.5);
     if ring.w <= 0.0 || ring.h <= 0.0 {
         return;
     }
-    let radii = radius_all((shape.small - FOCUS_RING_W * 0.5).max(1.0));
+    let radii = radius_all((ROW_RADIUS - FOCUS_RING_W * 0.5).max(1.0));
     canvas.stroke_rounded_rect(ring, radii, FOCUS_RING_W, tokens.primary);
 }
 
@@ -1021,7 +1248,7 @@ pub fn tile(
     match active {
         true => {
             let fill = tokens.state_layer(tokens.primary, state.interaction());
-            canvas.fill_rounded_rect(rect, radius_all(shape.small), fill);
+            canvas.fill_rounded_rect(rect, radius_all(RADIUS), fill);
             (rect.shrink(TILE_PAD), tokens.on_primary)
         }
         false => (
@@ -1051,7 +1278,7 @@ pub fn tile_feedback(
             tile(canvas, rect, true, WidgetState::Rest, tokens, shape);
         let overlay = tokens.feedback_layer(fg, feedback.hover, feedback.press);
         if overlay.a > 0 {
-            canvas.fill_rounded_rect(rect, radius_all(shape.small), overlay);
+            canvas.fill_rounded_rect(rect, radius_all(RADIUS), overlay);
         }
         return (content, fg);
     }
@@ -1060,13 +1287,13 @@ pub fn tile_feedback(
             tile(canvas, rect, false, WidgetState::Rest, tokens, shape);
         let overlay = tokens.feedback_layer(fg, feedback.hover, feedback.press);
         if overlay.a > 0 {
-            canvas.fill_rounded_rect(rect, radius_all(shape.medium), overlay);
+            canvas.fill_rounded_rect(rect, radius_all(RADIUS), overlay);
         }
         return (content, fg);
     }
 
     // 过渡中：圆角在「卡片」与「实心块」之间插值，描边随主色铺满而淡出。
-    let radii = radius_all(shape.medium + (shape.small - shape.medium) * t);
+    let radii = radius_all(RADIUS);
     canvas.fill_rounded_rect(
         rect,
         radii,
@@ -1090,23 +1317,26 @@ pub fn tile_feedback(
 /// 媒体格：图像已经画在格里，这里只补状态层与边框。
 ///
 /// 壁纸缩略图、图片缩略图这类「内容本身占满整格」的控件不能铺底色，
-/// 否则会把图压暗。所以只叠一层悬停/按下覆盖色，再用焦点环或细描边
-/// 标出当前项，选中与未选中都保持同一份圆角。
+/// 否则会把图压暗。所以只叠一层悬停/按下覆盖色，再用主色描边标出当前项。
+///
+/// `radii` 由调用方给：缩略图在生成时就按这个半径裁了角，描边必须用同一
+/// 份半径，否则图上圆角与框上圆角差半个像素，边缘会露出一圈锯齿。
 pub fn media_tile(
     canvas: &mut Canvas,
     rect: Rect,
+    radii: Radii,
     active: bool,
     tokens: &Tokens,
-    shape: &Shape,
     feedback: Feedback,
 ) {
-    let radii = radius_all(shape.small);
     let overlay = tokens.feedback_overlay(feedback.hover, feedback.press);
     if overlay.a > 0 {
         canvas.fill_rounded_rect(rect, radii, overlay);
     }
     if active {
-        focus_ring(canvas, rect, shape, tokens);
+        let ring = rect.shrink(FOCUS_RING_W * 0.5);
+        let inner = radii.map(|r| (r - FOCUS_RING_W * 0.5).max(1.0));
+        canvas.stroke_rounded_rect(ring, inner, FOCUS_RING_W, tokens.primary);
     } else {
         canvas.stroke_rounded_rect(rect, radii, 1.0, tokens.outline_variant);
     }
@@ -1244,17 +1474,20 @@ fn field_inset(rect: Rect) -> Rect {
 
 /// 画 M3 文本字段，返回标签与输入区的几何。
 ///
-/// `focused` 决定指示线 / 描边是否换成 2dp 主色；`floating` 表示标签要
+/// `focused` 决定描边是否换成 2dp 主色；`floating` 表示标签要
 /// 浮起——M3 里「聚焦」与「有内容」都会让标签让位给输入文本，所以调用方
 /// 一般传 `focused || !value.is_empty()`；没有标签的字段（对话框输入行）
 /// 直接传 `false`，输入文本就始终在整行里垂直居中。
+///
+/// 圆角固定取 [`FIELD_RADIUS`]，与搜索栏同一档：填充式、描边式都收成 16dp
+/// 的圆角矩形，不再有「只圆上两角、底边拉一条线」的异形轮廓。
 #[allow(clippy::too_many_arguments)]
 pub fn text_field_layout(
     canvas: &mut Canvas,
     rect: Rect,
     state: WidgetState,
     tokens: &Tokens,
-    shape: &Shape,
+    _shape: &Shape,
     variant: TextFieldVariant,
     focused: bool,
     floating: bool,
@@ -1262,35 +1495,39 @@ pub fn text_field_layout(
     let disabled = state.is_disabled();
     let hover = matches!(state, WidgetState::Hover);
     let pad = FIELD_PAD.min(rect.w * 0.25);
+    let radii = radius_all(FIELD_RADIUS);
     match variant {
         TextFieldVariant::Filled => {
-            // M3 填充式只有上两角圆角，底边由容器色直接收口 + 一条指示线。
-            let radii: Radii = [shape.extra_small, shape.extra_small, 0.0, 0.0];
+            // 填充式：容器四角同半径，靠色调差浮在卡片上；静止时不描边，
+            // 聚焦时只点亮底边，容器本身不换色、不整圈描边。
             let container = match disabled {
                 true => tokens.on_surface.fade(0.04),
                 false => tokens.surface_highest,
             };
             canvas.fill_rounded_rect(rect, radii, container);
-            let (width, color) = match (disabled, focused, hover) {
-                (true, _, _) => (1.0, tokens.on_surface.fade(0.12)),
-                (_, true, _) => (2.0, tokens.primary),
-                (_, _, true) => (1.0, tokens.on_surface),
-                _ => (1.0, tokens.on_surface_variant),
+            let ring = match (disabled, hover) {
+                (true, _) => Some((1.0, tokens.on_surface.fade(0.12))),
+                (_, true) => Some((1.0, tokens.on_surface_variant)),
+                _ => None,
             };
-            canvas.fill_rect(
-                Rect::new(rect.x, rect.bottom() - width, rect.w, width),
-                color,
-            );
+            if let Some((width, color)) = ring {
+                canvas.stroke_rounded_rect(rect, radii, width, color);
+            }
+            if focused && !disabled {
+                focus_underline(canvas, rect, tokens);
+            }
         }
         TextFieldVariant::Outlined => {
-            let radii = radius_all(shape.extra_small);
-            let (width, color) = match (disabled, focused, hover) {
-                (true, _, _) => (1.0, tokens.on_surface.fade(0.12)),
-                (_, true, _) => (2.0, tokens.primary),
-                (_, _, true) => (1.0, tokens.on_surface),
+            // 描边式同样只把底边点亮：整圈描边保持 1dp，聚焦不把它加粗换色。
+            let (width, color) = match (disabled, hover) {
+                (true, _) => (1.0, tokens.on_surface.fade(0.12)),
+                (_, true) => (1.0, tokens.on_surface),
                 _ => (1.0, tokens.outline),
             };
             canvas.stroke_rounded_rect(rect, radii, width, color);
+            if focused && !disabled {
+                focus_underline(canvas, rect, tokens);
+            }
         }
     }
 
@@ -1381,11 +1618,35 @@ pub fn text_field(
     field_inset(rect)
 }
 
+/// 输入框的聚焦指示：只把底边点亮成主色，而不是整圈高亮。
+///
+/// 与 Win11 设置里的搜索框同一套语言：焦点落在输入框上时，容器保持原来的
+/// 填充 / 描边，只有底边浮出一条 2dp 主色线。搜索栏、对话框输入框、设置页
+/// 的文本字段都调用这一份实现，输入框的焦点效果因此全桌面统一。
+///
+/// 底边沿着容器的圆角走：先把绘制裁到底部一条窄带，再按整块圆角形状填色，
+/// 得到的正是圆角矩形自己的底边，不会在两端戳出胶囊之外。
+pub fn focus_underline(canvas: &mut Canvas, rect: Rect, tokens: &Tokens) {
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return;
+    }
+    let thickness = 2.0_f32.min(rect.h * 0.5);
+    let band =
+        Rect::new(rect.x, rect.bottom() - thickness, rect.w, thickness);
+    let previous = canvas.clip();
+    canvas.set_clip(Some(previous.intersect(band)));
+    canvas.fill_rounded_rect(rect, radius_all(FIELD_RADIUS), tokens.primary);
+    canvas.set_clip(Some(previous));
+}
+
 /// 搜索栏（M3 search bar）：胶囊容器、无描边，左侧留给图标的槽位。
 ///
-/// M3 的搜索栏是「填充胶囊」而不是描边输入框：容器取
-/// `surface_container_high`，靠色调差浮在内容之上。聚焦不换描边，而是
-/// 叠一层 8% 主色状态层，和按钮的悬停 / 聚焦同一套语言。
+/// M3 的搜索栏是「填充容器」而不是描边输入框：容器取
+/// `surface_container_high`，靠色调差浮在内容之上。聚焦时容器本身不换色，
+/// 只在底边点亮一条主色线，与其它输入框共用同一份焦点效果。
+///
+/// 圆角固定取 [`FIELD_RADIUS`]：启动器的大搜索栏、设置侧栏的窄输入框、
+/// 面板里的筛选框都是同一个 16dp，不再按宽度改形状。
 /// 返回去掉左右留白后的内容区，调用方在左端画放大镜、右端排文字。
 pub fn search_field(
     canvas: &mut Canvas,
@@ -1393,32 +1654,36 @@ pub fn search_field(
     tokens: &Tokens,
     focused: bool,
 ) -> Rect {
-    let radii = radius_all(rect.h * 0.5);
+    let radii = radius_all(FIELD_RADIUS);
     canvas.fill_rounded_rect(rect, radii, tokens.surface_high);
     if focused {
-        canvas.fill_rounded_rect(rect, radii, tokens.primary.with_alpha(0.08));
+        focus_underline(canvas, rect, tokens);
     }
     content_inset(rect, rect.h * 0.30)
 }
 
+/// 字母头像的字号：按头像半径推导，圆越大字越大。
+///
+/// 锁屏、设置侧栏、账户卡片三处的头像直径差了三倍多，各自挑一档字号会
+/// 出现「大圆里一个小字」；按半径换算后同一形态在任意尺寸下比例一致。
+pub fn avatar_initial_size(radius: f32) -> f32 {
+    (radius * 1.25).max(1.0)
+}
+
 /// 字母头像：没有应用图标时用「色调块 + 首字母」表达一个条目。
 ///
-/// 圆角取 `small`（约为边长的 40%），是 M3 里 squircle 的比例。
+/// 圆角取 [`RADIUS`]（边长更小时按 40% 收边），与其它方块控件同一种曲率。
 /// 返回前景色，调用方用它画首字母。
 pub fn avatar(
     canvas: &mut Canvas,
     rect: Rect,
     tokens: &Tokens,
-    shape: &Shape,
+    _shape: &Shape,
     seed: usize,
     selected: bool,
 ) -> Color {
     let (bg, fg) = tokens.avatar_colors(seed, selected);
-    canvas.fill_rounded_rect(
-        rect,
-        radius_all(shape.small.min(rect.w * 0.4)),
-        bg,
-    );
+    canvas.fill_rounded_rect(rect, radius_all(RADIUS.min(rect.w * 0.4)), bg);
     fg
 }
 
@@ -1430,9 +1695,9 @@ pub fn keycap(
     canvas: &mut Canvas,
     rect: Rect,
     tokens: &Tokens,
-    shape: &Shape,
+    _shape: &Shape,
 ) -> Rect {
-    let radii = radius_all(shape.extra_small);
+    let radii = radius_all(RADIUS.min(rect.h * 0.5));
     canvas.fill_rounded_rect(rect, radii, tokens.surface_highest);
     canvas.stroke_rounded_rect(
         rect,
@@ -1500,6 +1765,68 @@ mod tests {
 
     fn painted(canvas: &Canvas) -> usize {
         canvas.data().chunks_exact(4).filter(|px| px[3] > 0).count()
+    }
+
+    /// 统计矩形区域内的不透明像素，用来断言「哪一块被画到了」。
+    fn painted_region(canvas: &Canvas, rect: Rect) -> usize {
+        let w = canvas.width() as i32;
+        let mut count = 0;
+        for y in rect.y as i32..rect.bottom() as i32 {
+            for x in rect.x as i32..rect.right() as i32 {
+                let index = ((y * w + x) * 4) as usize;
+                if canvas.data()[index + 3] > 0 {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    /// 断言圆角矩形的中间竖直段左右边缘都贴住矩形本身。
+    ///
+    /// 圆角只占上下各 `radius` 行，中间那一段必须是笔直的一条边；一旦
+    /// 圆弧越过圆心继续内收，高卡片两侧就会鼓出一弯「耳朵」状缺口。
+    fn assert_straight_side_edges(canvas: &Canvas, rect: Rect, radius: f32) {
+        let first = (rect.y + radius) as u32;
+        let last = (rect.bottom() - radius) as u32;
+        let left = rect.x as u32;
+        let right = rect.right() as u32 - 1;
+        for y in first..last {
+            assert_eq!(
+                canvas.pixel(left, y)[3],
+                255,
+                "第 {y} 行左边应满覆盖，不能有耳朵状缺口"
+            );
+            assert_eq!(
+                canvas.pixel(right, y)[3],
+                255,
+                "第 {y} 行右边应满覆盖，不能有耳朵状缺口"
+            );
+        }
+    }
+
+    #[test]
+    fn shared_surfaces_keep_straight_side_edges() {
+        // 搜索框、卡片、对话框是全桌面所有组件共用的三档表面。它们都走
+        // `Canvas::fill_rounded_rect`，只要这一条断言成立，状态栏、启动器、
+        // 文件管理器、播放器、监视器、锁屏的卡片边线就都是笔直的。
+        let tokens = tokens();
+        let shape = shape();
+
+        let field = Rect::new(8.0, 8.0, 320.0, 56.0);
+        let mut canvas = Canvas::new(336, 72);
+        search_field(&mut canvas, field, &tokens, true);
+        assert_straight_side_edges(&canvas, field, FIELD_RADIUS);
+
+        let card = Rect::new(8.0, 8.0, 320.0, 220.0);
+        let mut canvas = Canvas::new(336, 236);
+        super::card(&mut canvas, card, &tokens, &shape, 1, true, 16.0);
+        assert_straight_side_edges(&canvas, card, RADIUS);
+
+        let dialog = Rect::new(8.0, 8.0, 320.0, 300.0);
+        let mut canvas = Canvas::new(336, 316);
+        super::dialog(&mut canvas, dialog, &tokens, &shape);
+        assert_straight_side_edges(&canvas, dialog, RADIUS);
     }
 
     #[test]
@@ -1579,6 +1906,18 @@ mod tests {
     }
 
     #[test]
+    fn switch_track_uses_the_unified_radius() {
+        let tokens = tokens();
+        let rect = Rect::new(0.0, 0.0, 52.0, 32.0);
+        let mut canvas = Canvas::new(52, 32);
+        switch(&mut canvas, rect, 1.0, WidgetState::Rest, &tokens);
+        // 胶囊轨道半径 16：顶边要到 x≈12 才实心，左端中点贴着轨道边。
+        assert_eq!(canvas.pixel(0, 0)[3], 0, "轨道四角仍是圆的");
+        assert_eq!(canvas.pixel(1, 16)[3], 255, "左端中点应满覆盖");
+        assert!(canvas.pixel(12, 0)[3] > 0, "胶囊顶边中点附近应已实心");
+    }
+
+    #[test]
     fn switch_thumb_stays_inside_track() {
         let rect = Rect::new(0.0, 0.0, 60.0, 32.0);
         let off = switch_thumb(rect, 0.0);
@@ -1596,6 +1935,82 @@ mod tests {
         assert_eq!(first.x, rect.x);
         assert!((last.right() - rect.right()).abs() < 0.01);
         assert!((first.w - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn slider_fill_stays_square_at_the_handle() {
+        let tokens = tokens();
+        let rect = Rect::new(0.0, 0.0, 200.0, 40.0);
+        let metrics = slider_metrics(rect);
+        let track = metrics.track;
+        // 0.5 时滑块中心正好落在 100，填充段右端也是整像素。
+        let thumb_x =
+            track.x + metrics.inset + (track.w - metrics.inset * 2.0) * 0.5;
+
+        let mut canvas = Canvas::new(200, 40);
+        slider(&mut canvas, rect, 0.5, WidgetState::Rest, &tokens);
+
+        let row = track.y as usize + 1;
+        // 靠滑块那一侧的填充段是整列满覆盖，没有圆角收边。
+        assert_eq!(
+            alpha_at(&canvas, 200, thumb_x as usize - 1, row),
+            255,
+            "填充段在滑块一侧应切平"
+        );
+        // 起点那端仍跟着轨道收圆角，最左一列在顶部行内应完全收进去。
+        assert_eq!(alpha_at(&canvas, 200, 0, row), 0, "填充段起点应仍是圆角");
+    }
+
+    #[test]
+    fn slider_handle_gets_a_one_pixel_outline() {
+        let tokens = tokens();
+        let rect = Rect::new(0.0, 0.0, 200.0, 40.0);
+        let metrics = slider_metrics(rect);
+        let track = metrics.track;
+        let thumb_x =
+            track.x + metrics.inset + (track.w - metrics.inset * 2.0) * 0.5;
+
+        let mut canvas = Canvas::new(200, 40);
+        slider(&mut canvas, rect, 0.5, WidgetState::Rest, &tokens);
+
+        // 中段那一行：左右各 1px 缝隙、中间 2px 主色亮芯。
+        let handle_x = (thumb_x - metrics.handle_w * 0.5).round() as usize;
+        let handle_y = (metrics.handle_h * 0.5).round() as usize;
+        let row = track.center_y() as usize;
+        let outline = [tokens.surface.r, tokens.surface.g, tokens.surface.b];
+        let primary = [tokens.primary.r, tokens.primary.g, tokens.primary.b];
+
+        for x in [handle_x, handle_x + 3] {
+            assert_eq!(
+                rgb_at(&canvas, 200, x, row),
+                outline,
+                "竖条两侧应是底板色缝隙"
+            );
+            assert_eq!(
+                alpha_at(&canvas, 200, x, row),
+                255,
+                "缝隙应满覆盖，不能和轨道混色"
+            );
+        }
+        for x in [handle_x + 1, handle_x + 2] {
+            assert_eq!(
+                rgb_at(&canvas, 200, x, row),
+                primary,
+                "竖条中间应是主色亮芯"
+            );
+            assert_eq!(alpha_at(&canvas, 200, x, row), 255, "亮芯应满覆盖");
+        }
+
+        // 最上面那一行整行都是缝隙色：胶囊把缝隙兜到顶端，边框才闭合。
+        let top = row - handle_y;
+        for x in [handle_x + 1, handle_x + 2] {
+            assert_eq!(
+                rgb_at(&canvas, 200, x, top),
+                outline,
+                "竖条顶端应是底板色缝隙"
+            );
+            assert!(alpha_at(&canvas, 200, x, top) > 0, "顶端缝隙应落笔");
+        }
     }
 
     #[test]
@@ -1695,6 +2110,39 @@ mod tests {
     }
 
     #[test]
+    fn segment_track_wraps_every_item_with_one_pad() {
+        let items = [
+            Rect::new(10.0, 6.0, 40.0, 28.0),
+            Rect::new(54.0, 6.0, 40.0, 28.0),
+        ];
+        let track = segment_track(&items).unwrap();
+        assert_eq!(track.x, 10.0 - SEGMENT_PAD);
+        assert_eq!(track.y, 6.0 - SEGMENT_PAD);
+        assert_eq!(track.right(), 94.0 + SEGMENT_PAD);
+        assert_eq!(track.h, 28.0 + SEGMENT_PAD * 2.0);
+        assert!(segment_track(&[]).is_none());
+    }
+
+    #[test]
+    fn segmented_indicator_moves_between_items() {
+        let items = [
+            Rect::new(0.0, 0.0, 50.0, 28.0),
+            Rect::new(50.0, 0.0, 50.0, 28.0),
+        ];
+        let mut start = Canvas::new(100, 28);
+        segmented_indicator(&mut start, &items, 0.0, &tokens());
+        let mut middle = Canvas::new(100, 28);
+        segmented_indicator(&mut middle, &items, 0.5, &tokens());
+        // 中途高亮块压在两项交界处，左右两边都应有像素
+        let left = painted_region(&middle, Rect::new(0.0, 0.0, 50.0, 28.0));
+        let right = painted_region(&middle, Rect::new(50.0, 0.0, 50.0, 28.0));
+        assert!(left > 0 && right > 0, "过渡期间高亮块跨在两段之间");
+        assert_eq!(segmented_emphasis(0.5, 0), 0.5);
+        assert_eq!(segmented_emphasis(0.0, 1), 0.0);
+        assert_eq!(segmented_emphasis(1.0, 1), 1.0);
+    }
+
+    #[test]
     fn list_row_fade_scales_with_progress() {
         let tokens = tokens();
         let shape = shape();
@@ -1774,6 +2222,12 @@ mod tests {
 
     fn alpha_at(canvas: &Canvas, width: usize, x: usize, y: usize) -> u8 {
         canvas.data()[(y * width + x) * 4 + 3]
+    }
+
+    fn rgb_at(canvas: &Canvas, width: usize, x: usize, y: usize) -> [u8; 3] {
+        let offset = (y * width + x) * 4;
+        let data = canvas.data();
+        [data[offset], data[offset + 1], data[offset + 2]]
     }
 
     #[test]
@@ -1989,7 +2443,7 @@ mod tests {
     }
 
     #[test]
-    fn focused_filled_field_draws_two_px_primary_indicator() {
+    fn focused_filled_field_lights_only_its_bottom_edge() {
         let tokens = tokens();
         let shape = shape();
         let mut canvas = Canvas::new(200, 80);
@@ -2012,7 +2466,7 @@ mod tests {
             assert_eq!(
                 [px[0], px[1], px[2]],
                 [primary.r, primary.g, primary.b],
-                "聚焦指示线 2dp 主色"
+                "聚焦时底边点亮成主色"
             );
         }
         let above = canvas.pixel(x, bottom - 3);
@@ -2020,12 +2474,18 @@ mod tests {
         assert_eq!(
             [above[0], above[1], above[2]],
             [container.r, container.g, container.b],
-            "指示线以上应是容器色"
+            "底边以内仍是容器色，焦点不整圈高亮"
+        );
+        let top = canvas.pixel(x, rect.y as u32 + 1);
+        assert_eq!(
+            [top[0], top[1], top[2]],
+            [container.r, container.g, container.b],
+            "顶边保持容器色，不再整圈描主色"
         );
     }
 
     #[test]
-    fn idle_filled_field_keeps_one_px_indicator() {
+    fn idle_filled_field_has_no_stroke() {
         let tokens = tokens();
         let shape = shape();
         let mut canvas = Canvas::new(200, 80);
@@ -2042,19 +2502,35 @@ mod tests {
         );
         let x = rect.center_x() as u32;
         let bottom = rect.bottom() as u32;
-        let idle = tokens.on_surface_variant;
+        let container = tokens.surface_highest;
         let px = canvas.pixel(x, bottom - 1);
         assert_eq!(
             [px[0], px[1], px[2]],
-            [idle.r, idle.g, idle.b],
-            "未聚焦指示线 1dp 中性色"
+            [container.r, container.g, container.b],
+            "静止的填充式不描边，靠色调差浮起"
         );
-        let above = canvas.pixel(x, bottom - 2);
-        let container = tokens.surface_highest;
-        assert_eq!(
-            [above[0], above[1], above[2]],
-            [container.r, container.g, container.b]
+    }
+
+    #[test]
+    fn filled_field_corner_is_rounded_to_the_unified_radius() {
+        let tokens = tokens();
+        let shape = shape();
+        let mut canvas = Canvas::new(200, 80);
+        let rect = Rect::new(8.0, 8.0, 160.0, 52.0);
+        text_field_layout(
+            &mut canvas,
+            rect,
+            WidgetState::Rest,
+            &tokens,
+            &shape,
+            TextFieldVariant::Filled,
+            false,
+            true,
         );
+        let corner = canvas.pixel(rect.x as u32 + 6, rect.y as u32 + 1);
+        assert_eq!(corner[3], 0, "四角都按 16dp 收圆，不再有直角边");
+        let body = canvas.pixel(rect.center_x() as u32, rect.y as u32 + 1);
+        assert_eq!(body[3], 255, "顶边中段仍是实心容器");
     }
 
     #[test]

@@ -97,28 +97,10 @@ impl FileEntry {
 
 /// 把字节数写成人类可读的形式。
 ///
-/// 保留一位小数但去掉无意义的 `.0`：`1.0 MB` 写成 `1 MB`，列表看起来更干净。
+/// 单位阶梯与取整规则由 [`yl_core::units::human_bytes`] 统一提供，文件管理器
+/// 只是把它套进列表的「大小 · 时间」一行。
 pub fn human_size(size: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    if size < 1024 {
-        return format!("{size} B");
-    }
-    let mut value = size as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if value >= 10.0 {
-        format!("{value:.0} {}", UNITS[unit])
-    } else {
-        let rounded = (value * 10.0).round() / 10.0;
-        if (rounded.fract()).abs() < f64::EPSILON {
-            format!("{rounded:.0} {}", UNITS[unit])
-        } else {
-            format!("{rounded:.1} {}", UNITS[unit])
-        }
-    }
+    yl_core::units::human_bytes(size)
 }
 
 /// 相对当前时间的中文描述。读不到时间戳时退回 `—`。

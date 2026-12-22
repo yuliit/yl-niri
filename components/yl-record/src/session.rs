@@ -183,17 +183,9 @@ impl Session {
     }
 }
 
-/// 把秒数格式化成 `MM:SS`，超过一小时则 `HH:MM:SS`。
+/// 把秒数格式化成录像读数：`MM:SS`，超过一小时则 `HH:MM:SS`。
 pub fn clock(seconds: f64) -> String {
-    let total = seconds.max(0.0).round() as u64;
-    let hours = total / 3600;
-    let minutes = (total % 3600) / 60;
-    let secs = total % 60;
-    if hours > 0 {
-        format!("{hours:02}:{minutes:02}:{secs:02}")
-    } else {
-        format!("{minutes:02}:{secs:02}")
-    }
+    yl_core::civil::clock(seconds, yl_core::civil::ClockStyle::Timer)
 }
 
 #[cfg(test)]

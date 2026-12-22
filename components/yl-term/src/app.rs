@@ -17,14 +17,15 @@ use yl_core::generated::TermFile;
 use yl_core::keymap::{self, NamedKey};
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
+use yl_ui::pace;
 use yl_ui::{
     chrome, icon, load_config, load_term, radius_all, text_engine_for, widget,
     Canvas, Chrome, ChromeScene, ChromeSpec, Color, FeedbackSet, Frame,
     FrameUpload, Insets, MotionSpec, Rect, Shape, Spacing, TextEngine, Tokens,
-    TypeScale,
+    TypeRole, TypeScale,
 };
 use yl_wayland::{
-    App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions,
+    App, Event, InputEvent, PointerButton, SurfaceId,
 };
 
 use crate::clipboard;
@@ -40,10 +41,6 @@ use crate::vt::Parser;
 pub const WIDTH: u32 = 900;
 pub const HEIGHT: u32 = 560;
 
-/// 没有任何事件时的等待上限：只是兜底，正常唤醒靠 PTY 管道与 Wayland fd。
-const IDLE_WAIT_MS: i32 = 500;
-/// 反馈动画期间的单帧等待上限：约 60fps，动画收敛后立刻回到阻塞。
-const ANIM_WAIT_MS: i32 = 16;
 /// 滚轮一格滚几行。
 const WHEEL_LINES: usize = 3;
 /// 标签条整行的高度：标签本身的高度再加一圈上下留白。
@@ -229,8 +226,11 @@ impl Term {
     ) -> Result<Self, String> {
         let palette = Palette::from(&file.colors, file.opacity);
         let tokens = Tokens::from_term(&file.colors);
-        let scale = TypeScale::from_base(file.font_size);
-        let motion = MotionSpec::from_config(&load_config().motion);
+        let config = load_config();
+        // 外壳（标题栏、标签条、关闭按钮）跟随全桌面字号基准；终端网格自己
+        // 的字号只影响终端内容，不参与 UI 字号阶梯。
+        let scale = TypeScale::from_base(config.bar.font_size);
+        let motion = MotionSpec::from_config(&config.motion);
         let scrollback = file.scrollback as usize;
         let id = 1;
         let pane = Pane::spawn(id, &program, &args, 80, 24, scrollback)?;
@@ -271,12 +271,17 @@ impl Term {
         self.file = load_term();
         self.palette = Palette::from(&self.file.colors, self.file.opacity);
         self.tokens = Tokens::from_term(&self.file.colors);
-        self.scale = TypeScale::from_base(self.file.font_size);
+        self.scale = TypeScale::from_base(load_config().bar.font_size);
         self.relayout_needed = true;
     }
 
     fn padding(&self) -> f32 {
         self.file.padding as f32
+    }
+
+    /// 标签条文字字号：与播放器、任务管理器的标签栏同属一个角色。
+    fn tab_label_size(&self) -> f32 {
+        self.scale.role(TypeRole::BodySmall)
     }
 
     fn scrollback(&self) -> usize {
@@ -332,7 +337,7 @@ impl Term {
             .iter()
             .map(|tab| {
                 layout::tab_width(
-                    text.measure(tab.title(), self.scale.subtitle),
+                    text.measure(tab.title(), self.tab_label_size()),
                 )
             })
             .collect();
@@ -923,7 +928,7 @@ impl Term {
         }
         canvas.set_clip(None);
 
-        let radii = radius_all(self.shape.small);
+        let radii = radius_all(yl_ui::widget::RADIUS);
         for (id, rect) in &rects {
             let color = if focus == Some(*id) {
                 self.tokens.primary.with_alpha(0.55)
@@ -942,6 +947,7 @@ impl Term {
             &chrome,
             &ChromeScene {
                 title: "终端",
+                icon: Some("terminal"),
                 subtitle: None,
                 close: self.close.get(0),
                 tokens: &self.tokens,
@@ -977,8 +983,9 @@ impl Term {
             }
             let close = strip.closes.get(index).copied().unwrap_or_default();
             let active = index == self.active;
-            let radii =
-                radius_all((rect.h * 0.5).min(self.shape.small).max(4.0));
+            let radii = radius_all(
+                (rect.h * 0.5).clamp(4.0, yl_ui::widget::RADIUS),
+            );
             if active {
                 canvas.fill_rounded_rect(
                     rect,
@@ -1013,7 +1020,7 @@ impl Term {
                 canvas,
                 tab.title(),
                 label,
-                self.scale.subtitle,
+                self.tab_label_size(),
                 color,
             );
 
@@ -1122,12 +1129,6 @@ pub fn run() -> ExitCode {
     }
 }
 
-fn open_surface(app: &mut App, size: (u32, u32)) -> Result<SurfaceId, String> {
-    let options = WindowOptions::app("yl-term", "终端", size.0, size.1);
-    app.create_window(&options)
-        .map_err(|error| error.to_string())
-}
-
 /// 主循环：Wayland、每个窗格的 PTY、IPC 唤醒管道全部并进同一次 `poll`。
 ///
 /// 静止时进程只挂在一个阻塞点上，没有任何定时器轮询；只有标签条反馈动画与
@@ -1159,22 +1160,18 @@ fn main_loop() -> Result<(), String> {
 
     loop {
         if surface.is_none() {
-            surface = Some(open_surface(&mut app, sizing.initial())?);
+            surface = Some(app.open_app_window("yl-term", "终端", sizing.initial())?);
         }
 
         let now = Instant::now();
         let animating = state.sync_feedback(now);
-        // 反馈动画跟着合成器节拍走：上一帧提交过就等它回报上屏再画下一帧，
-        // 没提交出内容时退回定时器节拍，避免空转。
-        let wait = if dirty && frame.is_some() {
-            0
-        } else if animating && committed {
-            app.frame_wait(surface, ANIM_WAIT_MS as u32) as i32
-        } else if animating {
-            ANIM_WAIT_MS
-        } else {
-            IDLE_WAIT_MS
-        };
+        let wait = pace::wait_ms(
+            dirty && frame.is_some(),
+            animating,
+            committed,
+            pace::IDLE_WAIT_MS,
+            || app.frame_wait(surface, pace::ANIM_WAIT_MS),
+        ) as i32;
         // 有按键正在重复时，把等待压到下一次重复时刻：PTY 和多路 fd 并进
         // 同一次 poll，兜底唤醒是 500ms，压不住的话长按方向键会一顿一顿。
         let wait = match app.repeat_wait_ms() {

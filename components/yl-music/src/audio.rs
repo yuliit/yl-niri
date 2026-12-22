@@ -173,9 +173,6 @@ fn pcm_bytes(samples: &[f32]) -> Vec<u8> {
 }
 
 /// 起播失败的诊断信息；`run` 的报错路径用它统一措辞。
-pub fn describe_error(error: &str) -> String {
-    format!("音频输出不可用：{error}。请确认 pipewire 或 pulseaudio 正在运行")
-}
 
 #[cfg(test)]
 mod tests {
@@ -202,12 +199,6 @@ mod tests {
     fn empty_feed_is_a_noop() {
         let mut output = Output::new();
         assert!(output.feed(&[]).is_ok());
-    }
-
-    #[test]
-    fn describe_error_mentions_service() {
-        let text = describe_error("pw-cat 启动失败");
-        assert!(text.contains("pipewire"));
     }
 
     #[test]

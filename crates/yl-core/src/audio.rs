@@ -22,6 +22,7 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 
 /// 默认输出设备。
 pub const SINK: &str = "@DEFAULT_AUDIO_SINK@";
+
 /// 默认输入设备。
 pub const SOURCE: &str = "@DEFAULT_AUDIO_SOURCE@";
 
@@ -145,4 +146,12 @@ mod tests {
         };
         assert!((device.level() - 0.4).abs() < f32::EPSILON);
     }
+}
+
+/// 起播失败的诊断信息。
+///
+/// 视频与音乐两个播放器都要把底层报错翻成一句用户能照做的话，措辞必须一致：
+/// 同一台机器上「视频说 pipewire 没跑、音乐说输出不可用」会让人以为坏了两处。
+pub fn describe_error(error: &str) -> String {
+    format!("音频输出不可用：{error}。请确认 pipewire 或 pulseaudio 正在运行")
 }

@@ -3,7 +3,7 @@
 use crate::style::Durations;
 use yl_core::config::{Motion as MotionConfig, MotionScheme};
 
-use super::{Easing, Spring, Tween, MAX_STEP};
+use super::{Easing, Spring, Tween};
 
 /// 由 `[motion]` 派生的动画参数。
 #[derive(Clone, Copy, Debug)]
@@ -121,10 +121,5 @@ impl MotionSpec {
         } else {
             true
         }
-    }
-
-    /// 单帧时间片上限，用来把 `dt` 钳到合理范围。
-    pub fn max_step(&self) -> f32 {
-        MAX_STEP
     }
 }

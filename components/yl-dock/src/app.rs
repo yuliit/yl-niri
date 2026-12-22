@@ -6,9 +6,10 @@ use yl_core::icons;
 use yl_core::niri;
 use yl_ipc::transport::Listener;
 use yl_ipc::Component;
+use yl_ui::pace;
 use yl_ui::{
-    load_bar, load_config, text_engine, Canvas, Color, Frame, FrameUpload,
-    MotionSpec, Tokens,
+    load_bar, load_config, text_engine, Canvas, Color, DrawerTransition,
+    Frame, FrameUpload, MotionSpec, Tokens,
 };
 use yl_wayland::{
     App, Event, InputEvent, LayerOptions, PointerButton, SurfaceId,
@@ -18,8 +19,6 @@ use crate::layout::DockLayout;
 use crate::reveal::{Mode, Reveal};
 use crate::state::DockState;
 
-/// 动画期间的单帧等待上限：约 60fps，收敛后立刻回到阻塞。
-const ANIM_WAIT_MS: u32 = 16;
 /// 静止时的兜底等待。窗口开关、配置重载都会把唤醒 fd 打醒，这个值只是
 /// 「万一没人叫醒」的安全网，不必再靠它去轮询 niri。
 const IDLE_WAIT_MS: u32 = 1000;
@@ -66,6 +65,11 @@ fn main_loop() -> Result<(), String> {
     // 表面宽度 = 底板宽度 + 两侧给放大留的透明宽度。
     let mut width = layout::surface_width(state.apps.len());
     let mut reveal = Reveal::new(mode);
+    // Dock 的进出场是一段抽屉位移：底板从屏幕底边滑上来、再整块推回去。
+    // 与菜单、启动器浮层同一条弹簧，手感不用另调。
+    let mut drawer = DrawerTransition::new(spec);
+    // 收到退出请求后先演完退场再真的走，避免底板瞬间消失。
+    let mut quit = false;
 
     // 自动隐藏时先建热区、后按需建 Dock：收起状态下屏幕上只有那条细带。
     let mut hot: Option<SurfaceId> = match mode {
@@ -102,14 +106,17 @@ fn main_loop() -> Result<(), String> {
     let trace = std::env::var_os("YL_DOCK_TRACE").is_some();
 
     loop {
-        // 动画期间跟着合成器节拍走：上一帧真的上屏了就等它回报帧事件再画
-        // 下一帧（`ANIM_WAIT_MS` 兜底），没提交出内容时退回定时器节拍；
-        // 不在动画里就长睡，窗口开关与配置重载会通过唤醒 fd 把主循环叫醒。
-        let mut wait = match (state.is_animating(), surface, committed) {
-            (false, _, _) => IDLE_WAIT_MS,
-            (true, Some(id), true) => app.frame_wait(Some(id), ANIM_WAIT_MS),
-            (true, _, _) => ANIM_WAIT_MS,
-        };
+        // 不在动画里就长睡：窗口开关与配置重载会通过唤醒 fd 把主循环叫醒。
+        let mut wait = pace::wait_ms(
+            false,
+            state.is_animating() || drawer.is_animating(),
+            committed,
+            IDLE_WAIT_MS,
+            || match surface {
+                Some(id) => app.frame_wait(Some(id), pace::ANIM_WAIT_MS),
+                None => pace::ANIM_WAIT_MS,
+            },
+        );
         // 收起倒计时进行中时按剩余时间醒来，否则指针离开后要等满一秒才收起。
         if let Some(deadline) = reveal.deadline() {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -119,12 +126,19 @@ fn main_loop() -> Result<(), String> {
 
         for request in listener.poll() {
             match request {
-                yl_ipc::ComponentRequest::Quit => return Ok(()),
+                // 退出也走一遍退场：底板推回屏幕底边之外再走，而不是整块
+                // 凭空消失。没有表面时（自动隐藏已收起）直接结束。
+                yl_ipc::ComponentRequest::Quit => {
+                    quit = true;
+                    drawer.close();
+                }
                 yl_ipc::ComponentRequest::Reload => {
                     bar = load_bar();
                     // 设置里把任务栏关掉后要真的走人：表面留着等于「关了还在」。
                     if bar.dock == "hidden" {
-                        return Ok(());
+                        quit = true;
+                        drawer.close();
+                        continue;
                     }
                     let next = Mode::parse(&bar.dock);
                     tokens = Tokens::from_bar(&bar.colors);
@@ -158,6 +172,13 @@ fn main_loop() -> Result<(), String> {
         }
 
         let mut closed = false;
+        // 抽屉动画期间整块内容是平移的：指针坐标要按当前位移换算回逻辑
+        // 坐标，动画滑到一半点下去才仍落在看到的那一格上。停稳时为 0。
+        let dy = drawer.offset(
+            frame
+                .as_ref()
+                .map_or(0.0, |frame| frame.canvas.height() as f32),
+        );
         for event in &events {
             match event {
                 Event::Configured {
@@ -176,6 +197,9 @@ fn main_loop() -> Result<(), String> {
                         configured = true;
                         layout = None;
                         dirty = true;
+                        // 表面能画了才拉开抽屉：在 configure 之前就开始计时，
+                        // 等第一帧上屏时弹簧可能已经跑掉大半。
+                        drawer.open();
                     } else if Some(*id) == hot {
                         // 热区不画东西，但 layer 表面必须先有一帧才能接指针。
                         commit_blank(&mut app, *id, *surface_w, *surface_h)?;
@@ -192,6 +216,9 @@ fn main_loop() -> Result<(), String> {
                                 surface = None;
                                 configured = false;
                                 layout = None;
+                                // 表面是合成器关掉的，抽屉跟着回到「没呼出过」
+                                // 的初始态，下次扫到底边才会重新滑进来。
+                                drawer = DrawerTransition::new(spec);
                             }
                         }
                     } else if Some(*id) == hot {
@@ -204,11 +231,11 @@ fn main_loop() -> Result<(), String> {
                         InputEvent::PointerLeave => {
                             reveal.dock_leave(Instant::now());
                             dirty |=
-                                on_input(&mut state, layout.as_ref(), event);
+                                on_input(&mut state, layout.as_ref(), event, dy);
                         }
                         _ => {
                             dirty |=
-                                on_input(&mut state, layout.as_ref(), event)
+                                on_input(&mut state, layout.as_ref(), event, dy)
                         }
                     }
                 }
@@ -218,8 +245,14 @@ fn main_loop() -> Result<(), String> {
                     if matches!(event, InputEvent::PointerEnter { .. })
                         && reveal.hot_enter()
                     {
-                        surface = Some(create_dock(&mut app, mode, width)?);
-                        configured = false;
+                        // 退场还没演完时表面还在：直接折返，别再建一块新的，
+                        // 否则旧表面就没人回收了。
+                        if surface.is_none() {
+                            surface = Some(create_dock(&mut app, mode, width)?);
+                            configured = false;
+                        } else {
+                            drawer.open();
+                        }
                         dirty = true;
                     }
                 }
@@ -241,19 +274,28 @@ fn main_loop() -> Result<(), String> {
         };
 
         // 推进一帧反馈动画；收敛后返回 false，下一轮就不再请求帧。
-        let animating = state.sync(base.as_ref(), now);
+        let mut animating = state.sync(base.as_ref(), now);
         if base.is_some() {
             layout = base;
         }
 
-        // 宽限期已过：销毁 Dock 表面，屏幕上只剩底部热区。
-        if reveal.tick(Instant::now()) {
+        // 宽限期已过：先把抽屉推回去，退场演完再拆表面——半路拆掉就是
+        // 「闪一下消失」。抽屉收敛后屏幕上只剩底部热区。
+        if reveal.tick(now) {
+            drawer.close();
+        }
+        animating |= drawer.sync(now);
+        if drawer.is_gone() {
             if let Some(id) = surface.take() {
                 app.destroy_surface(id);
             }
             configured = false;
             layout = None;
             dirty = true;
+        }
+        // 退场演完（或压根没有表面）才真的退出。
+        if quit && surface.is_none() {
+            return Ok(());
         }
 
         // 事件流这一轮攒下的窗口变化：并进投影后只在真的变了才重算列表。
@@ -315,7 +357,13 @@ fn main_loop() -> Result<(), String> {
                 );
             }
         }
-        paint::draw(frame, &bar, &state, &mut cache, base);
+        // 抽屉行程取表面整高：收起时底板连同放大的图标一起退到表面下边界
+        // 之外，被表面自然裁掉，不会在屏幕底边留一条边。
+        let travel = frame.canvas.height() as f32;
+        let shift = -drawer.offset(travel);
+        frame.drawer((0.0, shift), |canvas, text, tokens| {
+            paint::draw(canvas, text, tokens, &bar, &state, &mut cache, base)
+        });
         let (width, height) = (frame.canvas.width(), frame.canvas.height());
         let area = upload.update(&frame.canvas);
         committed = area.is_some();
@@ -383,13 +431,18 @@ fn commit_blank(
 }
 
 /// 指针事件：悬停高亮、按下反馈、松开触发启动 / 聚焦。
+/// `dy` 是抽屉位移的补偿量：绘制时整块内容向下平移了 `-dy`，所以屏幕
+/// 坐标换回逻辑坐标要把这段加回去。停稳在展开态时它是 0。
 fn on_input(
     state: &mut DockState,
     layout: Option<&DockLayout>,
     event: &InputEvent,
+    dy: f32,
 ) -> bool {
     let slot_at = |x: f64, y: f64| {
-        layout.and_then(|layout| layout::hit(layout, x as f32, y as f32))
+        layout.and_then(|layout| {
+            layout::hit(layout, x as f32, y as f32 + dy)
+        })
     };
     match event {
         InputEvent::PointerMotion { x, y } => {

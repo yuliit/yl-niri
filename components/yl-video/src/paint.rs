@@ -8,7 +8,7 @@ use yl_ui::chrome::{self, Chrome, ChromeScene, ChromeSpec};
 use yl_ui::style::Spacing;
 use yl_ui::{
     icon, widget, Canvas, Color, Feedback, FeedbackSet, Rect, Shape,
-    TextEngine, Tokens, TypeScale,
+    TextEngine, Tokens, TypeRole, TypeScale,
 };
 
 use crate::frame::{self, VideoFrame};
@@ -72,6 +72,7 @@ fn draw_top(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         &chrome,
         &ChromeScene {
             title: scene.title,
+            icon: Some("video"),
             subtitle: scene.info,
             close: scene.close,
             tokens: scene.tokens,
@@ -139,7 +140,7 @@ fn draw_subtitle(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     );
     canvas.fill_rounded_rect(
         backdrop,
-        [scene.shape.small.min(size * 0.5); 4],
+        [widget::RADIUS.min(size * 0.5); 4],
         Color::rgb(0, 0, 0).with_alpha(0.55),
     );
 
@@ -166,7 +167,7 @@ fn draw_message(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     widget::glass(
         canvas,
         rect,
-        scene.shape.pill(rect.h),
+        widget::RADIUS.min(rect.h * 0.5),
         scene.tokens.surface_high,
     );
     text.draw_ellipsized(
@@ -205,7 +206,7 @@ fn draw_bar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         canvas,
         scene.fit.label(),
         layout.fit,
-        scene.scale.label_small,
+        scene.scale.role(TypeRole::BodySmall),
         tokens.on_surface_variant.with_alpha(alpha),
     );
 
@@ -261,7 +262,7 @@ fn draw_bar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         canvas,
         &label,
         layout.time,
-        scene.scale.label_small,
+        scene.scale.role(TypeRole::BodySmall),
         tokens.on_surface_variant.with_alpha(alpha),
     );
 }

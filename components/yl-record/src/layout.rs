@@ -2,7 +2,7 @@
 //!
 //! 所有矩形都由窗口尺寸推导，命中检测只读几何、不碰录制状态，方便单测。
 
-use yl_ui::{Rect, Spacing};
+use yl_ui::{chrome, Rect, Spacing};
 
 /// 内容留白，取自统一间距刻度。
 pub const PAD: f32 = Spacing::standard().pad();
@@ -10,12 +10,10 @@ pub const PAD: f32 = Spacing::standard().pad();
 pub const BUTTON: f32 = 36.0;
 /// 状态灯直径。
 pub const DOT: f32 = 10.0;
-/// 第一行高度。
-pub const ROW: f32 = 20.0;
-/// 关闭按钮边长。
-pub const CLOSE: f32 = 20.0;
-/// 关闭按钮外扩命中区。
-pub const CLOSE_HIT: f32 = 32.0;
+/// 第一行高度：取关闭按钮的标准边长，HUD 的关闭键与其它窗口同样大。
+pub const ROW: f32 = CLOSE;
+/// 关闭按钮边长，与所有窗口共用同一档。
+pub const CLOSE: f32 = chrome::CLOSE_SIZE;
 
 /// 命中到的按钮。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +62,7 @@ pub fn compute(width: f32, height: f32) -> Layout {
     let pad = PAD.min(w * 0.05).max(8.0);
     let panel = Rect::new(0.0, 0.0, w, h);
 
-    let row = ROW.min((h - pad * 2.0).max(12.0) * 0.35);
+    let row = ROW.min((h - pad * 2.0).max(12.0));
     let gap = 6.0_f32.min((h - pad * 2.0 - row).max(0.0) * 0.2);
     let second = (h - pad * 2.0 - row - gap).clamp(16.0, BUTTON);
 
@@ -109,8 +107,7 @@ pub fn compute(width: f32, height: f32) -> Layout {
 
 /// 命中右上角关闭按钮（含外扩命中区）。
 pub fn close_at(layout: &Layout, x: f32, y: f32) -> bool {
-    let grow = ((CLOSE_HIT - layout.close.w) * 0.5).max(0.0);
-    layout.close.expand(grow).contains(x, y)
+    chrome::hits_close(layout.close, x, y)
 }
 
 /// 命中的按钮；没有命中返回 `None`。

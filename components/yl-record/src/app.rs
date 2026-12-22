@@ -13,12 +13,13 @@ use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
+use yl_ui::pace;
 use yl_ui::{
     load_config, palette_from, text_engine_for, FeedbackSet, Frame,
     FrameUpload, MotionSpec, Shape, TextEngine, Tokens, TypeScale,
 };
 use yl_wayland::{
-    App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions,
+    App, Event, InputEvent, PointerButton, SurfaceId,
 };
 
 use crate::capture::{self, Capture};
@@ -28,12 +29,8 @@ use crate::paint::{self, Scene};
 use crate::session::{Advance, Session, State};
 
 pub const WIDTH: u32 = 360;
-pub const HEIGHT: u32 = 96;
+pub const HEIGHT: u32 = 106;
 
-/// 静止时的阻塞时长。
-const IDLE_WAIT_MS: u32 = 500;
-/// 反馈动画期间的单帧等待上限：约 60fps，动画收敛后立刻回到阻塞。
-const ANIM_WAIT_MS: u32 = 16;
 
 struct RecordApp {
     config: Config,
@@ -438,25 +435,15 @@ fn main_loop() -> Result<(), String> {
 
     loop {
         if surface.is_none() {
-            surface = Some(open_surface(&mut app, sizing.initial())?);
+            surface = Some(app.open_app_window("yl-record", "录屏", sizing.initial())?);
         }
 
-        let base_wait = frame
-            .as_ref()
-            .and_then(|frame| frame.next_frame_in())
-            .map(|duration| (duration.as_millis() as u32).min(IDLE_WAIT_MS))
-            .unwrap_or(IDLE_WAIT_MS);
-        // 反馈动画跟着合成器节拍走：上一帧提交过就等它回报上屏再画下一帧，
-        // 没提交出内容时退回定时器节拍，避免空转。
+        let base_wait = pace::next_frame_wait(frame.as_ref(), pace::IDLE_WAIT_MS);
         let animating =
             state.buttons.is_animating() || state.close.is_animating();
-        let wait = match (animating, committed) {
-            (false, _) => base_wait,
-            (true, true) => {
-                base_wait.min(app.frame_wait(surface, ANIM_WAIT_MS))
-            }
-            (true, false) => base_wait.min(ANIM_WAIT_MS),
-        };
+        let wait = pace::cap_ms(base_wait, animating, committed, || {
+            app.frame_wait(surface, pace::ANIM_WAIT_MS)
+        });
         let events = app.pump(wait).map_err(|error| error.to_string())?;
 
         for request in listener.poll() {
@@ -603,12 +590,6 @@ fn main_loop() -> Result<(), String> {
             return Ok(());
         }
     }
-}
-
-fn open_surface(app: &mut App, size: (u32, u32)) -> Result<SurfaceId, String> {
-    let options = WindowOptions::app("yl-record", "录屏", size.0, size.1);
-    app.create_window(&options)
-        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

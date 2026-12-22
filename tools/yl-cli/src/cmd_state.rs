@@ -243,7 +243,7 @@ fn current_output_size() -> anyhow::Result<(u32, u32)> {
 /// 生成壁纸的基准色：和 `yld` 的兜底同一套规则，取当前主题的主色种子。
 fn wallpaper_base_color() -> yl_core::color::Rgb {
     let config = support::load_config().unwrap_or_default();
-    yl_core::preset::resolve_seeds(&config, true, None)[0]
+    yl_core::preset::wallpaper_base(&config)
 }
 
 /// 开关夜间色温。
@@ -755,16 +755,13 @@ pub fn panel(
     let mut args = vec![view];
     if let Some(anchor) = anchor {
         args.extend([
-            String::from("--right"),
-            anchor.right.to_string(),
+            String::from("--center"),
+            anchor.center.to_string(),
             String::from("--top"),
             anchor.top.to_string(),
             String::from("--screen"),
             anchor.screen.to_string(),
         ]);
-        if anchor.left {
-            args.push(String::from("--left"));
-        }
     }
     support::spawn_detached(&binary, &args)
 }

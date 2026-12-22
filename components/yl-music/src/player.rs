@@ -214,17 +214,9 @@ impl Player {
     }
 }
 
-/// 秒数格式化为 `m:ss`，超过一小时为 `h:mm:ss`。
+/// 秒数格式化为播放器读数：`m:ss`，超过一小时为 `h:mm:ss`。
 pub fn clock(seconds: f64) -> String {
-    let total = seconds.max(0.0).round() as u64;
-    let h = total / 3600;
-    let m = (total % 3600) / 60;
-    let s = total % 60;
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m}:{s:02}")
-    }
+    yl_core::civil::clock(seconds, yl_core::civil::ClockStyle::Compact)
 }
 
 #[cfg(test)]

@@ -24,6 +24,7 @@ fn dump(name: &str, draw: impl Fn(&mut Canvas, Rect, Color)) {
 fn dump_icons() {
     dump("bluetooth", icon::bluetooth);
     dump("panel_tiles", icon::panel_tiles);
+    dump("quick_toggle", icon::quick_toggle);
     dump("tray_chip", icon::tray_chip);
     dump("settings", icon::settings);
     dump("grid", |c, r, col| {

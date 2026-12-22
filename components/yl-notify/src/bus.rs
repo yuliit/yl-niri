@@ -97,17 +97,13 @@ mod imp {
         pub fn spawn() -> Self {
             let (event_tx, events) = mpsc::channel();
             let (commands, command_rx) = mpsc::channel();
-            let (reader, writer) = match UnixStream::pair() {
-                Ok(pair) => (Some(pair.0), Some(pair.1)),
+            let (reader, writer) = match yl_core::wake::pair() {
+                Ok((reader, writer)) => (Some(reader), Some(writer)),
                 Err(error) => {
                     eprintln!("[yl-notify] 唤醒管道创建失败：{error}");
                     (None, None)
                 }
             };
-            // 读端非阻塞：主循环清空管道时不能被卡住。
-            if let Some(reader) = reader.as_ref() {
-                let _ = reader.set_nonblocking(true);
-            }
             let spawned = thread::Builder::new()
                 .name("yl-notify-bus".into())
                 .spawn(move || serve(event_tx, command_rx, writer));
@@ -278,10 +274,7 @@ mod imp {
     }
 
     fn reply(conn: &mut Conn, call: &Message, body: Vec<Value>) {
-        let mut message = Message::method_return(call.serial);
-        message.destination = call.sender.clone();
-        message.body = body;
-        let _ = conn.send(&mut message);
+        let _ = conn.send(&mut Message::reply_to(call, body));
     }
 
     fn reply_error(conn: &mut Conn, call: &Message, text: &str) {

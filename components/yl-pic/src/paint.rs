@@ -2,11 +2,13 @@
 //!
 //! 绘制层只读 [`Document`] 的派生结果，不会改动像素或撤销栈。
 
+use yl_ui::chrome::{self, Chrome, ChromeScene, ChromeSpec};
 use yl_ui::paint::Canvas;
-use yl_ui::style::{Shape, Tokens};
+use yl_ui::style::{Shape, Spacing, Tokens};
 use yl_ui::text::TextEngine;
 use yl_ui::{
-    icon, widget, Color, Feedback, FeedbackSet, Rect, TypeScale, WidgetState,
+    widget, Color, Feedback, FeedbackSet, Rect, TypeRole, TypeScale,
+    WidgetState,
 };
 
 use crate::doc::Document;
@@ -24,6 +26,8 @@ pub struct Scene<'a> {
     pub pan: (f32, f32),
     pub crop_mode: bool,
     pub crop_drag: Option<Rect>,
+    /// 正在拖动的滑块与它的临时值：拖动期间像素还没重算，绘制要读这个值。
+    pub drag: Option<(Slider, f32)>,
     pub message: Option<&'a str>,
     pub buttons: &'a FeedbackSet,
     pub close: Feedback,
@@ -43,14 +47,38 @@ pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let tokens = scene.tokens;
     let bar = scene.layout.toolbar;
-    // 页头是压在整窗表面上的薄板。
-    widget::plate(canvas, bar, [0.0; 4], tokens, tokens.surface_low);
-    canvas.hline(
-        bar.x,
-        bar.bottom() - 1.0,
-        bar.w,
-        1.0,
-        tokens.outline_variant,
+    // 页头交给统一外壳：左侧图片图标 + 标题，右侧关闭按钮，高度与字号
+    // 和其它窗口完全同源；缩放比例作为副标题跟在标题后面。
+    let zoom = format!("{:.0}%", scene.zoom * 100.0);
+    let title = if scene.doc.dirty {
+        format!("{} *", scene.doc.title())
+    } else {
+        scene.doc.title()
+    };
+    let mut spec = ChromeSpec::new(&Spacing::standard(), &scene.scale)
+        .with_height(bar.h)
+        .with_right_inset(
+            (scene.layout.close.x
+                - layout::BUTTON_MARGIN
+                - layout::title_right(&scene.layout))
+            .max(0.0),
+        );
+    spec.pad = layout::BUTTON_MARGIN;
+    spec.close_size = layout::CLOSE_SIZE;
+    let chrome = Chrome::compute(bar, spec);
+    chrome::draw(
+        canvas,
+        text,
+        &chrome,
+        &ChromeScene {
+            title: &title,
+            icon: Some("pic"),
+            subtitle: Some(&zoom),
+            close: scene.close,
+            tokens,
+            shape: scene.shape,
+            scale: &scene.scale,
+        },
     );
 
     for (button, rect) in layout::button_rects(&scene.layout) {
@@ -68,37 +96,10 @@ fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             canvas,
             button.label(),
             content,
-            scene.scale.label,
+            scene.scale.role(TypeRole::Body),
             widget::button_content_color(tokens, variant, state),
         );
     }
-
-    let hint = format!("{} · {:.0}%", scene.doc.title(), scene.zoom * 100.0);
-    let hint_x = bar.x
-        + layout::BUTTON_MARGIN
-        + 7.0 * (layout::BUTTON_W + layout::BUTTON_GAP)
-        + 8.0;
-    let hint_rect = Rect::new(
-        hint_x,
-        bar.y,
-        (scene.layout.close.x - 12.0 - hint_x).max(0.0),
-        bar.h,
-    );
-    text.draw_ellipsized(
-        canvas,
-        &hint,
-        hint_rect,
-        scene.scale.label_small,
-        tokens.on_surface_variant,
-    );
-
-    let content = widget::icon_button_feedback(
-        canvas,
-        scene.layout.close,
-        tokens,
-        scene.close,
-    );
-    icon::close(canvas, content, tokens.on_surface);
 }
 
 /// 按钮的静止外观：变体决定底色语义，状态决定是否置灰。
@@ -272,9 +273,9 @@ fn draw_panel(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         tokens.outline_variant,
     );
 
-    let title_rect =
-        Rect::new(panel.x + 16.0, panel.y + 10.0, panel.w - 32.0, 18.0);
-    let title_size = scene.scale.label;
+    let title_rect = layout::panel_title(&scene.layout);
+    // 面板很窄，标题只占一行 18px：与设置页侧栏的分组标题同一档。
+    let title_size = scene.scale.role(TypeRole::Body);
     let baseline = title_rect.y
         + (title_rect.h + text.ascent(title_size) - text.descent(title_size))
             * 0.5;
@@ -306,7 +307,7 @@ fn draw_panel(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             canvas,
             button.label(),
             content,
-            scene.scale.label_small,
+            scene.scale.role(TypeRole::BodySmall),
             widget::button_content_color(tokens, variant, state),
         );
     }
@@ -320,15 +321,19 @@ fn draw_slider(
     rect: Rect,
 ) {
     let tokens = scene.tokens;
-    let adjust = scene.doc.adjust;
-    let value = match slider {
-        Slider::Brightness => adjust.brightness,
-        Slider::Contrast => adjust.contrast,
-        Slider::Saturation => adjust.saturation,
+    // 拖动中的滑块读临时值：像素重算要等松手才提交，拇指得当场跟着指针走，
+    // 否则看起来是「拖不动」。
+    let value = match scene.drag {
+        Some((dragging, value)) if dragging == slider => value,
+        _ => match slider {
+            Slider::Brightness => scene.doc.adjust.brightness,
+            Slider::Contrast => scene.doc.adjust.contrast,
+            Slider::Saturation => scene.doc.adjust.saturation,
+        },
     };
 
+    let small = scene.scale.role(TypeRole::BodySmall);
     let label_rect = Rect::new(rect.x, rect.y, rect.w * 0.6, 16.0);
-    let small = scene.scale.label_small;
     let baseline = label_rect.y
         + (label_rect.h + text.ascent(small) - text.descent(small)) * 0.5;
     text.draw(
@@ -351,18 +356,13 @@ fn draw_slider(
         tokens.on_surface_variant,
     );
 
-    let track = Rect::new(rect.x, rect.bottom() - 10.0, rect.w, 6.0);
-    canvas.fill_rounded_rect(track, [3.0; 4], tokens.surface_highest);
-
-    let center = track.center_x();
-    let handle_x = track.x + track.w * (value.clamp(-1.0, 1.0) + 1.0) * 0.5;
-    let fill = if handle_x >= center {
-        Rect::new(center, track.y, handle_x - center, track.h)
-    } else {
-        Rect::new(handle_x, track.y, center - handle_x, track.h)
+    // 全桌面共用同一条滑轨：填充段从轨道起点铺到滑块，造型与音量滑杆一致。
+    let track = layout::slider_track(rect);
+    let state = match scene.drag {
+        Some((dragging, _)) if dragging == slider => WidgetState::Drag,
+        _ => WidgetState::Rest,
     };
-    canvas.fill_rounded_rect(fill, [3.0; 4], tokens.primary_container);
-    canvas.fill_circle(handle_x, track.center_y(), 6.0, tokens.primary);
+    widget::slider(canvas, track, (value + 1.0) * 0.5, state, tokens);
 }
 
 fn draw_status(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
@@ -377,7 +377,7 @@ fn draw_status(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     } else {
         scene.doc.title()
     };
-    let small = scene.scale.label_small;
+    let small = scene.scale.role(TypeRole::BodySmall);
     let baseline =
         bar.y + (bar.h + text.ascent(small) - text.descent(small)) * 0.5;
     text.draw_ellipsized(
@@ -474,6 +474,7 @@ mod tests {
             pan: (0.0, 0.0),
             crop_mode: false,
             crop_drag: None,
+            drag: None,
             message: None,
             buttons: &buttons,
             close: Feedback::REST,

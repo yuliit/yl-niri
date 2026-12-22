@@ -9,6 +9,38 @@ use crate::paint::{Canvas, Color};
 
 const GRID: f32 = 24.0;
 
+/// 图标在 24 网格里实际画出来的外框（单位：网格单位）。
+///
+/// 每个图标的构图宽高比天生不同：电池是横的、蓝牙是竖的、四宫格是方的。
+/// 只按画布尺寸摆放会让它们各占一块、看起来大小不一。这里记下每个图标
+/// 真实的墨迹外框，调用方按「墨迹高度」换算画布边长，一排图标才有统一的
+/// 视觉高度。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ink {
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Ink {
+    pub const fn new(w: f32, h: f32) -> Self {
+        Self { w, h }
+    }
+
+    /// 想让墨迹高度等于 `height` 时，`Grid::new` 需要的正方形边长。
+    ///
+    /// `Grid::new` 把矩形的短边铺成 24 单位，所以边长 = 24 × height / 墨迹高。
+    /// 16px 外框里墨迹约 13px（24 网格四周各留 2 单位安全区），传 13 得到的
+    /// 画布正好接近 16px，正方形图标的外框就落在 16×16。
+    pub fn frame(self, height: f32) -> f32 {
+        GRID * height / self.h
+    }
+
+    /// 这个视觉高度下墨迹的实际宽度：排布按它留位，图标才不会互相压住。
+    pub fn width(self, height: f32) -> f32 {
+        self.w * height / self.h
+    }
+}
+
 fn square(rect: Rect) -> Rect {
     let size = rect.w.min(rect.h);
     rect.centered(size, size)
@@ -87,6 +119,9 @@ fn polygon(
     );
 }
 
+/// 电池墨迹：横放的电池芯 + 右侧电极。
+pub const BATTERY_INK: Ink = Ink::new(18.75, 16.5);
+
 pub fn battery(
     canvas: &mut Canvas,
     rect: Rect,
@@ -96,10 +131,12 @@ pub fn battery(
 ) {
     let g = Grid::new(rect);
     let w = g.w();
-    let body = g.rect(2.5, 6.5, 15.5, 11.0);
-    canvas.stroke_rounded_rect(body, radius_all(g.len(1.5)), w, color);
+    // 电池芯按 16 单位高画：横向电池如果只占 11 单位高，缩到 16px 视觉
+    // 高度时会被迫横向拉宽到 26px，一排图标里显得特别长。
+    let body = g.rect(2.5, 4.0, 15.5, 16.0);
+    canvas.stroke_rounded_rect(body, radius_all(g.len(2.0)), w, color);
     canvas.fill_rounded_rect(
-        g.rect(18.5, 10.0, 2.0, 4.0),
+        g.rect(18.5, 9.5, 2.0, 5.0),
         radius_all(g.len(0.8)),
         color,
     );
@@ -118,11 +155,14 @@ pub fn battery(
 
     if charging {
         let wide = w * 1.25;
-        canvas.stroke_line(g.at(12.6, 6.8), g.at(9.5, 11.8), wide, color);
-        canvas.stroke_line(g.at(9.5, 11.8), g.at(11.5, 11.8), wide, color);
-        canvas.stroke_line(g.at(11.5, 11.8), g.at(8.4, 17.2), wide, color);
+        canvas.stroke_line(g.at(12.5, 6.0), g.at(9.5, 11.5), wide, color);
+        canvas.stroke_line(g.at(9.5, 11.5), g.at(11.5, 11.5), wide, color);
+        canvas.stroke_line(g.at(11.5, 11.5), g.at(8.5, 18.0), wide, color);
     }
 }
+
+/// Wi-Fi 墨迹：以信号源为圆心的两道弧。
+pub const WIFI_INK: Ink = Ink::new(19.5, 16.5);
 
 pub fn wifi(canvas: &mut Canvas, rect: Rect, level: u8, color: Color) {
     let g = Grid::new(rect);
@@ -142,6 +182,9 @@ pub fn wifi(canvas: &mut Canvas, rect: Rect, level: u8, color: Color) {
         canvas.stroke_arc(cx, cy, radius, g.len(3.0), 220.0, 100.0, color);
     }
 }
+
+/// 有线网络墨迹：三个节点连成的三角拓扑。
+pub const NETWORK_INK: Ink = Ink::new(18.0, 19.5);
 
 pub fn network(canvas: &mut Canvas, rect: Rect, color: Color) {
     let g = Grid::new(rect);
@@ -168,6 +211,9 @@ pub fn network(canvas: &mut Canvas, rect: Rect, color: Color) {
     canvas.fill_circle(right_x, right_y, node, color);
 }
 
+/// 音量墨迹：喇叭 + 两道弧（按满音量的最宽情况算）。
+pub const VOLUME_INK: Ink = Ink::new(21.0, 18.0);
+
 pub fn volume(
     canvas: &mut Canvas,
     rect: Rect,
@@ -177,19 +223,21 @@ pub fn volume(
 ) {
     let g = Grid::new(rect);
     let w = g.w();
-    canvas.fill_rect(g.rect(2.5, 8.5, 5.0, 7.0), color);
+    // 喇叭整体抬到 18 单位高：原来只有 15 单位，缩到 16px 视觉高度时
+    // 横向要拉到 24px，比旁边的图标长出一大截。
+    canvas.fill_rect(g.rect(2.5, 7.0, 5.0, 10.0), color);
     fill_triangle(
         canvas,
-        g.at(7.5, 8.5),
-        g.at(13.0, 4.5),
-        g.at(13.0, 19.5),
+        g.at(7.5, 7.0),
+        g.at(13.0, 3.0),
+        g.at(13.0, 21.0),
         color,
     );
     fill_triangle(
         canvas,
-        g.at(7.5, 8.5),
-        g.at(13.0, 19.5),
-        g.at(7.5, 15.5),
+        g.at(7.5, 7.0),
+        g.at(13.0, 21.0),
+        g.at(7.5, 17.0),
         color,
     );
 
@@ -245,6 +293,9 @@ pub fn mic(
     }
 }
 
+/// 蓝牙墨迹：一条竖线加两个三角，天生窄高。
+pub const BLUETOOTH_INK: Ink = Ink::new(9.75, 21.0);
+
 pub fn bluetooth(canvas: &mut Canvas, rect: Rect, color: Color) {
     let g = Grid::new(rect);
     let w = g.w();
@@ -271,6 +322,9 @@ pub fn dot(canvas: &mut Canvas, rect: Rect, color: Color) {
     canvas.fill_circle(cx, cy, g.len(2.2), color);
 }
 
+/// 托盘折叠按钮墨迹：一枚方形圆角外框。
+pub const TRAY_CHIP_INK: Ink = Ink::new(18.0, 18.0);
+
 pub fn tray_chip(canvas: &mut Canvas, rect: Rect, color: Color) {
     let g = Grid::new(rect);
     canvas.stroke_rounded_rect(
@@ -290,12 +344,14 @@ pub fn updates(canvas: &mut Canvas, rect: Rect, color: Color) {
     canvas.stroke_line(g.at(4.5, 19.5), g.at(19.5, 19.5), w, color);
 }
 
+/// 开始菜单入口：2×2 实心磁贴。墨迹铺满 3..21 的方形区域。
+pub const TILES_INK: Ink = Ink::new(18.0, 18.75);
+
 pub fn panel_tiles(canvas: &mut Canvas, rect: Rect, color: Color) {
     let g = Grid::new(rect);
     // 2×2 圆角方块。按 24 网格画满 8.5 单位、间隙只留 2 单位时，16px 下
     // 上下两块会被抗锯齿糊在一起，整幅图变成两根竖条，远看就是个暂停符号；
-    // 这里缩到 7 单位、把间隙拉到 4 单位，四块各自独立，才读得出「四宫格
-    // 面板」。
+    // 这里缩到 7 单位、把间隙拉到 4 单位，四块各自独立，才读得出「四宫格」。
     for row in 0..2 {
         for col in 0..2 {
             let x = 3.0 + col as f32 * 11.0;
@@ -306,9 +362,27 @@ pub fn panel_tiles(canvas: &mut Canvas, rect: Rect, color: Color) {
     }
 }
 
+/// 快捷设置墨迹：横向长胶囊，高度与其它图标一致，只比它们宽一点。
+pub const QUICK_INK: Ink = Ink::new(21.0, 16.5);
+
+/// 快捷设置入口：一枚「开」状态的拨动开关。
+///
+/// 快捷设置面板里全是一排开关磁贴，入口画成开关最直白。这里刻意不用方块：
+/// 开始菜单入口是 2×2 实心磁贴，两个入口都画方块时远看就是同一幅图。
+/// 开关是「横向长胶囊 + 右侧滑块」，16px 下轮廓与四宫格完全不同。
+pub fn quick_toggle(canvas: &mut Canvas, rect: Rect, color: Color) {
+    let g = Grid::new(rect);
+    let body = g.rect(2.0, 4.0, 20.0, 16.0);
+    canvas.stroke_rounded_rect(body, radius_all(g.len(8.0)), g.w(), color);
+    // 滑块靠右：开关处于「开」的状态，一眼看出是可切换的东西。滑块与
+    // 胶囊内壁之间要留出明显空隙，否则 16px 下两者抗锯齿后糊成一块实心。
+    let (kx, ky) = g.at(16.0, 12.0);
+    canvas.fill_circle(kx, ky, g.len(3.0), color);
+}
+
 /// 启动器图标：一枚竖直起飞的火箭（Launchpad 的意象）。
 ///
-/// 这里刻意不用网格/磁贴：快捷设置与「文件」都用方块表达「一堆东西」，
+/// 这里刻意不用网格/磁贴：开始菜单与「文件」都用方块表达「一堆东西」，
 /// 再画一组方块只会让人在两个入口之间认错。火箭的轮廓在上、尾焰在下，
 /// 是这组内置图标里唯一的纵向构图，16px 缩到只剩色块时也不会撞。
 pub fn launcher(canvas: &mut Canvas, rect: Rect, color: Color) {
@@ -363,16 +437,21 @@ pub fn settings(canvas: &mut Canvas, rect: Rect, color: Color) {
     }
 }
 
+/// 键盘墨迹：横向键帽，高度与状态图标一致。
+pub const KEYBOARD_INK: Ink = Ink::new(18.0, 16.5);
+
 pub fn keyboard(canvas: &mut Canvas, rect: Rect, color: Color) {
     let g = Grid::new(rect);
     let w = g.w();
-    let frame = g.rect(2.0, 6.5, 20.0, 11.0);
-    canvas.stroke_rounded_rect(frame, radius_all(g.len(2.0)), w, color);
-    for x in [6.5_f32, 12.0, 17.5] {
-        let (kx, ky) = g.at(x, 10.5);
-        canvas.fill_circle(kx, ky, g.len(1.5), color);
+    // 键帽原来只有 11 单位高，缩到 16px 视觉高度时横向会被拉到 29px，
+    // 在这一排里显得又长又扁；改成 16 单位高、18 单位宽，比例接近真键盘。
+    let frame = g.rect(3.0, 4.0, 18.0, 16.0);
+    canvas.stroke_rounded_rect(frame, radius_all(g.len(2.5)), w, color);
+    for x in [7.5_f32, 12.0, 16.5] {
+        let (kx, ky) = g.at(x, 10.0);
+        canvas.fill_circle(kx, ky, g.len(1.6), color);
     }
-    canvas.stroke_line(g.at(7.5, 14.5), g.at(16.5, 14.5), w, color);
+    canvas.stroke_line(g.at(8.0, 15.0), g.at(16.0, 15.0), w, color);
 }
 
 pub fn terminal(canvas: &mut Canvas, rect: Rect, color: Color) {
@@ -424,6 +503,9 @@ fn fill_triangle(
         }
     }
 }
+
+/// 折叠箭头墨迹：两条等长笔画组成的窄三角。
+pub const CHEVRON_INK: Ink = Ink::new(12.0, 12.0);
 
 pub fn chevron_dir(
     canvas: &mut Canvas,
@@ -601,6 +683,16 @@ pub fn lock(canvas: &mut Canvas, rect: Rect, color: Color) {
     );
     let (cx, cy) = g.at(12.0, 10.5);
     canvas.stroke_arc(cx, cy, g.len(5.5), w, 180.0, 180.0, color);
+}
+
+/// 人像：头是一个圆，肩是一段向上的弧。账户页与用户入口共用。
+pub fn person(canvas: &mut Canvas, rect: Rect, color: Color) {
+    let g = Grid::new(rect);
+    let w = g.w();
+    let (cx, cy) = g.at(12.0, 8.0);
+    canvas.stroke_arc(cx, cy, g.len(4.0), w, 0.0, 360.0, color);
+    let (sx, sy) = g.at(12.0, 22.5);
+    canvas.stroke_arc(sx, sy, g.len(7.0), w, 180.0, 180.0, color);
 }
 
 pub fn brightness(canvas: &mut Canvas, rect: Rect, color: Color) {
@@ -926,7 +1018,7 @@ pub fn builtin(
         "monitor" => monitor(canvas, rect, color),
         "calendar" => calendar(canvas, rect, color),
         "clipboard" => clipboard(canvas, rect, color),
-        "quick" => panel_tiles(canvas, rect, color),
+        "quick" => quick_toggle(canvas, rect, color),
         "launcher" => launcher(canvas, rect, color),
         "lock" => lock(canvas, rect, color),
         "record" => record(canvas, rect, color),
@@ -975,6 +1067,7 @@ mod tests {
             ("tray_chip", tray_chip),
             ("updates", updates),
             ("panel_tiles", panel_tiles),
+            ("quick_toggle", quick_toggle),
             ("settings", settings),
             ("keyboard", keyboard),
             ("terminal", terminal),
@@ -1011,24 +1104,37 @@ mod tests {
             ("monitor", monitor),
             ("calendar", calendar),
             ("record", record),
+            ("person", person),
         ]
     }
 
-    #[test]
-    fn launcher_glyph_is_not_the_quick_tiles() {
-        // 托盘最后一个是快捷设置的 2×2 磁贴，Dock 里的启动器如果共用同一
-        // 幅图，两个入口在屏幕上会互相冒充。这条测试把「长得不一样」钉住，
-        // 谁再把名字改回 "quick" 就立刻失败。
+    /// 两幅图标在 32px 画布上差异多少像素。
+    fn glyph_diff(a: Glyph, b: Glyph) -> usize {
         let rect = Rect::new(0.0, 0.0, 32.0, 32.0);
         let color = Color::hex("#ffffff");
-        let mut tiles = Canvas::new(32, 32);
-        let mut dots = Canvas::new(32, 32);
-        panel_tiles(&mut tiles, rect, color);
-        launcher(&mut dots, rect, color);
-        let diff = (0..32u32)
+        let mut left = Canvas::new(32, 32);
+        let mut right = Canvas::new(32, 32);
+        a(&mut left, rect, color);
+        b(&mut right, rect, color);
+        (0..32u32)
             .flat_map(|y| (0..32u32).map(move |x| (x, y)))
-            .filter(|(x, y)| tiles.pixel(*x, *y) != dots.pixel(*x, *y))
-            .count();
+            .filter(|(x, y)| left.pixel(*x, *y) != right.pixel(*x, *y))
+            .count()
+    }
+
+    #[test]
+    fn launcher_glyph_is_not_the_quick_toggle() {
+        // 托盘最后一个是快捷设置入口，Dock 里的启动器如果共用同一幅图，
+        // 两个入口在屏幕上会互相冒充。这条测试把「长得不一样」钉住。
+        let diff = glyph_diff(quick_toggle, launcher);
+        assert!(diff > 64, "两个图标只差 {diff} 个像素，远看会认错");
+    }
+
+    #[test]
+    fn quick_entry_is_not_the_start_menu_tiles() {
+        // 开始菜单入口是 2×2 实心磁贴，快捷设置入口如果也是四块方块，
+        // 用户会以为是同一个东西。这条测试钉住两者的轮廓差异。
+        let diff = glyph_diff(quick_toggle, panel_tiles);
         assert!(diff > 64, "两个图标只差 {diff} 个像素，远看会认错");
     }
 
@@ -1153,6 +1259,100 @@ mod tests {
                 "{name} 垂直重心偏移：{center_y}"
             );
         }
+    }
+
+    /// 状态栏上会出现的图标，连同它们在 24 网格里的墨迹外框。
+    fn bar_ink_cases() -> Vec<(&'static str, Ink, Glyph)> {
+        vec![
+            ("battery", BATTERY_INK, |c, r, col| {
+                battery(c, r, 0.8, false, col)
+            }),
+            ("wifi", WIFI_INK, |c, r, col| wifi(c, r, 4, col)),
+            ("network", NETWORK_INK, network),
+            ("volume", VOLUME_INK, |c, r, col| {
+                volume(c, r, 1.0, false, col)
+            }),
+            ("bluetooth", BLUETOOTH_INK, bluetooth),
+            ("keyboard", KEYBOARD_INK, keyboard),
+            ("quick_toggle", QUICK_INK, quick_toggle),
+            ("panel_tiles", TILES_INK, panel_tiles),
+            ("tray_chip", TRAY_CHIP_INK, tray_chip),
+            ("chevron", CHEVRON_INK, |c, r, col| {
+                chevron_dir(c, r, (0.0, 1.0), col)
+            }),
+        ]
+    }
+
+    #[test]
+    fn ink_table_matches_painted_glyphs() {
+        // 墨迹表是排布与居中的唯一依据，登记的数字一旦和真实构图脱节，
+        // 图标就会在状态栏上互相压住或留出空洞。
+        for (name, ink, draw) in bar_ink_cases() {
+            let (min_x, min_y, max_x, max_y) = painted_box(draw);
+            let w = (max_x - min_x) * GRID / 32.0;
+            let h = (max_y - min_y) * GRID / 32.0;
+            assert!(
+                (w - ink.w).abs() < 1.0,
+                "{name} 墨迹宽 {w:.2} 与登记 {:.2} 不符",
+                ink.w
+            );
+            assert!(
+                (h - ink.h).abs() < 1.0,
+                "{name} 墨迹高 {h:.2} 与登记 {:.2} 不符",
+                ink.h
+            );
+        }
+    }
+
+    #[test]
+    fn status_glyphs_share_one_visual_height() {
+        // 用户的要求：正方形图标外框 16×16，长方形图标宽度按比例多一点、
+        // 高度还是 16。16px 外框里墨迹只有 13px，所以统一墨迹高度、实际
+        // 画出来量一遍：整排图标等高，宽度各按自己的构图比例。
+        let target = 13.0;
+        for (name, ink, draw) in bar_ink_cases() {
+            let side = ink.frame(target).ceil();
+            let mut canvas = Canvas::new(side as u32, side as u32);
+            draw(
+                &mut canvas,
+                Rect::new(0.0, 0.0, side, side),
+                Color::hex("#ffffff"),
+            );
+            let (min_x, min_y, max_x, max_y) = box_of(&canvas);
+            let height = max_y - min_y;
+            let width = max_x - min_x;
+            assert!(
+                (height - target).abs() <= 1.5,
+                "{name} 视觉高度 {height} 偏离 {target}"
+            );
+            // 宽度跟着构图比例走：正方形画成方，长方形按自己的比例变宽。
+            // 12–17px 下笔画抗锯齿会带来 1px 上下的抖动，容差留够。
+            let ratio = width / height;
+            let expect = ink.w / ink.h;
+            assert!(
+                (ratio - expect).abs() < 0.2,
+                "{name} 宽高比 {ratio:.2} 与构图 {expect:.2} 不符"
+            );
+        }
+    }
+
+    fn box_of(canvas: &Canvas) -> (f32, f32, f32, f32) {
+        let size = canvas.width() as f32;
+        let mut min_x = size;
+        let mut min_y = size;
+        let mut max_x = 0.0_f32;
+        let mut max_y = 0.0_f32;
+        for y in 0..canvas.height() {
+            for x in 0..canvas.width() {
+                if canvas.pixel(x, y)[3] > 12 {
+                    min_x = min_x.min(x as f32);
+                    min_y = min_y.min(y as f32);
+                    max_x = max_x.max(x as f32 + 1.0);
+                    max_y = max_y.max(y as f32 + 1.0);
+                }
+            }
+        }
+        (min_x, min_y, max_x, max_y)
     }
 
     #[test]

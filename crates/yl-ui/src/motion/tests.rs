@@ -13,6 +13,26 @@ fn radii_all(r: f32) -> Radii {
 }
 
 #[test]
+fn caret_blinks_on_a_one_second_phase() {
+    // 亮一秒、灭一秒：半周期内的任意时刻都不该翻转。
+    assert!(caret_lit(0));
+    assert!(caret_lit(CARET_BLINK_MS - 1));
+    assert!(!caret_lit(CARET_BLINK_MS));
+    assert!(!caret_lit(CARET_BLINK_MS * 2 - 1));
+    assert!(caret_lit(CARET_BLINK_MS * 2));
+}
+
+#[test]
+fn caret_remaining_lands_on_the_flip() {
+    // 下一次唤醒必须落在相位边界上，不能睡过整个周期。
+    assert_eq!(caret_remaining(0), CARET_BLINK_MS as u32);
+    assert_eq!(caret_remaining(400), 600);
+    assert_eq!(caret_remaining(CARET_BLINK_MS), CARET_BLINK_MS as u32);
+    // 边界上不能返回 0，否则主循环会空转。
+    assert!(caret_remaining(CARET_BLINK_MS - 1) >= 1);
+}
+
+#[test]
 fn easing_hits_endpoints() {
     for easing in [
         Easing::Linear,
@@ -432,6 +452,62 @@ fn value_set_jumps_when_motion_is_off() {
     set.sync(&[1.0], now + Duration::from_millis(16));
     assert_eq!(set.value(0), 1.0, "关掉动画后应立刻到位");
     assert!(!set.is_animating());
+}
+
+#[test]
+fn spring_set_eases_in_instead_of_jumping() {
+    let spec = MotionSpec::from_config(&MotionConfig::default());
+    let mut set = SpringSet::new(spec);
+    let start = Instant::now();
+    set.sync(&[1.0], start);
+    assert!(set.is_animating(), "首帧只立目标");
+
+    let mut now = start;
+    let mut first = 0.0;
+    for index in 0..8 {
+        now += Duration::from_millis(16);
+        set.sync(&[1.0], now);
+        if index == 0 {
+            first = set.value(0);
+        }
+    }
+    // 弹簧从静止起步：第一帧不该吃掉太多路程，否则看起来就是「闪过去」。
+    assert!(first > 0.0 && first < 0.2, "起步应平缓：{first}");
+    let middle = set.value(0);
+    assert!(middle > 0.0 && middle < 1.0, "约 130ms 后仍在途中：{middle}");
+
+    for _ in 0..120 {
+        now += Duration::from_millis(16);
+        set.sync(&[1.0], now);
+    }
+    assert_eq!(set.value(0), 1.0, "弹簧应停在目标上");
+    assert!(!set.is_animating(), "停稳后不应再请求帧");
+}
+
+#[test]
+fn spring_set_jumps_when_motion_is_off() {
+    let mut set = SpringSet::new(MotionSpec::still());
+    let now = Instant::now();
+    set.sync(&[1.0], now);
+    assert_eq!(set.value(0), 1.0, "关掉动画后应立刻到位");
+    assert!(!set.is_animating());
+}
+
+#[test]
+fn spring_set_seed_keeps_progress() {
+    let spec = MotionSpec::from_config(&MotionConfig::default());
+    let mut set = SpringSet::new(spec);
+    let start = Instant::now();
+    set.sync(&[1.0], start);
+    let mut now = start;
+    for _ in 0..4 {
+        now += Duration::from_millis(16);
+        set.sync(&[1.0], now);
+    }
+    let progress = set.value(0);
+    set.seed(&[progress]);
+    assert_eq!(set.values(), &[progress], "重播种应保留当前进度");
+    assert!(!set.is_animating(), "重播种后从原处接着走，不重播");
 }
 
 #[test]

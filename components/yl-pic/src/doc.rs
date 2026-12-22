@@ -145,6 +145,33 @@ impl Document {
         self.rebuild();
     }
 
+    /// 拖动中的临时预览：只重算像素，不压撤销点。
+    ///
+    /// 拖动时每一帧都压一次撤销点，撤销栈会被中间值塞满，整条拖动也没法一次
+    /// 撤回；所以拖动期间走这条路径，松手再用 [`Self::commit_adjust`] 记一步。
+    pub fn preview_adjust(&mut self, adjust: Adjust) {
+        self.adjust = adjust.clamped();
+        self.rebuild();
+    }
+
+    /// 提交一次调整，撤销点记成拖动开始前的 `origin`。
+    ///
+    /// 拖动过程中预览已经把 `adjust` 改过很多次了，直接走 [`Self::set_adjust`]
+    /// 要么重复压栈、要么因为「值没变」而一步都不记；这里显式把撤销点钉在
+    /// 起点，整条拖动在撤销栈里始终只是一步。
+    pub fn commit_adjust(&mut self, adjust: Adjust, origin: Adjust) {
+        let adjust = adjust.clamped();
+        if adjust == origin {
+            self.adjust = origin;
+            self.rebuild();
+            return;
+        }
+        self.adjust = origin;
+        self.push_history();
+        self.adjust = adjust;
+        self.rebuild();
+    }
+
     /// 设置裁剪框。传入的框会先与源图像求交。
     pub fn set_crop(&mut self, crop: Option<Crop>) {
         let crop = crop.and_then(|area| {
@@ -377,6 +404,44 @@ mod tests {
         assert_eq!(doc.preview.pixel(0, 0), [0, 0, 0, 255]);
         assert!(doc.can_undo());
         assert!(doc.dirty);
+    }
+
+    #[test]
+    fn preview_adjust_does_not_push_history() {
+        let mut doc = Document::blank();
+        for step in 1..=4 {
+            doc.preview_adjust(Adjust {
+                brightness: step as f32 * 0.1,
+                ..Adjust::default()
+            });
+            assert!(!doc.can_undo(), "拖动中的预览不该压撤销点");
+        }
+        // 预览像素已经按最后一步参数重算过，但撤销栈还是空的。
+        assert_eq!(doc.adjust.brightness, 0.4);
+        assert!(doc.dirty);
+    }
+
+    #[test]
+    fn commit_adjust_records_one_step_from_the_origin() {
+        let mut doc = Document::blank();
+        let origin = Adjust::default();
+        for step in 1..=4 {
+            doc.preview_adjust(Adjust {
+                brightness: step as f32 * 0.1,
+                ..Adjust::default()
+            });
+        }
+        doc.commit_adjust(
+            Adjust {
+                brightness: 0.4,
+                ..Adjust::default()
+            },
+            origin,
+        );
+        assert_eq!(doc.adjust.brightness, 0.4);
+        assert!(doc.undo());
+        assert_eq!(doc.adjust, origin, "撤销应回到拖动之前");
+        assert!(!doc.can_undo());
     }
 
     #[test]

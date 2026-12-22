@@ -102,13 +102,10 @@ enum Command {
     Panel {
         #[arg(value_enum, default_value = "launcher")]
         view: PanelView,
-        /// 浮层右缘距屏幕右缘的距离；与 `--top`、`--screen` 同时给出才贴边
+        /// 被点图标中线的屏幕横坐标；与 `--top`、`--screen` 同时给出才贴边
         #[arg(long)]
-        right: Option<i32>,
-        /// 改成左缘对齐：`--right` 记左缘距屏幕右缘的距离（开始菜单用）
-        #[arg(long)]
-        left: bool,
-        /// 浮层上缘距屏幕顶缘的距离
+        center: Option<i32>,
+        /// 浮层本体上缘距屏幕顶缘的距离（不含投影留白）
         #[arg(long)]
         top: Option<i32>,
         /// 屏幕宽度，用来把浮层夹在屏幕内
@@ -179,8 +176,7 @@ enum WallAction {
     Order { order: String },
     /// 生成一张程序化简约壁纸
     Generate {
-        /// 风格：aurora / dusk / grid / blocks / dune / mist / deepsea /
-        /// rivernight / winter
+        /// 风格：aurora / dusk / dune / mist / deepsea / rivernight
         #[arg(long, default_value = "aurora")]
         style: String,
         /// 尺寸，形如 3840x2160；缺省取当前最大显示器
@@ -429,18 +425,16 @@ fn main() -> anyhow::Result<()> {
         Command::Term { args } => cmd_sys::term(args),
         Command::Panel {
             view,
-            right,
+            center,
             top,
             screen,
-            left,
         } => cmd_state::panel(
             Some(view.as_str().to_string()),
-            right.zip(top).zip(screen).map(|((right, top), screen)| {
+            center.zip(top).zip(screen).map(|((center, top), screen)| {
                 yl_ipc::Anchor {
-                    right,
+                    center,
                     top,
                     screen,
-                    left,
                 }
             }),
         ),

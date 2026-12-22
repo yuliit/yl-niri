@@ -17,6 +17,7 @@ use std::sync::OnceLock;
 
 use yl_core::desktop;
 use yl_core::niri::Window;
+use yl_core::proc::reap;
 
 /// 一屏最多摆多少个图标。再多的运行中应用只保留前几个，避免 Dock 宽到
 /// 把两侧的窗口挤出屏幕。
@@ -108,7 +109,7 @@ const SUITE: &[Suite] = &[
     Suite {
         app_id: "yl-panel",
         name: "启动器",
-        // 不能用 "quick"：托盘最后一个是快捷设置的 2×2 磁贴，同一幅图会让
+        // 不能用 "quick"：托盘最后一个是快捷设置入口，同一幅图会让
         // 两个入口在屏幕上互相冒充。这里用九点阵的专属启动器图标。
         glyph: "launcher",
         args: &["panel", "launcher"],
@@ -226,18 +227,7 @@ pub fn activate(app: &DockApp) -> bool {
 
 /// `yl` 可执行文件的位置：与 Dock 同目录，找不到就交给 PATH。
 fn launcher() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("yl")))
-        .filter(|path| path.is_file())
-        .unwrap_or_else(|| PathBuf::from("yl"))
-}
-
-/// 后台回收子进程，避免留下 `<defunct>`。
-fn reap(mut child: std::process::Child) {
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
+    yl_core::proc::sibling_or_which("yl").unwrap_or_else(|| PathBuf::from("yl"))
 }
 
 /// 窗口 `app_id` 对应的显示名。

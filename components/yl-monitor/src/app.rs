@@ -13,12 +13,13 @@ use std::time::Instant;
 use yl_core::keymap::{self, NamedKey};
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
+use yl_ui::pace;
 use yl_ui::{
     load_config, palette_from, text_engine_for, FeedbackSet, Frame,
-    FrameUpload, MotionSpec, Shape, TextEngine, Tokens, TypeScale,
+    FrameUpload, MotionSpec, Shape, Slide, TextEngine, Tokens, TypeScale,
 };
 use yl_wayland::{
-    App, Event, InputEvent, PointerButton, SurfaceId, WindowOptions,
+    App, Event, InputEvent, PointerButton, SurfaceId,
 };
 
 use crate::layout::{self, Layout};
@@ -29,10 +30,6 @@ use crate::proc::{self, Monitor, Process, Service, SortKey, Startup, Tab};
 pub const WIDTH: u32 = 880;
 pub const HEIGHT: u32 = 660;
 
-/// 无事件时的等待上限，只作兜底。
-const IDLE_WAIT_MS: u32 = 500;
-/// 反馈动画期间的单帧等待上限：约 60fps，收敛后立刻回到阻塞。
-const ANIM_WAIT_MS: u32 = 16;
 /// 采样间隔。进程数据本身按秒级变化，再密只会白烧 CPU。
 const REFRESH_MS: u64 = 1000;
 /// 服务列表的刷新间隔。`systemctl` 是外部进程，比读 `/proc` 贵得多。
@@ -70,16 +67,20 @@ struct MonitorApp {
     services_at: Option<Instant>,
     startups_at: Option<Instant>,
     hover_row: Option<usize>,
-    hover_chip: Option<usize>,
+    hover_sort: Option<usize>,
     hover_tab: Option<usize>,
     hover_close: bool,
     press_row: Option<usize>,
-    press_chip: Option<usize>,
+    press_sort: Option<usize>,
     press_tab: Option<usize>,
     press_close: bool,
     rows_fb: FeedbackSet,
-    chips: FeedbackSet,
+    sort_fb: FeedbackSet,
     tabs_fb: FeedbackSet,
+    /// 页签高亮块的连续下标；切换时用弹簧滑到新位置，与播放器标签同一条曲线。
+    tab_slide: Slide,
+    /// 排序高亮块的连续下标，和页签栏共用同一条弹簧曲线。
+    sort_slide: Slide,
     close: FeedbackSet,
     /// 等待确认的结束请求：PID 与发起时刻。
     pending: Option<(i32, Instant)>,
@@ -125,16 +126,18 @@ impl MonitorApp {
             services_at: None,
             startups_at: None,
             hover_row: None,
-            hover_chip: None,
+            hover_sort: None,
             hover_tab: None,
             hover_close: false,
             press_row: None,
-            press_chip: None,
+            press_sort: None,
             press_tab: None,
             press_close: false,
             rows_fb: FeedbackSet::new(spec),
-            chips: FeedbackSet::new(spec),
+            sort_fb: FeedbackSet::new(spec),
             tabs_fb: FeedbackSet::new(spec),
+            tab_slide: Slide::new(spec),
+            sort_slide: Slide::new(spec),
             close: FeedbackSet::new(spec),
             pending: None,
             message: None,
@@ -164,11 +167,11 @@ impl MonitorApp {
     }
 
     fn layout(&self) -> Layout {
-        let chips = match self.tab {
+        let sort_count = match self.tab {
             Tab::Processes => SortKey::ALL.len(),
             Tab::Services | Tab::Startups => 0,
         };
-        layout::compute(self.size.0 as f32, self.size.1 as f32, chips)
+        layout::compute(self.size.0 as f32, self.size.1 as f32, sort_count)
     }
 
     fn visible(&self) -> usize {
@@ -364,6 +367,7 @@ impl MonitorApp {
         self.press_row = None;
         self.press_tab = None;
         self.rows_fb.clear();
+        self.sort_fb.clear();
         self.tabs_fb.clear();
         self.refresh_list_if_due(Instant::now());
         self.ensure_visible();
@@ -377,13 +381,13 @@ impl MonitorApp {
             self.press_row,
             now,
         );
-        let chip_count = match self.tab {
+        let sort_count = match self.tab {
             Tab::Processes => SortKey::ALL.len(),
             Tab::Services | Tab::Startups => 0,
         };
-        let chips =
-            self.chips
-                .sync(chip_count, self.hover_chip, self.press_chip, now);
+        let sorts =
+            self.sort_fb
+                .sync(sort_count, self.hover_sort, self.press_sort, now);
         let tabs = self.tabs_fb.sync(
             Tab::ALL.len(),
             self.hover_tab,
@@ -396,20 +400,24 @@ impl MonitorApp {
             self.press_close.then_some(0),
             now,
         );
-        rows | chips | tabs | close
+        // 页签高亮块与播放器标签栏共用同一条弹簧曲线：切换时滑过去，不跳过去。
+        let tab = self.tab_slide.sync(self.tab.index() as f32, now);
+        // 排序高亮块走同一条曲线：点 CPU / 内存 / 名称 / PID 时滑块滑过去。
+        let sort = self.sort_slide.sync(self.sort.index() as f32, now);
+        rows | sorts | tabs | close | tab | sort
     }
 
     fn reset_feedback(&mut self) {
         self.hover_row = None;
-        self.hover_chip = None;
+        self.hover_sort = None;
         self.hover_tab = None;
         self.hover_close = false;
         self.press_row = None;
-        self.press_chip = None;
+        self.press_sort = None;
         self.press_tab = None;
         self.press_close = false;
         self.rows_fb.clear();
-        self.chips.clear();
+        self.sort_fb.clear();
         self.tabs_fb.clear();
         self.close.clear();
     }
@@ -418,7 +426,7 @@ impl MonitorApp {
         let layout = self.layout();
         Hit {
             row: layout::row_at(&layout, x, y, self.scroll(), self.list_len()),
-            chip: layout::chip_at(&layout, x, y),
+            sort: layout::sort_at(&layout, x, y),
             tab: layout::tab_at(&layout, x, y),
             close: layout::close_at(&layout, x, y),
         }
@@ -427,11 +435,11 @@ impl MonitorApp {
     fn on_motion(&mut self, x: f64, y: f64) -> bool {
         let hit = self.hit(x as f32, y as f32);
         let changed = self.hover_row != hit.row
-            || self.hover_chip != hit.chip
+            || self.hover_sort != hit.sort
             || self.hover_tab != hit.tab
             || self.hover_close != hit.close;
         self.hover_row = hit.row;
-        self.hover_chip = hit.chip;
+        self.hover_sort = hit.sort;
         self.hover_tab = hit.tab;
         self.hover_close = hit.close;
         changed
@@ -443,14 +451,14 @@ impl MonitorApp {
         }
         let hit = self.hit(x as f32, y as f32);
         self.press_row = hit.row;
-        self.press_chip = hit.chip;
+        self.press_sort = hit.sort;
         self.press_tab = hit.tab;
         self.press_close = hit.close;
     }
 
     fn on_release(&mut self) -> bool {
         self.press_row.take().is_some()
-            | self.press_chip.take().is_some()
+            | self.press_sort.take().is_some()
             | self.press_tab.take().is_some()
             | std::mem::take(&mut self.press_close)
     }
@@ -474,7 +482,7 @@ impl MonitorApp {
                 return self.switch_tab(tab);
             }
         }
-        if let Some(index) = layout::chip_at(&layout, x, y) {
+        if let Some(index) = layout::sort_at(&layout, x, y) {
             if let Some(key) = SortKey::ALL.get(index).copied() {
                 self.sort = key;
                 self.rebuild();
@@ -841,7 +849,7 @@ impl MonitorApp {
         if let Some(wait_list) = wait_list {
             wait = wait.min(wait_list);
         }
-        (wait.max(1).min(IDLE_WAIT_MS as u64)) as u32
+        (wait.max(1).min(pace::IDLE_WAIT_MS as u64)) as u32
     }
 
     fn scene(&self) -> Scene<'_> {
@@ -874,8 +882,10 @@ impl MonitorApp {
             cursor,
             scroll: self.scroll(),
             rows_fb: &self.rows_fb,
-            chips: &self.chips,
+            sort_fb: &self.sort_fb,
             tabs_fb: &self.tabs_fb,
+            tab_slide: self.tab_slide.value(),
+            sort_slide: self.sort_slide.value(),
             close: self.close.get(0),
             focus_search: self.focus_search,
             message: self.message.as_deref(),
@@ -886,7 +896,7 @@ impl MonitorApp {
 
 struct Hit {
     row: Option<usize>,
-    chip: Option<usize>,
+    sort: Option<usize>,
     tab: Option<usize>,
     close: bool,
 }
@@ -924,21 +934,17 @@ fn main_loop() -> Result<(), String> {
 
     loop {
         if surface.is_none() {
-            surface = Some(open_surface(&mut app, sizing.initial())?);
+            surface = Some(app.open_app_window("yl-monitor", "任务管理器", sizing.initial())?);
         }
 
         let feedback_animating = state.sync_feedback(Instant::now());
-        // 反馈动画跟着合成器节拍走：上一帧提交过就等它回报上屏再画下一帧，
-        // 没提交出内容时退回定时器节拍，避免空转。
-        let wait = if dirty {
-            0
-        } else if feedback_animating && committed {
-            app.frame_wait(surface, ANIM_WAIT_MS)
-        } else if feedback_animating {
-            ANIM_WAIT_MS
-        } else {
-            state.wait_ms(Instant::now())
-        };
+        let wait = pace::wait_ms(
+            dirty,
+            feedback_animating,
+            committed,
+            state.wait_ms(Instant::now()),
+            || app.frame_wait(surface, pace::ANIM_WAIT_MS),
+        );
         let events = app.pump(wait).map_err(|error| error.to_string())?;
 
         for request in listener.poll() {
@@ -1089,11 +1095,4 @@ fn main_loop() -> Result<(), String> {
         }
         dirty = false;
     }
-}
-
-fn open_surface(app: &mut App, size: (u32, u32)) -> Result<SurfaceId, String> {
-    let options =
-        WindowOptions::app("yl-monitor", "任务管理器", size.0, size.1);
-    app.create_window(&options)
-        .map_err(|error| error.to_string())
 }

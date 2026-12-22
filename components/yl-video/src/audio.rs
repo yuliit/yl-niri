@@ -156,9 +156,6 @@ fn spawn_chain(
 }
 
 /// 起播失败的诊断信息。
-pub fn describe_error(error: &str) -> String {
-    format!("音频输出不可用：{error}。请确认 pipewire 或 pulseaudio 正在运行")
-}
 
 #[cfg(test)]
 mod tests {
@@ -170,12 +167,6 @@ mod tests {
         assert!(!output.active());
         output.stop();
         assert!(!output.active());
-    }
-
-    #[test]
-    fn describe_error_mentions_service() {
-        let text = describe_error("pw-cat 启动失败");
-        assert!(text.contains("pipewire"));
     }
 
     #[test]

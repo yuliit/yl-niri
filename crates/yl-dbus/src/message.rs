@@ -60,6 +60,17 @@ impl Message {
         }
     }
 
+    /// 针对一次方法调用的应答：回复序号取调用方的序号，目标地址取它的
+    /// `sender`，消息体由调用方给定。
+    ///
+    /// 服务端每应答一次调用都要拼这三样，通知服务与系统托盘曾各写一份。
+    pub fn reply_to(call: &Message, body: Vec<Value>) -> Self {
+        let mut message = Self::method_return(call.serial);
+        message.destination = call.sender.clone();
+        message.body = body;
+        message
+    }
+
     pub fn error(error_name: &str, reply_serial: u32) -> Self {
         Self {
             kind: ERROR,
@@ -82,13 +93,6 @@ impl Message {
     /// 消息体对应的类型签名。
     pub fn signature(&self) -> String {
         self.body.iter().map(Value::signature).collect()
-    }
-
-    /// 是否为发往本对象路径的方法调用。
-    pub fn is_method_call(&self, path: &str, interface: &str) -> bool {
-        self.kind == METHOD_CALL
-            && self.path.as_deref() == Some(path)
-            && self.interface.as_deref() == Some(interface)
     }
 
     /// 编码成线格式字节。

@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use super::MotionSpec;
+use super::{spatial_token, MotionSpec, Spring, Speed};
 
 /// 一组控件的悬停进度。
 ///
@@ -160,6 +160,17 @@ impl ValueSet {
         self.values.copy_from_slice(&self.targets);
     }
 
+    /// 用一批当前值重新播种，并把时间基准清零。
+    ///
+    /// 动效配置变化后进度集要按新曲线重建，但「当前滑到哪了」这个状态仍然
+    /// 有效：播种后第一次 [`Self::sync`] 的 `dt` 为 0，值停在原处，之后接着
+    /// 向新目标过渡，而不是从 0 重新滑一遍（那看起来就是闪一下）。
+    pub fn seed(&mut self, values: &[f32]) {
+        self.values.clear();
+        self.values.extend_from_slice(values);
+        self.last = None;
+    }
+
     /// 清空全部槽位。
     pub fn clear(&mut self) {
         self.values.clear();
@@ -171,6 +182,123 @@ impl ValueSet {
 impl std::fmt::Debug for ValueSet {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ValueSet")
+            .field("slots", &self.values.len())
+            .field("animating", &self.is_animating())
+            .finish()
+    }
+}
+
+/// 一组连续量的弹簧过渡：每个槽位用自己的弹簧从当前值走到目标值。
+///
+/// 与 [`ValueSet`] 的指数平滑不同，弹簧从静止起步：第一帧只走几个百分点，
+/// 随后加速、再收尾，整段是「滑过去」的弧线；指数平滑起步那一帧就吃掉三成
+/// 路程，开关这种「位移只有几十像素、快慢一眼就能看出来」的小控件会显得冲。
+/// 刚度与阻尼取自 M3 空间弹簧令牌，`Expressive` 方案下自动换成更松的一组。
+pub struct SpringSet {
+    springs: Vec<Spring>,
+    values: Vec<f32>,
+    targets: Vec<f32>,
+    spec: MotionSpec,
+    /// 上一帧时间；`None` 表示还没推进过。
+    last: Option<Instant>,
+}
+
+impl SpringSet {
+    pub fn new(spec: MotionSpec) -> Self {
+        Self {
+            springs: Vec::new(),
+            values: Vec::new(),
+            targets: Vec::new(),
+            spec,
+            last: None,
+        }
+    }
+
+    /// 第 `index` 个槽位的当前值。
+    pub fn value(&self, index: usize) -> f32 {
+        self.values.get(index).copied().unwrap_or(0.0)
+    }
+
+    /// 全部当前值，按槽位下标索引。
+    pub fn values(&self) -> &[f32] {
+        &self.values
+    }
+
+    /// 同步目标并推进一帧，返回是否还有过渡在跑。
+    ///
+    /// 换目标时只改弹簧的终点，速度不归零，因此连点两下开关也是从半路折返
+    /// 回去，不会先跳回起点再走。
+    pub fn sync(&mut self, targets: &[f32], now: Instant) -> bool {
+        if self.springs.len() != targets.len() {
+            let token = spatial_token(self.spec.scheme, Speed::Default);
+            self.springs.resize(
+                targets.len(),
+                Spring::new(token.stiffness, token.damping, 0.0),
+            );
+            self.values.resize(targets.len(), 0.0);
+            self.targets.resize(targets.len(), 0.0);
+        }
+        let dt = match self.last {
+            Some(last) => now.saturating_duration_since(last).as_secs_f32(),
+            None => 0.0,
+        };
+        self.last = Some(now);
+        for (index, target) in targets.iter().enumerate() {
+            self.targets[index] = *target;
+            if !self.spec.animated {
+                self.springs[index].snap_to(*target);
+            } else {
+                self.springs[index].set_target(*target);
+                self.springs[index].step(dt);
+            }
+            self.values[index] = self.springs[index].value();
+        }
+        self.is_animating()
+    }
+
+    /// 有没有槽位还没走到目标值。
+    pub fn is_animating(&self) -> bool {
+        self.spec.animated && self.springs.iter().any(|s| !s.is_settled())
+    }
+
+    /// 立刻收敛到目标值。
+    pub fn settle(&mut self) {
+        for (spring, target) in self.springs.iter_mut().zip(&self.targets) {
+            spring.snap_to(*target);
+        }
+        self.values.clear();
+        self.values.extend_from_slice(&self.targets);
+    }
+
+    /// 用一批当前值重新播种，并把时间基准清零。
+    ///
+    /// 与 [`ValueSet::seed`] 同一用途：动效配置变了要按新曲线重建，但「当前
+    /// 滑到哪了」仍然有效，重建后从原处接着走到新目标，而不是从 0 重滑一遍。
+    pub fn seed(&mut self, values: &[f32]) {
+        self.springs.clear();
+        let token = spatial_token(self.spec.scheme, Speed::Default);
+        self.springs.extend(values.iter().map(|value| {
+            Spring::settled(token.stiffness, token.damping, *value)
+        }));
+        self.values.clear();
+        self.values.extend_from_slice(values);
+        self.targets.clear();
+        self.targets.extend_from_slice(values);
+        self.last = None;
+    }
+
+    /// 清空全部槽位。
+    pub fn clear(&mut self) {
+        self.springs.clear();
+        self.values.clear();
+        self.targets.clear();
+        self.last = None;
+    }
+}
+
+impl std::fmt::Debug for SpringSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpringSet")
             .field("slots", &self.values.len())
             .field("animating", &self.is_animating())
             .finish()

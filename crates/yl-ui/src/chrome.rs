@@ -11,12 +11,36 @@ use crate::geom::Rect;
 use crate::icon;
 use crate::motion::Feedback;
 use crate::paint::Canvas;
-use crate::style::{Shape, Spacing, Tokens, TypeScale};
+use crate::style::{Shape, Spacing, Tokens, TypeRole, TypeScale};
 use crate::text::TextEngine;
 use crate::widget::icon_button_feedback;
 
 /// 关闭按钮的最小命中边长。视觉尺寸可以更小，但可点区域不应小于这个值。
 pub const CLOSE_HIT: f32 = 44.0;
+
+/// 关闭按钮的命中测试：把按钮矩形撑到 [`CLOSE_HIT`] 的最小可点尺寸。
+///
+/// 关闭按钮视觉上只有 32px，直接按视觉矩形判定会「看着点中了却关不掉」。
+/// 各组件都拿这一份判定，别处再自己算一次很容易把撑开量写错。
+pub fn hits_close(rect: Rect, x: f32, y: f32) -> bool {
+    let grow = ((CLOSE_HIT - rect.w) * 0.5).max(0.0);
+    rect.expand(grow).contains(x, y)
+}
+
+/// 关闭按钮的视觉边长：全桌面只有这一档，所有窗口的关闭按钮同样大。
+pub const CLOSE_SIZE: f32 = 32.0;
+
+/// 页头内边距：所有组件的页头都取这一档，标题与关闭按钮到窗边的距离一致。
+pub const PAD: f32 = 16.0;
+
+/// 标题左侧图标的边长。所有组件的标题栏都按这一档画图标。
+pub const TITLE_ICON: f32 = 20.0;
+
+/// 图标与标题之间的间隔。
+pub const TITLE_ICON_GAP: f32 = 12.0;
+
+/// 标题与副标题之间的间隔。
+pub const SUBTITLE_GAP: f32 = 10.0;
 
 /// 外壳的几何参数。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,29 +60,20 @@ pub struct ChromeSpec {
 }
 
 impl ChromeSpec {
-    /// 按间距与字号令牌推导一套默认外壳尺寸。
+    /// 按间距令牌推导一套默认外壳尺寸。
     ///
-    /// 页头高度取「上下各一个 md 内边距 + 两行文字」，随字号自动长高，避免
-    /// 大字号主题下标题被裁。
-    pub fn new(spacing: &Spacing, scale: &TypeScale) -> Self {
-        let title_h = scale.line_height(scale.title, true);
-        let subtitle_h = scale.line_height(scale.subtitle, false);
-        let content_h = (title_h + subtitle_h).ceil();
+    /// 页头高度固定取工具栏那一档（[`Spacing::toolbar`]），不再按「两行文字」
+    /// 推导——设置页曾因此长到 72、终端长到 84，同一套界面里三种顶栏高度。
+    /// 标题只占一行，字号统一用 `title`，高度自然只随间距刻度变。
+    pub fn new(spacing: &Spacing, _scale: &TypeScale) -> Self {
         Self {
-            title_height: (content_h + spacing.md * 2.0)
-                .max(spacing.xxl + spacing.md),
-            pad: spacing.md,
+            title_height: spacing.toolbar(),
+            pad: PAD,
             title_inset: 0.0,
-            close_size: spacing.xl,
+            close_size: CLOSE_SIZE,
             right_inset: 0.0,
             divider: true,
         }
-    }
-
-    /// 覆盖标题左边距（侧栏布局用）。
-    pub fn with_inset(mut self, inset: f32) -> Self {
-        self.title_inset = inset.max(0.0);
-        self
     }
 
     /// 覆盖标题区右侧预留宽度（页头右侧有标签、工具栏时用）。
@@ -141,6 +156,9 @@ impl Chrome {
 /// 外壳的绘制参数。
 pub struct ChromeScene<'a> {
     pub title: &'a str,
+    /// 标题左侧的组件图标，取 [`icon::builtin`] 的名字（`settings` / `terminal` 等）。
+    pub icon: Option<&'a str>,
+    /// 标题同一行右侧的补充信息（文件路径、播放状态等）。
     pub subtitle: Option<&'a str>,
     /// 关闭按钮的反馈进度；还没接入平滑驱动的组件传 [`Feedback::from_hover`]。
     pub close: Feedback,
@@ -149,7 +167,11 @@ pub struct ChromeScene<'a> {
     pub scale: &'a TypeScale,
 }
 
-/// 画页头：底色、分隔线、标题 / 副标题、关闭按钮。
+/// 画页头：底色、分隔线、图标 + 标题（+ 补充信息）、关闭按钮。
+///
+/// 所有组件共用同一版式：左侧图标紧接标题，右侧只有一个关闭按钮。
+/// 标题固定用 `title` 字号，副标题缩到 `label_small` 跟在标题后面——
+/// 信息不丢，但顶栏永远只有一行高。
 ///
 /// 返回关闭按钮的图标内容区，便于组件在需要时叠加额外图元。
 pub fn draw(
@@ -173,47 +195,56 @@ pub fn draw(
     }
 
     let area = chrome.title_rect();
-    let title_size = if scene.subtitle.is_some() {
-        scene.scale.title
-    } else {
-        scene.scale.display
-    };
-    let title_h = scene.scale.line_height(title_size, true);
+    let title_size = scene.scale.role(TypeRole::WindowTitle);
+    let sub_size = scene.scale.role(TypeRole::BodySmall);
+    let baseline = area.center_y()
+        + (text.ascent(title_size) - text.descent(title_size)) * 0.5;
 
-    if let Some(subtitle) = scene.subtitle {
-        let total =
-            title_h + scene.scale.line_height(scene.scale.subtitle, false);
-        let top = area.center_y() - total * 0.5;
-        let title_rect = Rect::new(area.x, top, area.w, title_h);
-        text.draw_ellipsized(
+    let mut left = area.x;
+    if let Some(name) = scene.icon {
+        let side = TITLE_ICON.min(area.h).max(0.0);
+        let icon_rect =
+            Rect::new(left, area.center_y() - side * 0.5, side, side);
+        // 名字没对上内置图标时保留标题位置，不会出现图标位空缺的半截缩进。
+        if icon::builtin(canvas, icon_rect, name, t.on_surface) {
+            left = icon_rect.right() + TITLE_ICON_GAP;
+        }
+    }
+
+    let right = area.right();
+    // 副标题最多占一半宽：标题再长也总有一半位置，不会整段消失。
+    let fitted_sub = scene.subtitle.and_then(|subtitle| {
+        let fitted =
+            text.ellipsize(subtitle, ((right - left) * 0.5).max(0.0), sub_size);
+        (!fitted.is_empty()).then_some(fitted)
+    });
+    let sub_w = fitted_sub
+        .as_ref()
+        .map(|subtitle| text.measure(subtitle, sub_size))
+        .unwrap_or(0.0);
+    let title_budget = (right
+        - left
+        - if sub_w > 0.0 { sub_w + SUBTITLE_GAP } else { 0.0 })
+    .max(0.0);
+    let fitted_title = text.ellipsize(scene.title, title_budget, title_size);
+    let title_w = text.measure(&fitted_title, title_size);
+    text.draw(
+        canvas,
+        &fitted_title,
+        left,
+        baseline,
+        title_size,
+        t.on_surface,
+    );
+    if let Some(subtitle) = fitted_sub {
+        let x = left + title_w + SUBTITLE_GAP;
+        text.draw(
             canvas,
-            scene.title,
-            title_rect,
-            title_size,
-            t.on_surface,
-        );
-        let sub_rect = Rect::new(
-            area.x,
-            title_rect.bottom(),
-            area.w,
-            scene.scale.line_height(scene.scale.subtitle, false),
-        );
-        text.draw_ellipsized(
-            canvas,
-            subtitle,
-            sub_rect,
-            scene.scale.subtitle,
+            &subtitle,
+            x,
+            baseline,
+            sub_size,
             t.on_surface_variant,
-        );
-    } else {
-        let title_rect =
-            Rect::new(area.x, area.center_y() - title_h * 0.5, area.w, title_h);
-        text.draw_ellipsized(
-            canvas,
-            scene.title,
-            title_rect,
-            title_size,
-            t.on_surface,
         );
     }
 

@@ -165,10 +165,8 @@ mod unix_impl {
         pub fn spawn(component: Component) -> Self {
             let (tx, rx) = mpsc::channel();
             let mut wake = None;
-            match UnixStream::pair() {
+            match yl_core::wake::pair() {
                 Ok((reader, writer)) => {
-                    // 读端必须非阻塞，否则唤醒后清空管道会卡住主循环。
-                    let _ = reader.set_nonblocking(true);
                     match Server::bind_component(component) {
                         Ok(server) => {
                             std::thread::spawn(move || {

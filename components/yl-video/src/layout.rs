@@ -2,7 +2,7 @@
 //!
 //! 所有矩形都由窗口尺寸推导，命中检测只读几何、不碰播放状态，方便单测。
 
-use yl_ui::{Rect, Spacing};
+use yl_ui::{chrome, Rect, Spacing};
 
 /// 顶栏高度：与其它组件共用同一档工具栏高度。
 pub const TOP_H: f32 = Spacing::standard().toolbar();
@@ -12,12 +12,10 @@ pub const BAR_HEIGHT: f32 = 88.0;
 pub const BAR_MIN: f32 = Spacing::standard().toolbar();
 /// 内容左右留白，取自统一间距刻度。
 pub const PAD: f32 = Spacing::standard().pad();
-/// 关闭按钮最小命中边长。
-pub const CLOSE_HIT: f32 = 44.0;
 /// 顶栏左右留白，与 [`yl_ui::chrome`] 的外壳默认值保持一致。
-pub const CHROME_PAD: f32 = Spacing::standard().pad();
+pub const CHROME_PAD: f32 = yl_ui::chrome::PAD;
 /// 顶栏关闭按钮视觉边长，同样与外壳默认值一致。
-pub const CHROME_CLOSE: f32 = Spacing::standard().xl;
+pub const CHROME_CLOSE: f32 = yl_ui::chrome::CLOSE_SIZE;
 /// 缩放方式切换按钮的宽度与高度。
 pub const FIT_W: f32 = 84.0;
 pub const FIT_H: f32 = 24.0;
@@ -134,8 +132,7 @@ pub fn compute(width: f32, height: f32) -> Layout {
 
 /// 命中关闭按钮（含外扩命中区）。
 pub fn close_at(layout: &Layout, x: f32, y: f32) -> bool {
-    let grow = ((CLOSE_HIT - layout.close.w) * 0.5).max(0.0);
-    layout.close.expand(grow).contains(x, y)
+    chrome::hits_close(layout.close, x, y)
 }
 
 /// 是否落在可拖动的顶栏上：页头内、且不在关闭按钮上。
