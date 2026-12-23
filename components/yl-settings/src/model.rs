@@ -87,24 +87,12 @@ pub struct Page {
 }
 
 /// 画廊里可选的内置风格，顺序与 `wallgen::Style::ALL` 一致。
-pub static STYLE_OPTIONS: [&str; 6] = [
-    "aurora",
-    "dusk",
-    "dune",
-    "mist",
-    "deepsea",
-    "rivernight",
-];
+pub static STYLE_OPTIONS: [&str; 6] =
+    ["aurora", "dusk", "dune", "mist", "beach", "rivernight"];
 
 /// 画廊磁贴上的中文名，与 [`STYLE_OPTIONS`] 一一对应。
-pub static STYLE_LABELS: [&str; 6] = [
-    "极光",
-    "暮色",
-    "沙丘",
-    "雾林",
-    "深海",
-    "月河",
-];
+pub static STYLE_LABELS: [&str; 6] =
+    ["极光", "暮色", "沙丘", "雾林", "沙滩", "月河"];
 
 /// 画廊里某张缩略图对应的配置字面量。
 pub fn style_option(index: usize) -> Option<&'static str> {
@@ -113,9 +101,10 @@ pub fn style_option(index: usize) -> Option<&'static str> {
 
 /// 当前配置里的风格在画廊里的下标；`"none"` 或非法值返回 `None`。
 pub fn style_index(style: &str) -> Option<usize> {
-    STYLE_OPTIONS
-        .iter()
-        .position(|option| *option == style.trim())
+    let style = style.trim();
+    // 旧配置里存的是 `deepsea`，迁移到新的 `beach` 字面量。
+    let style = if style == "deepsea" { "beach" } else { style };
+    STYLE_OPTIONS.iter().position(|option| *option == style)
 }
 
 /// 读出来的值。
@@ -202,8 +191,7 @@ pub fn read(text: &str, row: &Row) -> Value {
         Kind::Key => {
             let bind = raw
                 .or_else(|| {
-                    yl_core::config::default_bind(row.key)
-                        .map(str::to_string)
+                    yl_core::config::default_bind(row.key).map(str::to_string)
                 })
                 .unwrap_or_default();
             Value::Text(bind)
@@ -304,7 +292,7 @@ pub static PAGES: &[Page] = &[
         id: "appearance",
         title: "外观",
         icon: PageIcon::Theme,
-        hint: "主题模式、配色与色彩浓度",
+        hint: "主题模式、配色、材质与透明度",
         rows: &[
             Row {
                 section: "theme",
@@ -353,6 +341,28 @@ pub static PAGES: &[Page] = &[
                     min: 0.04,
                     max: 0.45,
                     step: 0.01,
+                    decimals: 2,
+                },
+            },
+            Row {
+                section: "bar",
+                key: "surface",
+                label: "材质",
+                hint: "玻璃：半透明容器色；色调：升一档色调；实心：纯色。三档都受下面的透明度控制",
+                kind: Kind::Choice {
+                    options: &["glass", "tonal", "solid"],
+                    labels: &["玻璃", "色调", "实心"],
+                },
+            },
+            Row {
+                section: "bar",
+                key: "bar_alpha",
+                label: "全局透明度",
+                hint: "所有窗口、栏、浮层与 Dock 共用；0 全透、1 不透明",
+                kind: Kind::Float {
+                    min: 0.0,
+                    max: 1.0,
+                    step: 0.02,
                     decimals: 2,
                 },
             },
@@ -602,18 +612,6 @@ pub static PAGES: &[Page] = &[
             },
             Row {
                 section: "bar",
-                key: "bar_alpha",
-                label: "栏透明度",
-                hint: "1.0 为完全不透明",
-                kind: Kind::Float {
-                    min: 0.0,
-                    max: 1.0,
-                    step: 0.02,
-                    decimals: 2,
-                },
-            },
-            Row {
-                section: "bar",
                 key: "clock_seconds",
                 label: "时钟显示秒",
                 hint: "关闭后只显示到分钟",
@@ -623,7 +621,14 @@ pub static PAGES: &[Page] = &[
                 section: "bar",
                 key: "clock_date",
                 label: "时钟显示日期",
-                hint: "在时间左侧显示月日与星期",
+                hint: "在时间左侧显示 12/22",
+                kind: Kind::Toggle,
+            },
+            Row {
+                section: "bar",
+                key: "weather",
+                label: "显示天气",
+                hint: "在时间右侧显示天气图标与气温，需要联网",
                 kind: Kind::Toggle,
             },
             // 下面两行读的是同一个 `bar.dock`：开关只管「开 / 关」，
@@ -1446,7 +1451,11 @@ mod search_tests {
         for (index, count) in seen.iter().enumerate() {
             // 账户页只从侧栏顶部头像进入，不在菜单里重复出现。
             let expected = usize::from(PAGES[index].id != "user");
-            assert_eq!(*count, expected, "{} 的侧栏条目数不对", PAGES[index].id);
+            assert_eq!(
+                *count, expected,
+                "{} 的侧栏条目数不对",
+                PAGES[index].id
+            );
         }
     }
 

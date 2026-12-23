@@ -33,31 +33,7 @@ impl Output {
     ) -> Result<(), String> {
         self.stop();
         let volume = format!("{:.2}", volume.clamp(0.0, 1.0));
-        let rate = RATE.to_string();
-        let channels = CHANNELS.to_string();
-
-        let attempts: [(&str, Vec<String>); 2] = [
-            (
-                "pw-cat",
-                vec![
-                    String::from("--playback"),
-                    String::from("--raw"),
-                    String::from("--format=f32"),
-                    format!("--rate={rate}"),
-                    format!("--channels={channels}"),
-                    String::from("-"),
-                ],
-            ),
-            (
-                "paplay",
-                vec![
-                    String::from("--raw"),
-                    String::from("--format=float32le"),
-                    format!("--rate={rate}"),
-                    format!("--channels={channels}"),
-                ],
-            ),
-        ];
+        let attempts = yl_core::audio::raw_pcm_players(RATE, CHANNELS);
 
         let mut last_error = String::from("没有可用的音频输出程序");
         for (program, args) in attempts {
@@ -154,8 +130,6 @@ fn spawn_chain(
         }
     }
 }
-
-/// 起播失败的诊断信息。
 
 #[cfg(test)]
 mod tests {

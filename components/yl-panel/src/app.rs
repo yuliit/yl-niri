@@ -10,7 +10,8 @@ use yl_ipc::transport::{dismiss, Listener};
 use yl_ipc::{Anchor, Component, ComponentRequest, Request, Response};
 use yl_ui::{
     caret_lit, hit, load_bar, text_engine_for, DrawerTransition, FeedbackSet,
-    Frame, FrameUpload, MotionSpec, Shape, TextEngine, Tokens, ValueSet,
+    Frame, FrameUpload, Material, MotionSpec, Shape, TextEngine, Tokens,
+    ValueSet,
 };
 use yl_wayland::{
     App, Event, InputEvent, Keyboard, LayerOptions, PointerButton, SurfaceId,
@@ -239,7 +240,8 @@ struct StatusTask {
 
 impl PanelApp {
     fn new(bar: BarFile) -> Self {
-        let tokens = Tokens::from_bar(&bar.colors);
+        let tokens = Tokens::from_bar(&bar.colors)
+            .with_material(&Material::from_bar(&bar));
         let today = local_today();
         let entries = load_entries();
         let mut panel = Panel::new(today);
@@ -278,7 +280,8 @@ impl PanelApp {
     /// 重新读取派生配置与应用索引。
     fn reload(&mut self) {
         self.bar = load_bar();
-        self.tokens = Tokens::from_bar(&self.bar.colors);
+        self.tokens = Tokens::from_bar(&self.bar.colors)
+            .with_material(&Material::from_bar(&self.bar));
         self.entries = load_entries();
         self.panel.refilter(&self.entries);
         // 应用目录变了，开始菜单的固定区与结果都要按新索引重算：
@@ -1958,6 +1961,11 @@ fn main_loop() -> Result<(), String> {
         if was_visible && !state.visible {
             state.refresh_audio();
         }
+        // 进退场要通知状态栏：它看不到这块表面的抽屉动画，靠这条消息才能
+        // 把被挂载的那块岛屿跟着收成实心，收起后再放回玻璃。
+        if was_visible != state.visible {
+            notify_bar_attach(state.visible, state.anchor);
+        }
         was_visible = state.visible;
         // 说明行到点自动消失；可见时的 200ms 兜底唤醒足够让它及时清掉。
         dirty |= state.expire_notice(now);
@@ -2044,6 +2052,8 @@ fn main_loop() -> Result<(), String> {
                     dirty = true;
                 }
                 ComponentRequest::Quit => return Ok(()),
+                // 附着状态是面板发给状态栏的，自己收到时没有含义。
+                ComponentRequest::Attach { .. } => {}
                 ComponentRequest::Ping => {}
             }
         }
@@ -2204,8 +2214,13 @@ fn main_loop() -> Result<(), String> {
                 wanted,
                 state.anchor
             ));
-            let created =
-                create_layer(&mut app, &state.bar, wanted, state.anchor, keyboard)?;
+            let created = create_layer(
+                &mut app,
+                &state.bar,
+                wanted,
+                state.anchor,
+                keyboard,
+            )?;
             trace(format!("表面已建好：{created}"));
             surface = Some(created);
             // 新表面要重新等合成器把键盘焦点交过来。
@@ -2240,15 +2255,18 @@ fn main_loop() -> Result<(), String> {
         let width = frame.canvas.width();
         let height = frame.canvas.height();
         // 脏区为空说明这一帧与上一帧完全一致：不提交，合成器那边什么都不做。
-        let area = upload.update(&frame.canvas);
+        // 只把真正变化的那几行转成预乘像素，直接写进共享内存。
+        let area = upload.dirty(&frame.canvas);
         committed = area.is_some();
         if let Some(area) = area {
-            app.commit_frame_incremental(
+            app.commit_frame_direct(
                 id,
-                upload.pixels(),
                 width,
                 height,
                 area.to_area(),
+                |dst, stride, full| {
+                    upload.paint(&frame.canvas, dst, stride, area, full);
+                },
             )
             .map_err(|error| error.to_string())?;
         }
@@ -2337,13 +2355,15 @@ fn parse_args(args: Vec<String>) -> (Option<String>, Option<Anchor>) {
             _ => {}
         }
     }
-    let anchor = center.zip(top).zip(screen).map(|((center, top), screen)| {
-        Anchor {
-            center,
-            top,
-            screen,
-        }
-    });
+    let anchor =
+        center
+            .zip(top)
+            .zip(screen)
+            .map(|((center, top), screen)| Anchor {
+                center,
+                top,
+                screen,
+            });
     (view, anchor)
 }
 
@@ -2367,6 +2387,19 @@ fn trace(message: impl std::fmt::Display) {
         "[yl-panel][trace {:>7.1}ms] {message}",
         elapsed.as_secs_f64() * 1000.0
     );
+}
+
+/// 把面板的进退场告诉状态栏。
+///
+/// 状态栏看不到另一块表面上的抽屉动画，只能靠这条消息决定什么时候把被
+/// 挂载的那块岛屿收成实心。状态栏没在跑时这条消息没有意义，失败就当没有。
+fn notify_bar_attach(attached: bool, anchor: Option<Anchor>) {
+    let request = ComponentRequest::Attach { attached, anchor };
+    if let Err(error) =
+        yl_ipc::transport::send_component_now(Component::Bar, &request)
+    {
+        trace(format!("附着状态没能送到状态栏：{error}"));
+    }
 }
 
 /// 把这次启动的视图转交给已经在跑的实例；返回是否交接成功。
@@ -2702,12 +2735,34 @@ mod tests {
     }
 
     #[test]
+    fn start_menu_surfaces_follow_the_global_alpha() {
+        // 面板底板是抽屉层，内层卡片、搜索框与选中胶囊必须跟着同一个透明度
+        // 变淡：它们曾经直接吃令牌原色，滑轨压到 0.4 时整块菜单还是实心的。
+        let mut bar = load_bar();
+        bar.bar_alpha = 0.4;
+        let app = PanelApp::new(bar);
+        let window = (0.4_f64 * 255.0).round() as u8;
+        assert_eq!(app.tokens.window.a, window);
+        for surface in [
+            app.tokens.surface_low,
+            app.tokens.surface_container,
+            app.tokens.surface_high,
+            app.tokens.surface_highest,
+            app.tokens.primary_container,
+        ] {
+            assert!(surface.a < window, "内层表面必须比窗口薄：{surface:?}");
+            assert!(surface.a > 0, "内层表面不能薄到看不见：{surface:?}");
+        }
+    }
+
+    #[test]
     fn args_carry_view_and_anchor() {
-        let args =
-            ["quick", "--center", "960", "--top", "48", "--screen", "1920"]
-                .iter()
-                .map(|value| value.to_string())
-                .collect();
+        let args = [
+            "quick", "--center", "960", "--top", "48", "--screen", "1920",
+        ]
+        .iter()
+        .map(|value| value.to_string())
+        .collect();
         let (view, anchor) = parse_args(args);
         assert_eq!(view.as_deref(), Some("quick"));
         assert_eq!(

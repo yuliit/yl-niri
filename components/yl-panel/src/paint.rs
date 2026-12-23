@@ -10,8 +10,8 @@ use yl_core::generated::BarFile;
 use yl_ui::geom::Rect;
 use yl_ui::{
     hit, icon, radius_all, widget, Canvas, Color, DrawerTransition,
-    FeedbackSet, Frame, Shape, TextEngine, Tokens, TypeRole, TypeScale,
-    WidgetState,
+    FeedbackSet, Frame, Material, Shape, TextEngine, Tokens, TypeRole,
+    TypeScale, WidgetState,
 };
 
 use crate::desktop::AppEntry;
@@ -89,13 +89,15 @@ fn draw_content(
         layout::WIDTH as f32,
         (layout::height(panel) as f32) - layout::SHADOW_TOP - layout::SHADOW,
     );
+    // 面板底板比栏厚一档：颜色与透明度都由材质层给出，与状态栏同源，
+    // 于是面板看起来是栏的加厚版本，而不是另一套 UI。
     widget::floating(
         canvas,
         bounds,
-        widget::RADIUS,
+        widget::radius(bounds.w, bounds.h),
         tokens,
         3,
-        tokens.surface,
+        Material::from_bar(bar).drawer(tokens),
     );
 
     match panel.view {
@@ -444,8 +446,8 @@ fn draw_search(
     caret_on: bool,
 ) {
     // 搜索框是面板里唯一的主操作，走 M3 search bar 的填充容器，靠色调差
-    // 浮在面板之上，聚焦时叠一层主色状态层。圆角固定 16dp，与设置、文件
-    // 管理器的搜索框同一档，整桌面的输入框才是一套。
+    // 浮在面板之上，聚焦时叠一层主色状态层。圆角固定走控件层的统一圆角，
+    // 与设置、文件管理器的搜索框同一档，整桌面的输入框才是一套。
     let field = widget::search_field(canvas, rect, tokens, true);
 
     // 放大镜固定贴左边，文字从图标右侧起排
@@ -1115,10 +1117,10 @@ fn draw_start_footer(
 
     // 电源按钮：菜单展开时用主色容器标出「已经点开了」，再点一次收起。
     if power_open {
-        canvas.fill_circle(
-            power.center_x(),
-            power.center_y(),
-            power.w.min(power.h) * 0.5,
+        // 底片是圆角方块，与悬停状态层、其它按钮同一种曲率。
+        canvas.fill_rounded_rect(
+            power,
+            radius_all(widget::icon_layer_radius(power.w.min(power.h))),
             tokens.primary_container,
         );
         icon::power(canvas, power.shrink(7.0), tokens.on_primary_container);
@@ -1154,13 +1156,13 @@ fn draw_calendar(
         tokens.on_surface,
     );
     let (prev, next) = layout::cal_buttons();
-    let radii = radius_all(widget::RADIUS.min(prev.h * 0.5));
+    let radii = radius_all(widget::radius(prev.w, prev.h));
     for (index, (rect, dir)) in [(prev, (-1.0, 0.0)), (next, (1.0, 0.0))]
         .into_iter()
         .enumerate()
     {
-        // 翻页按钮做成胶囊，和面板里的其它圆角控件同一套形状语言；
-        // 悬停 / 按下按反馈进度叠状态层，整块胶囊一起亮而不是只亮图标。
+        // 翻页按钮和面板里的其它圆角控件同一套形状语言；
+        // 悬停 / 按下按反馈进度叠状态层，整块一起亮而不是只亮图标。
         canvas.fill_rounded_rect(rect, radii, tokens.surface_high);
         widget::feedback_overlay_faded(
             canvas,
@@ -1984,7 +1986,7 @@ fn draw_net_form_head(
     iface: Option<&Interface>,
 ) {
     let rect = layout::net_form_head();
-    let radii = radius_all(widget::RADIUS);
+    let radii = radius_all(widget::radius(rect.w, rect.h));
     canvas.fill_rounded_rect(rect, radii, tokens.surface_container);
     canvas.stroke_rounded_rect(
         rect,
@@ -2077,10 +2079,10 @@ fn draw_net_segment(
     let active = edit.mode_index();
     widget::segmented(canvas, seg, 2, active, tokens, &shape);
     if focused {
-        // 焦点环内缩一个线宽，让 2dp 描边完整落在胶囊内侧。
+        // 焦点环内缩一个线宽，让 2dp 描边完整落在控件内侧。
         canvas.stroke_rounded_rect(
             seg.shrink(1.0),
-            radius_all(widget::RADIUS.min(seg.h * 0.5)),
+            radius_all(widget::radius(seg.w, seg.h)),
             2.0,
             tokens.primary,
         );
@@ -2349,7 +2351,8 @@ pub fn hit_test(panel: &Panel, _shape: Shape, x: f32, y: f32) -> Click {
                 layout::result_rows(panel.hits.len(), panel.launcher.scroll);
             for (index, row) in rows.iter().enumerate() {
                 // 半行滚动时首尾两行会露到列表区外面，和绘制一样只认区内部分。
-                if inside(row.intersect(area), widget::RADIUS) {
+                let part = row.intersect(area);
+                if inside(part, widget::radius_rect(part)) {
                     return Click::Row(index);
                 }
             }
@@ -2357,18 +2360,17 @@ pub fn hit_test(panel: &Panel, _shape: Shape, x: f32, y: f32) -> Click {
         }
         View::Calendar => {
             let (prev, next) = layout::cal_buttons();
-            let radius = widget::RADIUS.min(prev.h * 0.5);
-            if inside(prev, radius) {
+            if inside(prev, widget::radius_rect(prev)) {
                 return Click::PrevMonth;
             }
-            if inside(next, radius) {
+            if inside(next, widget::radius_rect(next)) {
                 return Click::NextMonth;
             }
             Click::Blank
         }
         View::Quick if panel.power_menu => {
             for (index, row) in layout::power_rows().iter().enumerate() {
-                if inside(*row, widget::RADIUS) {
+                if inside(*row, widget::radius_rect(*row)) {
                     return Click::Power(index);
                 }
             }
@@ -2377,7 +2379,7 @@ pub fn hit_test(panel: &Panel, _shape: Shape, x: f32, y: f32) -> Click {
         View::Quick if panel.wall_menu => {
             let rows = layout::wall_rows(layout::wall_row_count());
             for (index, row) in rows.iter().enumerate() {
-                if inside(*row, widget::RADIUS) {
+                if inside(*row, widget::radius_rect(*row)) {
                     return Click::Wall(index);
                 }
             }
@@ -2385,9 +2387,8 @@ pub fn hit_test(panel: &Panel, _shape: Shape, x: f32, y: f32) -> Click {
         }
         View::Quick => {
             // 磁贴与卡片同一档圆角，命中按同一半径判定。
-            let radius = widget::RADIUS;
             for (index, tile) in layout::tiles().iter().enumerate() {
-                if inside(*tile, radius) {
+                if inside(*tile, widget::radius_rect(*tile)) {
                     return Click::Tile(index);
                 }
             }
@@ -2395,10 +2396,11 @@ pub fn hit_test(panel: &Panel, _shape: Shape, x: f32, y: f32) -> Click {
         }
         View::Audio => {
             for (index, row) in layout::audio_rows().iter().enumerate() {
-                if !inside(*row, widget::RADIUS) {
+                if !inside(*row, widget::radius_rect(*row)) {
                     continue;
                 }
-                if inside(layout::audio_mute(index), widget::RADIUS) {
+                let mute = layout::audio_mute(index);
+                if inside(mute, widget::radius_rect(mute)) {
                     return Click::Mute(index);
                 }
                 return Click::Row(index);
@@ -2411,7 +2413,7 @@ pub fn hit_test(panel: &Panel, _shape: Shape, x: f32, y: f32) -> Click {
                 panel.clipboard.offset as f32,
             );
             for (index, row) in rows.iter().enumerate() {
-                if inside(*row, widget::RADIUS) {
+                if inside(*row, widget::radius_rect(*row)) {
                     return Click::Row(index);
                 }
             }
@@ -2430,7 +2432,7 @@ pub fn hit_test(panel: &Panel, _shape: Shape, x: f32, y: f32) -> Click {
                     for (index, row) in
                         layout::net_form_rows(mode).iter().enumerate()
                     {
-                        if inside(*row, widget::RADIUS) {
+                        if inside(*row, widget::radius_rect(*row)) {
                             return Click::Row(index);
                         }
                     }
@@ -2438,7 +2440,9 @@ pub fn hit_test(panel: &Panel, _shape: Shape, x: f32, y: f32) -> Click {
                 }
                 // 密码表单只有一行，点它就只是把焦点留在输入框。
                 NetStage::Password => match layout::wifi_form_rows().first() {
-                    Some(row) if inside(*row, widget::RADIUS) => Click::Row(0),
+                    Some(row) if inside(*row, widget::radius_rect(*row)) => {
+                        Click::Row(0)
+                    }
                     _ => Click::Blank,
                 },
                 // 热点列表：点某一行 = 选中并立即尝试连接。
@@ -2448,7 +2452,7 @@ pub fn hit_test(panel: &Panel, _shape: Shape, x: f32, y: f32) -> Click {
                         layout::wifi_rows(panel.wifi.len()).iter().enumerate()
                     {
                         let row = row_clear_of_scroll(*row, gutter);
-                        if inside(row, widget::RADIUS) {
+                        if inside(row, widget::radius_rect(row)) {
                             return Click::Row(panel.wifi_offset + position);
                         }
                     }
@@ -2460,7 +2464,7 @@ pub fn hit_test(panel: &Panel, _shape: Shape, x: f32, y: f32) -> Click {
                             .iter()
                             .enumerate()
                     {
-                        if inside(*row, widget::RADIUS) {
+                        if inside(*row, widget::radius_rect(*row)) {
                             return Click::Row(index);
                         }
                     }
@@ -2472,14 +2476,15 @@ pub fn hit_test(panel: &Panel, _shape: Shape, x: f32, y: f32) -> Click {
             let start = &panel.start;
             // 电源按钮始终可点：展开时再点一次是收起，收起时是展开。
             let power = layout::start_power_rect();
-            if inside(power, power.w.min(power.h) * 0.5) {
+            // 电源键是图标格：命中半径与 `icon_button_feedback` 画出来的那一档一致。
+            if inside(power, widget::icon_layer_radius(power.w.min(power.h))) {
                 return Click::StartPower;
             }
             if start.power_menu {
                 for (index, row) in
                     layout::start_power_rows().iter().enumerate()
                 {
-                    if inside(*row, widget::RADIUS) {
+                    if inside(*row, widget::radius_rect(*row)) {
                         return Click::StartPowerRow(index);
                     }
                 }
@@ -2490,7 +2495,8 @@ pub fn hit_test(panel: &Panel, _shape: Shape, x: f32, y: f32) -> Click {
                 let rows = layout::start_rows(start.hits.len(), start.scroll);
                 for (index, row) in rows.iter().enumerate() {
                     // 半行滚动时首尾两行会露到区块外面，和绘制一样只认区内部分。
-                    if inside(row.intersect(area), widget::RADIUS) {
+                    let part = row.intersect(area);
+                    if inside(part, widget::radius_rect(part)) {
                         return Click::StartRow(index);
                     }
                 }
@@ -2501,7 +2507,8 @@ pub fn hit_test(panel: &Panel, _shape: Shape, x: f32, y: f32) -> Click {
                     .iter()
                     .enumerate()
             {
-                if inside(tile.intersect(area), widget::RADIUS) {
+                let tile = tile.intersect(area);
+                if inside(tile, widget::radius_rect(tile)) {
                     return Click::StartTile(index);
                 }
             }

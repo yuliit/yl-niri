@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use super::RenderInput;
 use crate::color::Rgb;
-use crate::config::{BarPosition, BarStyle, DockMode};
+use crate::config::{BarPosition, BarStyle, BarSurface, DockMode};
 use crate::palette::Palette;
 use crate::paths::GENERATED_HEADER;
 
@@ -62,10 +62,12 @@ struct BarFile {
     chip_radius: u32,
     bar_alpha: f64,
     chip_alpha: f64,
+    surface: &'static str,
     font: String,
     font_size: u32,
     clock_seconds: bool,
     clock_date: bool,
+    weather: bool,
     modules: Modules,
     colors: BarColors,
 }
@@ -91,6 +93,14 @@ fn dock_name(dock: DockMode) -> &'static str {
         DockMode::Always => "always",
         DockMode::Autohide => "autohide",
         DockMode::Hidden => "hidden",
+    }
+}
+
+fn surface_name(surface: BarSurface) -> &'static str {
+    match surface {
+        BarSurface::Glass => "glass",
+        BarSurface::Tonal => "tonal",
+        BarSurface::Solid => "solid",
     }
 }
 
@@ -137,10 +147,12 @@ pub fn render(input: &RenderInput<'_>) -> String {
         chip_radius: bar.chip_radius,
         bar_alpha: bar.bar_alpha,
         chip_alpha: bar.chip_alpha,
+        surface: surface_name(bar.surface),
         font: bar.font.clone(),
         font_size: bar.font_size,
         clock_seconds: bar.clock_seconds,
         clock_date: bar.clock_date,
+        weather: bar.weather,
         modules: Modules {
             window: modules.window,
             media: modules.media,

@@ -2,7 +2,103 @@
 
 use crate::png::Image;
 
-use super::primitives::{blend, capsule, cover, ellipse, pine, put, rand, RgbF};
+use super::primitives::{blend, capsule, cover, ellipse, put, rand, RgbF};
+
+/// 一株针叶树。
+///
+/// 树形不是几个三角叠起来的，而是「整体往上收 + 每根枝条垂下来」的锯齿
+/// 包络：每层枝条底端宽、顶端窄，层与层之间收进去一小截。远看是一棵冷杉，
+/// 近看边缘是一层层枝梢，而不是一叠圆锥。树脚收成一段树干，树才立得住；
+/// 轮廓内侧压一道浅色，雾光从背后透过来，剪影才不会是一块死黑。
+#[allow(clippy::too_many_arguments)]
+fn fir(
+    image: &mut Image,
+    x: f32,
+    base: f32,
+    height: f32,
+    half: f32,
+    lean: f32,
+    color: RgbF,
+    rim: RgbF,
+    seed: u64,
+    slot: u64,
+) {
+    if height < 2.0 || half < 0.5 {
+        return;
+    }
+    let wf = image.width as f32;
+    let hf = image.height as f32;
+    let trunk_w = (height * 0.022).max(0.8);
+    let trunk_h = height * 0.18;
+    let bark = color.mix(
+        RgbF {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+        },
+        0.45,
+    );
+    // 枝条层数、相位、粗细起伏每株都不一样，一排树才不会像复印出来的。
+    let branches = (height / 30.0).clamp(2.5, 7.0) + rand(seed, slot + 1) * 1.5;
+    let phase = rand(seed, slot + 2) * 2.0;
+    let wobble = 0.03 + rand(seed, slot + 3) * 0.06;
+    let pad = half + lean.abs() + 3.0;
+    let x0 = (x - pad).max(0.0) as u32;
+    let x1 = (x + pad).min(wf - 1.0) as u32;
+    let y0 = (base - height - 2.0).max(0.0) as u32;
+    let y1 = base.min(hf - 1.0) as u32;
+    if x1 < x0 || y1 < y0 {
+        return;
+    }
+
+    for py in y0..=y1 {
+        let fy = py as f32;
+        let up = base - fy;
+        if up < 0.0 {
+            continue;
+        }
+        let t = (up / height).clamp(0.0, 1.0);
+        let cx = x + lean * t;
+        // 整体收窄：越往上越细。
+        let taper = (1.0 - t).powf(1.05);
+        // 锯齿包络：一层枝条从顶端窄到底端宽。
+        let s = t * branches + phase;
+        let tooth = s - s.floor();
+        let saw = 0.55 + 0.45 * (1.0 - tooth).powf(1.40);
+        // 树脚收成树干：最下面一小段里宽度迅速收到零。
+        let skirt = (up / trunk_h).clamp(0.0, 1.0);
+        let wob = 1.0 + wobble * (t * 5.0 + phase).sin();
+
+        for px in x0..=x1 {
+            let fx = px as f32;
+            let trunk = capsule(
+                fx,
+                fy,
+                x,
+                base,
+                x + lean * 0.13,
+                base - trunk_h,
+                trunk_w,
+            );
+            let ta = cover(trunk);
+            if ta > 0.0 {
+                blend(image, px, py, bark, ta);
+            }
+            let w = (half * taper * saw * skirt * wob).max(0.0)
+                + trunk_w * (1.0 - skirt);
+            let dx = (fx - cx).abs();
+            let a = cover(dx - w);
+            if a <= 0.0 {
+                continue;
+            }
+            blend(image, px, py, color, a);
+            // 轮廓内侧一道浅色：雾里的光从背后透过来，树缘才不发死。
+            let edge = w - dx;
+            let glow = (-(edge / 1.5).powi(2)).exp() * (0.05 + 0.22 * t);
+            blend(image, px, py, rim, glow * a);
+        }
+    }
+}
 
 /// 雾林：一条小溪从远山流到近处，一道小路沿着溪边蜿蜒而下，
 /// 两岸是几排愈远愈淡的松影，三道横向雾带把它们层层推开。
@@ -61,6 +157,8 @@ pub(super) fn mist_forest(image: &mut Image, hue: f64, seed: u64) {
     let water_edge = RgbF::hsl(186.0 + tint, 0.14, 0.230);
 
     let bank = RgbF::hsl(140.0 + tint, 0.22, 0.040);
+    // 树脚压暗的地面：比草坡再沉一点。
+    let soil_shadow = RgbF::hsl(152.0 + tint, 0.26, 0.028);
 
     for y in 0..height {
         let ny = y as f32 / hf;
@@ -118,12 +216,19 @@ pub(super) fn mist_forest(image: &mut Image, hue: f64, seed: u64) {
         if ny < ridge {
             continue;
         }
-        let base = ground.mix(ground_high, (1.0 - u) * 0.85);
+        let soil = ground.mix(ground_high, (1.0 - u) * 0.85);
         for x in 0..width {
             let nx = x as f32 / wf;
             // 草坡的缓起伏：低频正弦轻微改明度。
             let roll = (nx * 2.2 * tau + g_phase).sin() * 0.5 + 0.5;
-            put(image, x, y, base.mix(ground_high, roll * 0.10), 1.0 + roll * 0.5, seed);
+            put(
+                image,
+                x,
+                y,
+                soil.mix(ground_high, roll * 0.10),
+                1.0 + roll * 0.5,
+                seed,
+            );
         }
     }
 
@@ -133,102 +238,129 @@ pub(super) fn mist_forest(image: &mut Image, hue: f64, seed: u64) {
         let fall = (-((py - 0.470) / 0.105).powi(2)).exp();
         for x in 0..width {
             let nx = x as f32 / wf;
-            let wave = ((nx * 2.2 * tau + py * 5.5).sin() * 0.5 + 0.5).powf(2.2);
+            let wave =
+                ((nx * 2.2 * tau + py * 5.5).sin() * 0.5 + 0.5).powf(2.2);
             blend(image, x, y, mist, fall * wave * 0.13);
         }
     }
 
-    // 溪流：从 0.70 处靠左进来，蜿蜒向右下流到画面底部外。
-    let river_pts: Vec<(f32, f32)> = vec![
-        (0.400, 0.560),
-        (0.462, 0.612),
-        (0.404, 0.668),
-        (0.452, 0.720),
-        (0.548, 0.772),
-        (0.626, 0.826),
-        (0.588, 0.886),
-        (0.660, 0.944),
-        (0.742, 1.020),
-    ];
-    for i in 0..(river_pts.len() - 1) {
-        let (ax, ay) = (river_pts[i].0 * wf, river_pts[i].1 * hf);
-        let (bx, by) = (river_pts[i + 1].0 * wf, river_pts[i + 1].1 * hf);
-        // 水面从远端 0.008 一路张开到近端 0.070。
-        let r0 = min_side * (0.008 + 0.030 * (i as f32 / 8.0));
-        let r1 = min_side * (0.008 + 0.030 * ((i + 1) as f32 / 8.0));
-        let seg_len = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt();
-        let steps = (seg_len * 1.4).ceil().max(1.0) as u32;
-        for s in 0..=steps {
-            let t = s as f32 / steps as f32;
-            let cx = ax + (bx - ax) * t;
-            let cy = ay + (by - ay) * t;
-            let r = r0 + (r1 - r0) * t;
-            let deep = water_far.mix(water_near, (cy / hf - 0.55) / 0.45);
-            let x0 = (cx - r - 3.0).max(0.0) as u32;
-            let x1 = (cx + r + 3.0).min(wf - 1.0) as u32;
-            let y0 = (cy - r - 3.0).max(0.0) as u32;
-            let y1 = (cy + r + 3.0).min(hf - 1.0) as u32;
-            for py in y0..=y1 {
-                for px in x0..=x1 {
-                    let d = ellipse(px as f32, py as f32, cx, cy, r * 1.55, r);
-                    let a = cover(d);
-                    if a <= 0.0 {
-                        continue;
-                    }
-                    blend(image, px, py, bank, a);
-                    let inner = cover(d + r * 0.28);
-                    if inner > 0.0 {
-                        blend(image, px, py, deep, inner);
-                    }
-                    // 岸线反光：只留水面上沿一小条。
-                    let rim = (-((d + r * 0.34) / (r * 0.20)).powi(2)).exp();
-                    blend(image, px, py, water_edge, rim * a * 0.35);
+    // 溪流：一条连续曲线，从远山脚下拐进画面，一路变宽流到底部外。
+    //
+    // 中心线与半宽都只由「这一行的 y」决定，逐行画出左右边界，所以拐弯处
+    // 是平滑的曲线，不会像逐段拼接那样出现鼓包和折返。
+    let river_y0 = 0.515;
+    let river_y1 = 1.045;
+    let river_phase = rand(seed, 70) * tau;
+    let river_amp = 0.040 + rand(seed, 71) * 0.026;
+    let river_hw = |py: f32| {
+        let u = ((py / hf - river_y0) / (river_y1 - river_y0)).clamp(0.0, 1.0);
+        min_side * (0.0100 + 0.050 * u.powf(1.20))
+    };
+    let river_cx = |py: f32| {
+        let u = ((py / hf - river_y0) / (river_y1 - river_y0)).clamp(0.0, 1.0);
+        wf * (0.615 + river_amp * (u * 2.2 * tau + river_phase).sin()
+            - 0.150 * u.powf(1.2))
+    };
+    let river = |px: f32, py: f32| (px - river_cx(py)).abs() - river_hw(py);
+
+    let y_begin = (river_y0 * hf).max(0.0) as u32;
+    let y_end = (river_y1 * hf).min(hf).max(0.0) as u32;
+    for y in y_begin..y_end {
+        let py = y as f32 + 0.5;
+        let hw = river_hw(py);
+        let cx = river_cx(py);
+        let u = ((py / hf - river_y0) / (river_y1 - river_y0)).clamp(0.0, 1.0);
+        // 远处的水溶进雾里，近处的水沉成墨青。
+        let deep = water_far
+            .mix(water_near, u)
+            .mix(mist, (1.0 - u / 0.22).clamp(0.0, 1.0) * 0.55);
+        let x0 = (cx - hw - 5.0).max(0.0) as u32;
+        let x1 = (cx + hw + 5.0).min(wf - 1.0) as u32;
+        if x1 < x0 {
+            continue;
+        }
+        for x in x0..=x1 {
+            let dd = river(x as f32 + 0.5, py);
+            let a = cover(-dd);
+            if a <= 0.0 {
+                // 岸：水线外一小圈踩湿的泥色。
+                let shore = (-((dd - 1.6) / 2.6).powi(2)).exp();
+                if shore > 0.02 {
+                    blend(image, x, y, bank, shore * 0.55);
                 }
+                continue;
             }
+            blend(image, x, y, deep, a);
+            // 水面中间略亮：天光落在水里。
+            let inner =
+                (1.0 - (dd.abs() / hw.max(1.0)).clamp(0.0, 1.0)).powf(1.4);
+            blend(image, x, y, water_edge, inner * a * 0.10);
+            // 水流：细碎的亮纹顺着河道往下走。
+            let ripple =
+                ((u * 11.0 * tau - inner * 1.2).sin() * 0.5 + 0.5).powf(3.0);
+            blend(image, x, y, water_edge, ripple * inner * a * 0.13);
+            // 水线：水与岸交界一道浅色。
+            let rim = (-(dd / 1.5).powi(2)).exp();
+            blend(image, x, y, water_edge, rim * a * 0.45);
         }
     }
 
-    // 小路：从溪边近处岔出，沿画面右侧蜿蜒走到下方，一路收窄。
-    let path_pts: Vec<(f32, f32)> = vec![
-        (0.640, 0.560),
-        (0.700, 0.600),
-        (0.760, 0.646),
-        (0.724, 0.700),
-        (0.790, 0.752),
-        (0.880, 0.806),
-        (0.836, 0.868),
-        (0.916, 0.930),
-        (0.980, 1.020),
-    ];
-    for i in 0..(path_pts.len() - 1) {
-        let (ax, ay) = (path_pts[i].0 * wf, path_pts[i].1 * hf);
-        let (bx, by) = (path_pts[i + 1].0 * wf, path_pts[i + 1].1 * hf);
-        let r0 = min_side * (0.006 + 0.026 * (i as f32 / 8.0));
-        let r1 = min_side * (0.006 + 0.026 * ((i + 1) as f32 / 8.0));
-        let seg_len = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt();
-        let steps = (seg_len * 1.4).ceil().max(1.0) as u32;
-        for s in 0..=steps {
-            let t = s as f32 / steps as f32;
-            let cx = ax + (bx - ax) * t;
-            let cy = ay + (by - ay) * t;
-            let r = r0 + (r1 - r0) * t;
-            let body = path_far.mix(path_near, (cy / hf - 0.55) / 0.45);
-            let x0 = (cx - r - 2.0).max(0.0) as u32;
-            let x1 = (cx + r + 2.0).min(wf - 1.0) as u32;
-            let y0 = (cy - r - 2.0).max(0.0) as u32;
-            let y1 = (cy + r + 2.0).min(hf - 1.0) as u32;
-            for py in y0..=y1 {
-                for px in x0..=x1 {
-                    let d = ellipse(px as f32, py as f32, cx, cy, r, r * 0.72);
-                    let a = cover(d);
-                    if a <= 0.0 {
-                        continue;
-                    }
-                    blend(image, px, py, body, a);
-                    // 路缘：外圈薄薄一层深色，踩秃的土边。
-                    let rim = (-((d + r * 0.18) / (r * 0.24)).powi(2)).exp();
-                    blend(image, px, py, path_edge, rim * a * 0.40);
+    // 小路：同一条曲线的画法，从左侧草地斜着走到溪边，再一路收到画面下方。
+    let path_phase = river_phase + 1.9;
+    let path_y0 = 0.560;
+    let path_y1 = 1.045;
+    let path_hw = |py: f32| {
+        let u = ((py / hf - path_y0) / (path_y1 - path_y0)).clamp(0.0, 1.0);
+        min_side * (0.0090 + 0.034 * u.powf(1.25))
+    };
+    let path_cx = |py: f32| {
+        let u = ((py / hf - path_y0) / (path_y1 - path_y0)).clamp(0.0, 1.0);
+        wf * (0.195
+            + 0.028 * (u * 1.9 * tau + path_phase).sin()
+            + 0.245 * u.powf(1.45))
+    };
+    let path = |px: f32, py: f32| (px - path_cx(py)).abs() - path_hw(py);
+
+    let rut_dark = path_near.mix(bank, 0.55);
+    let p_begin = (path_y0 * hf).max(0.0) as u32;
+    let p_end = (path_y1 * hf).min(hf).max(0.0) as u32;
+    for y in p_begin..p_end {
+        let py = y as f32 + 0.5;
+        let hw = path_hw(py);
+        let cx = path_cx(py);
+        let u = ((py / hf - path_y0) / (path_y1 - path_y0)).clamp(0.0, 1.0);
+        let pave = path_far.mix(path_near, u);
+        let x0 = (cx - hw - 5.0).max(0.0) as u32;
+        let x1 = (cx + hw + 5.0).min(wf - 1.0) as u32;
+        if x1 < x0 {
+            continue;
+        }
+        for x in x0..=x1 {
+            let dd = path(x as f32 + 0.5, py);
+            let a = cover(-dd);
+            if a <= 0.0 {
+                // 路边：土色往外渗一点，草边就没那么齐整。
+                let edge = (-((dd - 1.2) / 2.2).powi(2)).exp();
+                if edge > 0.02 {
+                    blend(image, x, y, path_edge, edge * 0.24);
                 }
+                continue;
+            }
+            blend(image, x, y, pave, a);
+            // 两条车辙：中间一道草埂，两侧各压暗一条。
+            let r = (hw * 0.52).max(1.0);
+            let off = (dd + r).abs().min((dd - r).abs());
+            let rut = (-(off / (hw * 0.20).max(1.0)).powi(2)).exp();
+            blend(image, x, y, rut_dark, rut * a * 0.32);
+            // 车轮压出来的干土色，路面才不是一块平板。
+            let wear = ((u * 9.0 * tau + dd / hw.max(1.0)).sin() * 0.5 + 0.5)
+                .powf(4.0);
+            blend(image, x, y, path_edge, wear * a * 0.10);
+            // 碎石：确定性撒点，越近越明显。
+            let speck = rand(seed ^ 0x51ED_2701, (y as u64) * 4099 + x as u64);
+            if speck > 0.975 {
+                let sa = (speck - 0.975) / 0.025;
+                blend(image, x, y, water_edge, sa * a * 0.18);
             }
         }
     }
@@ -243,71 +375,89 @@ pub(super) fn mist_forest(image: &mut Image, hue: f64, seed: u64) {
     }
     let tiers_geo = [
         Tier {
-            nx0: 0.02,
-            nx1: 0.98,
+            nx0: 0.0,
+            nx1: 1.0,
             base: 0.585,
-            height: 0.115,
-            step: 0.052,
+            height: 0.105,
+            step: 0.046,
         },
         Tier {
-            nx0: 0.02,
-            nx1: 0.98,
-            base: 0.660,
-            height: 0.170,
+            nx0: 0.0,
+            nx1: 1.0,
+            base: 0.690,
+            height: 0.150,
             step: 0.062,
         },
         Tier {
-            nx0: 0.02,
-            nx1: 0.98,
-            base: 0.760,
-            height: 0.245,
-            step: 0.078,
+            nx0: 0.0,
+            nx1: 1.0,
+            base: 0.795,
+            height: 0.200,
+            step: 0.090,
         },
         Tier {
-            nx0: 0.02,
-            nx1: 0.98,
-            base: 0.900,
-            height: 0.330,
-            step: 0.100,
+            nx0: 0.0,
+            nx1: 1.0,
+            base: 0.925,
+            height: 0.275,
+            step: 0.150,
         },
     ];
     for (k, tier) in tiers_geo.iter().enumerate() {
-        let (color, snow, tip) = tiers[k];
+        let (color, rim, tip) = tiers[k];
         let jitter = rand(seed, 600 + k as u64) * 0.5;
         let mut x = tier.nx0 + jitter * tier.step;
         let mut idx = 0u64;
         while x <= tier.nx1 {
-            let h = hf
-                * tier.height
-                * (0.78 + rand(seed, 700 + k as u64 * 10 + idx) * 0.44);
-            let base = hf
-                * (tier.base + rand(seed, 800 + k as u64 * 10 + idx) * 0.024);
-            // 树别长到路和溪上：这两块位置直接跳过。
-            let nx = x;
-            let on_path = nx > 0.62 && nx < 0.99;
-            let on_river = nx > 0.34 && nx < 0.78;
-            if !(on_path && k >= 2) && !(on_river && k >= 3) {
-                pine(
-                    image,
-                    nx * wf,
-                    base,
-                    h,
-                    color,
-                    snow,
-                    seed,
-                    900 + k as u64 * 10 + idx,
-                );
+            let slot = 700 + k as u64 * 64 + idx;
+            let h = hf * tier.height * (0.74 + rand(seed, slot) * 0.58);
+            let by = hf * (tier.base + (rand(seed, slot + 1) - 0.5) * 0.030);
+            let bx = x * wf;
+            let hw = h * (0.18 + rand(seed, slot + 2) * 0.12);
+            let lean = (rand(seed, slot + 3) - 0.5) * h * 0.20;
+            // 树不长在水里、路上：树心离得太近就跳过，岸边留出一道空隙。
+            let near_water =
+                river(bx, by) < hw * 0.6 + hw * 1.15 + min_side * 0.006;
+            let near_path =
+                path(bx, by) < hw * 0.6 + hw * 0.75 + min_side * 0.006;
+            if !near_water && !near_path {
+                // 树脚压暗：树和地面之间要有一块影子才咬得住。
+                let sh_r = hw * 1.7;
+                let sh_y = by + hf * 0.004;
+                let sx0 = (bx - sh_r).max(0.0) as u32;
+                let sx1 = (bx + sh_r).min(wf - 1.0) as u32;
+                let sy0 = (sh_y - hf * 0.012).max(0.0) as u32;
+                let sy1 = (sh_y + hf * 0.010).min(hf - 1.0) as u32;
+                if sx1 >= sx0 && sy1 >= sy0 {
+                    for py in sy0..=sy1 {
+                        for px in sx0..=sx1 {
+                            let d = ellipse(
+                                px as f32,
+                                py as f32,
+                                bx,
+                                sh_y,
+                                sh_r,
+                                hf * 0.012,
+                            );
+                            let a = cover(d) * 0.55;
+                            if a > 0.0 {
+                                blend(image, px, py, soil_shadow, a);
+                            }
+                        }
+                    }
+                }
+                fir(image, bx, by, h, hw, lean, color, rim, seed, slot);
                 // 树梢一点雾白，愈远的树浸在雾里愈明显。
-                let y = base - h;
-                let r = hf * 0.014;
-                let x0 = (nx * wf - r).max(0.0) as u32;
-                let x1 = (nx * wf + r).min(wf - 1.0) as u32;
-                let tip_a = 0.22 - 0.05 * k as f32;
-                for px in x0..=x1 {
-                    let d = ellipse(px as f32, y, nx * wf, y, r, r * 0.55);
+                let ty = by - h;
+                let tr = hf * 0.014;
+                let tx0 = (bx - tr).max(0.0) as u32;
+                let tx1 = (bx + tr).min(wf - 1.0) as u32;
+                let tip_a = 0.18 - 0.04 * k as f32;
+                for px in tx0..=tx1 {
+                    let d = ellipse(px as f32, ty, bx, ty, tr, tr * 0.55);
                     let a = cover(d) * tip_a;
-                    for py in (y - r).max(0.0) as u32
-                        ..=(y + r).min(hf - 1.0) as u32
+                    for py in (ty - tr).max(0.0) as u32
+                        ..=(ty + tr).min(hf - 1.0) as u32
                     {
                         blend(image, px, py, tip, a);
                     }
@@ -315,22 +465,22 @@ pub(super) fn mist_forest(image: &mut Image, hue: f64, seed: u64) {
             }
             idx += 1;
             x += tier.step
-                * (0.82 + rand(seed, 1000 + k as u64 * 10 + idx) * 0.36);
+                * (0.78 + rand(seed, 1000 + k as u64 * 64 + idx) * 0.42);
         }
         // 排间雾带：远排后面厚、近排前面薄。
         let band_y = tier.base + 0.012;
         let band_h = if k < 2 {
-            0.055
+            0.030
         } else if k == 2 {
-            0.038
+            0.024
         } else {
-            0.028
+            0.020
         };
         let thick = match k {
-            0 => 0.44,
-            1 => 0.34,
-            2 => 0.18,
-            _ => 0.09,
+            0 => 0.34,
+            1 => 0.26,
+            2 => 0.14,
+            _ => 0.08,
         };
         for y in ((band_y - band_h) * hf).max(0.0) as u32
             ..((band_y + band_h * 1.6) * hf).min(hf - 1.0) as u32
@@ -369,7 +519,8 @@ pub(super) fn mist_forest(image: &mut Image, hue: f64, seed: u64) {
                     continue;
                 }
                 let across = (-(d / (r * 1.6)).powi(2)).exp();
-                let along = (1.0 - (py as f32 - gy) / (ey - gy)).clamp(0.0, 1.0);
+                let along =
+                    (1.0 - (py as f32 - gy) / (ey - gy)).clamp(0.0, 1.0);
                 let a = across * along.powf(1.5) * strength;
                 if a > 0.004 {
                     blend(image, px, py, haze, a);

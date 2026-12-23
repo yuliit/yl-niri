@@ -10,8 +10,9 @@
 //! 的下半张接着压上来，因此六张卡可以各自独立翻。
 //!
 //! 两层共用一张壁纸，因为锁屏客户端拿不到合成器里的桌面内容——只有「用同样的
-//! 参数重新生成」才能和桌面严丝合缝。壁纸在 [`Scene::new`] 里生成一次，之后
-//! 每帧只是一次整块拷贝。
+//! 参数重新生成」才能和桌面严丝合缝。壁纸在 [`Scene::new`] 里生成一次，直接
+//! 烘进抽屉层；登录层要底图时，把抽屉层整屏铺一遍，再拿一小块纯底图盖回时钟
+//! 区就是完整底图 —— 两份整屏缓冲因此只剩一份。
 //!
 //! 密码用圆点自己画，不依赖字体里的项目符号字形——锁屏是「最后一屏」，
 //! 不能因为某个字体缺字就看不到自己敲了几个字符。
@@ -41,6 +42,14 @@ const COLON_GAP: f32 = 0.10;
 const COLON_SLOT: f32 = 0.18;
 /// 抽屉层压暗强度：没有这层，抽屉抽走时看不出有东西在动。
 const COVER_VEIL: u8 = 78;
+
+/// 卡片投影在卡片外扩散的范围：模糊半径 26px、下移 8px，再加取整余量。
+///
+/// 抽屉层只有「卡片 + 这一圈投影」压在底图上，这块区域之外它与纯底图逐像素
+/// 相同 —— 所以只要裁下这么一小块纯底图，就能把抽屉层还原成完整底图。
+const SHADOW_MARGIN: f32 = 40.0;
+
+const PATCH_SCALE: u32 = 2;
 
 /// 密码框高度。
 const FIELD_H: f32 = 52.0;
@@ -178,9 +187,108 @@ fn card_span() -> f32 {
     6.0 * TILE_RATIO + 3.0 * PAIR_GAP + 2.0 * (2.0 * COLON_GAP + COLON_SLOT)
 }
 
-/// 卡片圆角：小圆角才像一张纸卡，大圆角会变成胶囊。
+/// 卡片圆角：与全桌面其它方块控件走同一条曲线，不再按高度比例另算一套。
 fn card_radius(rect: Rect) -> f32 {
-    (rect.h * 0.09).clamp(6.0, 26.0)
+    widget::radius(rect.w, rect.h)
+}
+
+/// 取整到像素边界：小块按整数坐标裁、也按整数坐标贴回，才对得上每一像素。
+fn integral(rect: Rect) -> Rect {
+    Rect::new(
+        rect.x.round(),
+        rect.y.round(),
+        rect.w.round().max(1.0),
+        rect.h.round().max(1.0),
+    )
+}
+
+/// 从画布上裁下一块，存成独立的小画布。
+fn capture(source: &Canvas, rect: Rect) -> Canvas {
+    let mut slot = Canvas::new(rect.w as u32, rect.h as u32);
+    slot.copy_rect_from(source, rect, slot.bounds());
+    slot
+}
+
+/// 把宽高削成 `factor` 的整数倍：缩小存下的块再放大回去时，才能一像素对
+/// 一像素地落回原位，边界不留缝。
+fn even_rect(rect: Rect, factor: u32) -> Rect {
+    let factor = factor.max(1);
+    let width = ((rect.w as u32) / factor).max(1) * factor;
+    let height = ((rect.h as u32) / factor).max(1) * factor;
+    Rect::new(rect.x, rect.y, width as f32, height as f32)
+}
+
+/// 从画布的某块区域按 `factor`×`factor` 取平均，缩成一块小画布。
+///
+/// 时钟区的底图是一层平滑的压暗壁纸，按 1/2 存下来肉眼分辨不出，却把这块
+/// 常驻缓冲缩到四分之一。抽屉抽走时再放大回去 —— 只在那几百毫秒的动画里。
+fn shrink_rect(source: &Canvas, rect: Rect, factor: u32) -> Canvas {
+    let rect = integral(clamp_to_screen(rect, source.bounds()));
+    let factor = factor.max(1);
+    let width = ((rect.w as u32) / factor).max(1);
+    let height = ((rect.h as u32) / factor).max(1);
+    let mut slot = Canvas::new(width, height);
+    if factor == 1 {
+        slot.copy_rect_from(source, rect, slot.bounds());
+        return slot;
+    }
+    let (sx, sy) = (rect.x as u32, rect.y as u32);
+    let (sw, sh) = (source.width(), source.height());
+    let src_width = sw as usize;
+    let data = source.data();
+    let last_x = sw.saturating_sub(1);
+    let last_y = sh.saturating_sub(1);
+    slot.paint_rect(slot.bounds(), |x, y| {
+        let mut sum = [0u32; 4];
+        for dy in 0..factor {
+            let row = (sy + y as u32 * factor + dy).min(last_y) as usize;
+            for dx in 0..factor {
+                let col = (sx + x as u32 * factor + dx).min(last_x);
+                let at = (row * src_width + col as usize) * 4;
+                for (channel, value) in sum.iter_mut().enumerate() {
+                    *value += u32::from(data[at + channel]);
+                }
+            }
+        }
+        let count = factor * factor;
+        let average = |value: u32| (value / count).min(255) as u8;
+        Some((
+            Color::rgba(
+                average(sum[0]),
+                average(sum[1]),
+                average(sum[2]),
+                average(sum[3]),
+            ),
+            1.0,
+        ))
+    });
+    slot
+}
+
+/// 抽屉层上「不是纯底图」的那块范围：时钟（卡片 + 冒号）连同四周的投影。
+///
+/// 登录层要底图时，整屏铺一遍抽屉层、再把这一块盖回去，得到的就是完整底图。
+fn cover_patch_rect(layout: &Layout) -> Rect {
+    let rect = integral(layout.clock.expand(SHADOW_MARGIN));
+    clamp_to_screen(rect, layout.bounds)
+}
+
+/// 日期那一行的纯底图范围。
+///
+/// 上下各留几像素：字形在行高里居中，万一某个字体把笔画顶出行框，补画时
+/// 也还盖得住。
+fn date_backdrop_rect(layout: &Layout) -> Rect {
+    let rect = integral(layout.date.expand(6.0));
+    clamp_to_screen(rect, layout.bounds)
+}
+
+/// 把矩形裁回屏幕内：贴着屏幕边缘的元素会把留白顶到屏幕外。
+fn clamp_to_screen(rect: Rect, bounds: Rect) -> Rect {
+    let x0 = rect.x.max(bounds.x);
+    let y0 = rect.y.max(bounds.y);
+    let x1 = rect.right().min(bounds.right());
+    let y1 = rect.bottom().min(bounds.bottom());
+    Rect::new(x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0))
 }
 
 /// 源像素的通道顺序。
@@ -231,36 +339,46 @@ fn seam(canvas: &mut Canvas, rect: Rect) {
 
 /// 锁屏用到的离屏图层。
 ///
-/// 壁纸只生成一次，抽屉层拆成「卡片底」和「数字」两部分：
+/// 壁纸只生成一次，直接烘进抽屉层；其余拆成几块小的：
 ///
-/// - `base`：壁纸 + 统一压暗，整屏静态，每帧一次整块拷贝就能铺底；
-/// - `card_bg`：`base` 再叠上六张卡的阴影/表面/接缝，只在尺寸或主题变化时重烘；
-/// - `cover`：`card_bg` 再叠上数字，只有正在翻的那一位会被重画。
+/// - `cover`：底图 + 卡片 + 数字拼起来的抽屉层，只有正在翻的那一位会被重画；
+/// - `patch`：时钟区那一小块的纯底图。抽屉层只有在这块区域里与底图不同
+///   （卡片、投影、冒号都压在上面），登录层要底图时整屏铺一遍抽屉层、再把
+///   这一块盖回去就是完整底图 —— 于是不必另存一份整屏的底图副本；
+/// - `cards`：每张卡自己的「底图 + 阴影 + 表面 + 接缝」，只在尺寸或主题
+///   变化时重烘。六张卡的画布加起来只有卡片面积那么大，而以前这里是一整屏
+///   2560×1336 的 `card_bg` —— 卡缝、卡外大片壁纸都是同一张底图，没必要为
+///   每张卡再各存一整屏；
+/// - `date_bg`：日期那一行的纯底图，跨天时原地补画，不必重烘整个抽屉层。
 ///
-/// 翻页时每帧只把那一张卡的区域从 `card_bg` 整块拷回来、再贴一张预先烘好的
-/// 「数字 + 卡片底」切片，其余五位原样留着。整屏 2560×1315 逐像素重画六位
+/// 翻页时每帧只把那一张卡的区域贴回卡片底、再贴一张预先烘好的
+/// 「数字 + 卡片底」切片，其余五位原样留着。整屏 2560×1336 逐像素重画六位
 /// 正是卡顿的根源；脏区裁剪之后，每帧的像素工作量只剩一张卡的零头。
 pub struct Scene {
-    base: Canvas,
-    card_bg: Canvas,
     cover: Canvas,
+    /// 时钟区的纯底图小块，按 1/[`PATCH_SCALE`] 存，位置见 `patch_rect`。
+    patch: Canvas,
+    /// 抽屉抽走时才临时铺开的整尺寸底图小块，抽屉盖回后立刻释放。
+    patch_full: Canvas,
+    patch_rect: Rect,
+    cards: [Canvas; 6],
     tiles: [Tile; 2],
+    /// 日期行的纯底图小块，位置见 `date_rect`。
+    date_bg: Canvas,
+    date_rect: Rect,
     cover_stale: bool,
-    bg_stale: bool,
+    date_stale: bool,
     /// 已经画在 `cover` 上的数字，用来判断哪一位需要重画。
     drawn: [u8; 6],
     /// 这一位上一帧还在翻，收尾时要补一次静止画面。
     flipping: [bool; 6],
-    /// 屏幕上的那一份还没有和 `cover` 对齐过：新建画布或换了尺寸之后，
-    /// 只能整屏贴一次，之后才敢按脏区增量拷贝。
-    full: bool,
 }
 
 /// 一张「卡片底 + 一个数字」的切片缓存。
 ///
 /// 翻页时新旧两个数字各要一份，所以固定开两格；`value` 是已经烘进去的数字，
-/// [`BLANK`] 表示这一格还没用过。`origin` 是这一格当初从 `card_bg` 的哪个位置
-/// 裁下来的 —— 每张卡在屏幕上的位置不同，切片因此不能互相顶替。
+/// [`BLANK`] 表示这一格还没用过。`origin` 是这一格当初从哪张卡上裁下来的 ——
+/// 每张卡在屏幕上的位置不同，切片因此不能互相顶替。
 struct Tile {
     canvas: Canvas,
     value: u8,
@@ -307,10 +425,13 @@ impl Scene {
         Self::bake(width, height, width, height, pixels, Source::PremulArgb)
     }
 
-    /// 把源像素贴进底图，顺手把统一压暗烘进去。
+    /// 把源像素贴进抽屉层，顺手把统一压暗烘进去。
     ///
     /// 压暗只在这里做一次：每帧再叠一层半透明黑是整屏逐像素混合，
     /// 而它画出来的每个像素都一模一样 —— 纯属白烧 CPU。
+    ///
+    /// 壁纸直接落在 `cover` 上，不再另开一份整屏底图：抽屉层在时钟区之外
+    /// 本来就是底图，只有卡片那一块需要另存（见 [`Scene::patch`]）。
     fn bake(
         width: u32,
         height: u32,
@@ -319,11 +440,11 @@ impl Scene {
         pixels: &[u8],
         order: Source,
     ) -> Self {
-        let mut base = Canvas::new(width, height);
-        let bounds = base.bounds();
+        let mut cover = Canvas::new(width, height);
+        let bounds = cover.bounds();
         let need = src_width as usize * src_height as usize * 4;
         if pixels.len() >= need {
-            base.paint_rect(bounds, |x, y| {
+            cover.paint_rect(bounds, |x, y| {
                 let sx = (x as u32).min(src_width.saturating_sub(1));
                 let sy = (y as u32).min(src_height.saturating_sub(1));
                 let at = (sy as usize * src_width as usize + sx as usize) * 4;
@@ -332,11 +453,13 @@ impl Scene {
                 Some((Color::rgba(r, g, b, 255), 1.0))
             });
         }
-        base.fill_rect(bounds, Color::rgba(0, 0, 0, COVER_VEIL));
+        cover.fill_rect(bounds, Color::rgba(0, 0, 0, COVER_VEIL));
         Self {
-            base,
-            card_bg: Canvas::new(width, height),
-            cover: Canvas::new(width, height),
+            cover,
+            patch: Canvas::new(1, 1),
+            patch_full: Canvas::new(1, 1),
+            patch_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+            cards: std::array::from_fn(|_| Canvas::new(1, 1)),
             tiles: [
                 Tile {
                     canvas: Canvas::new(1, 1),
@@ -349,35 +472,59 @@ impl Scene {
                     origin: (-1, -1),
                 },
             ],
+            date_bg: Canvas::new(1, 1),
+            date_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
             cover_stale: true,
-            bg_stale: true,
+            date_stale: false,
             drawn: [BLANK; 6],
             flipping: [false; 6],
-            full: true,
         }
     }
 
     /// 尺寸变了：只有真的换了尺寸才重新生成壁纸。
     pub fn resized(&self, width: u32, height: u32) -> bool {
-        self.base.width() != width.max(1) || self.base.height() != height.max(1)
+        self.cover.width() != width.max(1)
+            || self.cover.height() != height.max(1)
     }
 
     pub fn size(&self) -> (u32, u32) {
-        (self.base.width(), self.base.height())
+        (self.cover.width(), self.cover.height())
     }
 
-    /// 时间走字：抽屉层需要重烘。
-    pub fn invalidate_cover(&mut self) {
-        self.cover_stale = true;
+    /// 日期变了：只需原地补画日期那一行，抽屉层不用重烘。
+    pub fn invalidate_date(&mut self) {
+        self.date_stale = true;
     }
 
-    /// 把抽屉层对齐到当前时间：只重画真的变了的那几位。
-    /// 屏幕缓冲已经不可信（表面重建、尺寸变化）：下一次绘制整屏贴一次。
-    ///
-    /// 平时屏幕缓冲跨帧复用，脏区以外的像素靠「上一帧留下的」来保证正确。
-    /// 一旦缓冲区本身换了新的，这个前提就不成立了。
-    pub fn invalidate_screen(&mut self) {
-        self.full = true;
+    /// 抽屉层：盖满屏幕时它本身就是屏幕内容，上传直接拿它当像素来源。
+    pub fn cover(&self) -> &Canvas {
+        &self.cover
+    }
+
+    fn ensure_patch_full(&mut self) {
+        let width = self.patch_rect.w as u32;
+        let height = self.patch_rect.h as u32;
+        if width == 0 || height == 0 {
+            return;
+        }
+        if self.patch_full.is_allocated()
+            && self.patch_full.width() == width
+            && self.patch_full.height() == height
+        {
+            return;
+        }
+        self.patch_full = Canvas::new(width, height);
+        let dst = self.patch_full.bounds();
+        self.patch_full.scaled_rect_from(
+            &self.patch,
+            self.patch.bounds(),
+            dst,
+            1.0,
+        );
+    }
+
+    fn release_patch_full(&mut self) {
+        self.patch_full.release();
     }
 
     fn sync_cover(
@@ -388,27 +535,54 @@ impl Scene {
         layout: &Layout,
         clock: &FlipClock,
     ) {
-        if self.cover_stale || self.bg_stale {
+        if self.cover_stale {
+            // 抽屉层此刻还是「壁纸 + 压暗」：先把时钟那一小块的纯底图缩半存下。
+            // 卡片、投影、冒号接着就要压在这块区域上，而登录层要的是没被压过
+            // 的底图 —— 有这一小块，整屏底图副本就不必常驻了。
+            let patch_rect = even_rect(
+                integral(clamp_to_screen(
+                    cover_patch_rect(layout),
+                    self.cover.bounds(),
+                )),
+                PATCH_SCALE,
+            );
+            self.patch = shrink_rect(&self.cover, patch_rect, PATCH_SCALE);
+            self.patch_full = Canvas::new(1, 1);
+            self.patch_rect = patch_rect;
             self.bake_cards(tokens, layout);
             self.cover.set_opacity(1.0);
-            self.cover.copy_from(&self.card_bg);
+            // 卡片周围的投影（卡缝里和卡片外那圈暗边）得留在抽屉层上：
+            // 每张卡的画布只有卡片本身那么大，装不下自己外面那一圈。
+            for rect in layout.cards {
+                self.cover.soft_shadow(
+                    rect,
+                    radius_all(card_radius(rect)),
+                    26.0,
+                    8.0,
+                    Color::rgba(0, 0, 0, 120),
+                );
+            }
+            for (index, rect) in layout.cards.iter().enumerate() {
+                self.cover.copy_rect_from(
+                    &self.cards[index],
+                    Rect::new(0.0, 0.0, rect.w, rect.h),
+                    *rect,
+                );
+            }
             for colon in layout.colons {
                 draw_colon(&mut self.cover, tokens, colon);
             }
-            text.draw_centered(
-                &mut self.cover,
-                &clock.time().date_text(),
-                layout.date,
-                scale.role(TypeRole::Body),
-                tokens.on_surface.with_alpha(0.82),
-            );
+            // 日期行的纯底图：投影已经落好，这里截下来，跨天时原地补画。
+            let date_rect = date_backdrop_rect(layout);
+            self.date_bg = capture(&self.cover, date_rect);
+            self.date_rect = date_rect;
+            self.paint_date(text, tokens, scale, layout, clock);
             for index in 0..6 {
-                let (current, previous, progress) = clock.digit(index);
+                let (current, _, progress) = clock.digit(index);
                 self.paint_card(
+                    index,
                     layout.cards[index],
-                    current,
-                    previous,
-                    progress,
+                    clock,
                     text,
                     tokens,
                 );
@@ -416,92 +590,142 @@ impl Scene {
                 self.flipping[index] = progress.is_some();
             }
             self.cover_stale = false;
+            self.date_stale = false;
             return;
         }
+        if self.date_stale {
+            // 跨天：把日期那一行还原成底图再画新日期，抽屉层其余部分不动。
+            self.cover.copy_rect_from(
+                &self.date_bg,
+                self.date_bg.bounds(),
+                self.date_rect,
+            );
+            self.paint_date(text, tokens, scale, layout, clock);
+            self.date_stale = false;
+        }
         for index in 0..6 {
-            let (current, previous, progress) = clock.digit(index);
+            let (current, _, progress) = clock.digit(index);
             if progress.is_none()
                 && !self.flipping[index]
                 && self.drawn[index] == current
             {
                 continue;
             }
-            self.paint_card(
-                layout.cards[index],
-                current,
-                previous,
-                progress,
-                text,
-                tokens,
-            );
+            self.paint_card(index, layout.cards[index], clock, text, tokens);
             self.drawn[index] = current;
             self.flipping[index] = progress.is_some();
         }
     }
 
-    /// 烘「卡片底」：底图 + 每张卡的阴影、表面、上下明暗与中线接缝。
+    /// 画日期：`2026 年 12 月 10 日 周四`。
+    fn paint_date(
+        &mut self,
+        text: &mut TextEngine,
+        tokens: &Tokens,
+        scale: TypeScale,
+        layout: &Layout,
+        clock: &FlipClock,
+    ) {
+        text.draw_centered(
+            &mut self.cover,
+            &clock.time().date_text(),
+            layout.date,
+            scale.role(TypeRole::Body),
+            tokens.on_surface.with_alpha(0.82),
+        );
+    }
+
+    /// 烘「卡片底」：每张卡自己的底图 + 阴影、表面、上下明暗与中线接缝。
     ///
-    /// 只烘底不烘数字：翻页时才能把任意一张卡的区域整块拷回来重画。
+    /// 只烘底不烘数字：翻页时才能把任意一张卡的区域整块贴回来重画。
+    ///
+    /// 每张卡只留卡片本身那么大一块画布，六张加起来不过几张卡的面积。卡片
+    /// 外面（卡缝、卡四周）都是同一张底图，拼抽屉层时整屏铺一次就够，不必为
+    /// 每张卡各存一整屏。相邻卡片的投影会越过卡缝落到这张卡上，所以每张卡的
+    /// 画布里都要把六张卡的投影按同样顺序画一遍 —— 与整屏烘出来的结果逐像素
+    /// 一致。
+    ///
+    /// 底图直接取自抽屉层：烘卡片时它还是「壁纸 + 压暗」，卡片那一块尚未被
+    /// 任何东西压过 —— 省掉一份整尺寸底图副本。
     fn bake_cards(&mut self, tokens: &Tokens, layout: &Layout) {
         let Self {
-            base,
-            card_bg,
+            cover,
+            cards,
             tiles,
-            bg_stale,
             ..
         } = self;
-        card_bg.set_opacity(1.0);
-        card_bg.copy_from(base);
-        for rect in layout.cards {
-            card_bg.soft_shadow(
-                rect,
-                radius_all(card_radius(rect)),
-                26.0,
-                8.0,
-                Color::rgba(0, 0, 0, 120),
+        for (index, rect) in layout.cards.iter().enumerate() {
+            let width = rect.w.round().max(1.0) as u32;
+            let height = rect.h.round().max(1.0) as u32;
+            let local = Rect::new(0.0, 0.0, rect.w, rect.h);
+            let slot = &mut cards[index];
+            if (slot.width(), slot.height()) != (width, height) {
+                *slot = Canvas::new(width, height);
+            }
+            slot.set_opacity(1.0);
+            slot.copy_rect_from(
+                cover,
+                Rect::new(rect.x, rect.y, rect.w, rect.h),
+                local,
             );
-        }
-        for rect in layout.cards {
+            for other in layout.cards {
+                slot.soft_shadow(
+                    Rect::new(
+                        other.x - rect.x,
+                        other.y - rect.y,
+                        other.w,
+                        other.h,
+                    ),
+                    radius_all(card_radius(other)),
+                    26.0,
+                    8.0,
+                    Color::rgba(0, 0, 0, 120),
+                );
+            }
             widget::glass(
-                card_bg,
-                rect,
-                card_radius(rect),
+                slot,
+                local,
+                card_radius(*rect),
                 tokens.surface_container,
             );
             // 上下两半的明暗差 + 中线接缝：翻页日历上那道折痕。
             let half = rect.h * 0.5;
-            card_bg.fill_rect(
-                Rect::new(rect.x, rect.y, rect.w, half),
+            slot.fill_rect(
+                Rect::new(0.0, 0.0, rect.w, half),
                 Color::rgba(0, 0, 0, 8),
             );
-            card_bg.fill_rect(
-                Rect::new(rect.x, rect.y + half, rect.w, half),
+            slot.fill_rect(
+                Rect::new(0.0, half, rect.w, half),
                 Color::rgba(0, 0, 0, 26),
             );
-            seam(card_bg, rect);
+            seam(slot, local);
         }
         // 卡片底换了，切片里烘的旧底也就作废。
         for tile in tiles {
             tile.value = BLANK;
         }
-        *bg_stale = false;
     }
 
     /// 把一张卡片恢复成「没有数字」的卡片底。
-    fn restore_card(&mut self, rect: Rect) {
-        self.cover.copy_rect_from(&self.card_bg, rect, rect);
+    fn restore_card(&mut self, index: usize, rect: Rect) {
+        self.cover.copy_rect_from(
+            &self.cards[index],
+            Rect::new(0.0, 0.0, rect.w, rect.h),
+            rect,
+        );
     }
 
     /// 准备一格切片：卡片底 + 指定数字。已经烘好同一数字就直接复用。
     fn ensure_tile(
         &mut self,
+        card: usize,
         slot: usize,
         value: u8,
         rect: Rect,
         text: &mut TextEngine,
         tokens: &Tokens,
     ) {
-        let Self { card_bg, tiles, .. } = self;
+        let Self { cards, tiles, .. } = self;
         let tile = &mut tiles[slot];
         let width = rect.w.round().max(1.0) as u32;
         let height = rect.h.round().max(1.0) as u32;
@@ -516,12 +740,9 @@ impl Scene {
         if tile.value == value {
             return;
         }
+        let local = Rect::new(0.0, 0.0, rect.w, rect.h);
         tile.canvas.set_opacity(1.0);
-        tile.canvas.copy_rect_from(
-            card_bg,
-            Rect::new(rect.x, rect.y, rect.w, rect.h),
-            Rect::new(0.0, 0.0, rect.w, rect.h),
-        );
+        tile.canvas.copy_rect_from(&cards[card], local, local);
         render_digit(
             &mut tile.canvas,
             text,
@@ -537,18 +758,18 @@ impl Scene {
     /// 画一张卡：静止时整张贴，翻页时只贴卡面还没盖住的那几截。
     fn paint_card(
         &mut self,
+        index: usize,
         rect: Rect,
-        current: u8,
-        previous: u8,
-        progress: Option<f32>,
+        clock: &FlipClock,
         text: &mut TextEngine,
         tokens: &Tokens,
     ) {
+        let (current, previous, progress) = clock.digit(index);
         // 卡高是偶数，中线正好落在像素边界上，上下两半各占半张。
         let half = (rect.h * 0.5).round();
-        self.restore_card(rect);
+        self.restore_card(index, rect);
         let Some(p) = progress else {
-            self.ensure_tile(0, current, rect, text, tokens);
+            self.ensure_tile(index, 0, current, rect, text, tokens);
             self.cover.copy_rect_from(
                 &self.tiles[0].canvas,
                 Rect::new(0.0, 0.0, rect.w, half),
@@ -577,8 +798,8 @@ impl Scene {
         let flap = flap.round();
         let shade = flap_shade(flap / half);
 
-        self.ensure_tile(0, current, rect, text, tokens);
-        self.ensure_tile(1, previous, rect, text, tokens);
+        self.ensure_tile(index, 0, current, rect, text, tokens);
+        self.ensure_tile(index, 1, previous, rect, text, tokens);
 
         if !rising {
             // 前半程：上半张露出新值，下半张还是旧值，旧值上半张正往下折。
@@ -645,8 +866,18 @@ impl Scene {
     }
 }
 
-/// 画一帧锁屏。
-pub fn draw(frame: &mut Frame, bar: &BarFile, scene: &mut Scene, view: &View) {
+/// 画一帧，返回「屏幕上这一帧的像素该从哪儿取」。
+///
+/// 返回值是 `true` 表示合成结果在 `frame.canvas` 里（抽屉被抽走、露出了
+/// 登录层，这时屏幕上是「底图 + 登录层 + 半截抽屉」三者的合成）；`false`
+/// 表示屏幕要显示的就是抽屉层本身，调用方直接拿 `scene.cover` 当像素来源
+/// 即可，不必再往画布上拷一份整屏。
+pub fn draw(
+    frame: &mut Frame,
+    bar: &BarFile,
+    scene: &mut Scene,
+    view: &View,
+) -> bool {
     let Frame {
         canvas,
         text,
@@ -665,25 +896,28 @@ pub fn draw(frame: &mut Frame, bar: &BarFile, scene: &mut Scene, view: &View) {
     }
 
     if offset <= 0 {
-        // 抽屉完全盖住屏幕：直接贴抽屉层。抽屉层是不透明的，
-        // 先铺一遍底图再盖上去纯属多拷 13MB。
+        // 抽屉完全盖住屏幕：屏幕上要显示的就是抽屉层本身。像素来源直接
+        // 是 `cover`，这块画布此刻和屏幕内容完全重复 —— 放掉它，把整屏
+        // 内存还给内核；抽屉抽走时再按需分配回来。
         //
-        // 这一层是锁屏 99% 时间里的稳态：只有正在翻的那张卡会变，所以
-        // 只把抽屉层这一帧真正画过的矩形拷到屏幕上，其余像素原样留着。
-        // 屏幕缓冲跨帧复用，它上面的旧内容就是对的 —— 整屏 13MB 拷贝
-        // 换成一张卡的区域（几十 KB），这是「翻页不再卡」的关键一步。
-        let area = scene.cover.take_damage();
-        if scene.full {
-            // 屏幕缓冲还没和抽屉层对齐过（新建、换尺寸、刚从抽屉动画
-            // 回来）：整屏贴一次。
-            canvas.copy_from(&scene.cover);
-            scene.full = false;
-        } else if let Some(area) = area {
-            canvas.copy_rect_from(&scene.cover, area, area);
-        }
+        // 这是锁屏 99% 时间里的稳态：只有正在翻的那张卡会变，上传那一侧
+        // 按行指纹比对，仍然只提交那一张卡覆盖的行。
+        canvas.release();
+        scene.release_patch_full();
     } else {
-        // 1) 底图：与桌面同一张壁纸（压暗已烘进底图），登录层直接铺在上面。
-        canvas.copy_from(&scene.base);
+        // 抽屉露出来了：合成要画进画布，静止期间被释放的缓冲先分配回来。
+        canvas.ensure();
+        scene.ensure_patch_full();
+
+        // 1) 底图：抽屉层在时钟区之外与底图逐像素相同，所以先整屏铺一遍
+        //    抽屉层，再把时钟那一小块纯底图盖回去 —— 两块拼起来就是完整的
+        //    底图，登录层直接铺在上面，整屏底图副本因此不必常驻。
+        canvas.copy_from(&scene.cover);
+        canvas.copy_rect_from(
+            &scene.patch_full,
+            scene.patch_full.bounds(),
+            scene.patch_rect,
+        );
 
         // 2) 登录层：先画，抽屉会从下往上把它露出来。
         let ui_alpha = ((view.reveal - 0.12) / 0.88).clamp(0.0, 1.0);
@@ -705,17 +939,15 @@ pub fn draw(frame: &mut Frame, bar: &BarFile, scene: &mut Scene, view: &View) {
             );
         }
 
-        // 这一帧屏幕上是「底图 + 登录层 + 半截抽屉」，已经不是抽屉层本身。
-        // 抽屉再合上时不能只补脏区，必须整屏贴一次，否则登录层会残留在
-        // 抽屉外面。
-        scene.full = true;
+        // 4) 解锁淡出：整屏压黑再交还会话，避免直接闪回桌面。
+        //    淡出只发生在登录阶段（抽屉已经抽走），合成结果就在画布上。
+        if view.fade > 0.0 {
+            let alpha = (view.fade * 255.0).round().clamp(0.0, 255.0) as u8;
+            canvas.fill_rect(layout.bounds, Color::rgba(0, 0, 0, alpha));
+        }
     }
 
-    // 4) 解锁淡出：整屏压黑再交还会话，避免直接闪回桌面。
-    if view.fade > 0.0 {
-        let alpha = (view.fade * 255.0).round().clamp(0.0, 255.0) as u8;
-        canvas.fill_rect(layout.bounds, Color::rgba(0, 0, 0, alpha));
-    }
+    offset > 0
 }
 
 /// 把一位数字画进切片画布。
@@ -793,11 +1025,11 @@ fn draw_login(
         layout.field.h,
     );
     // 密码框与设置、文件管理器的搜索框同一档：整桌面只有一套输入框语言，
-    // 圆角固定 16dp，锁屏不再单独用一颗药丸。
+    // 圆角由控件自身宽高按 [`widget::radius`] 算出，锁屏不再单独用一颗药丸。
     widget::glass(
         canvas,
         field,
-        widget::FIELD_RADIUS,
+        widget::radius(field.w, field.h),
         tokens.surface_container,
     );
     let icon = Rect::new(
@@ -1037,8 +1269,14 @@ mod tests {
         let clock = FlipClock::new(Clock::from_epoch_seconds(0));
         let prompt = Prompt::default();
         let mut scene = scene(640, 480);
-        draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
-        assert_eq!(frame.canvas.pixel(1, 1)[3], 255, "锁屏底色必须不透明");
+        // 抽屉盖满屏幕时屏幕内容就是抽屉层，画布会被释放掉。
+        assert!(!draw(
+            &mut frame,
+            &bar,
+            &mut scene,
+            &view(&clock, &prompt, 0.0)
+        ));
+        assert_eq!(scene.cover().pixel(1, 1)[3], 255, "锁屏底色必须不透明");
     }
 
     #[test]
@@ -1050,19 +1288,98 @@ mod tests {
         let mut scene = scene(640, 480);
         let layout = layout(640, 480, scale());
 
-        draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
-        let locked = frame.canvas.pixel(
+        assert!(!draw(
+            &mut frame,
+            &bar,
+            &mut scene,
+            &view(&clock, &prompt, 0.0)
+        ));
+        let locked = scene.cover().pixel(
             layout.avatar.center_x() as u32,
             layout.avatar.center_y() as u32,
         );
 
-        draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 1.0));
+        assert!(draw(
+            &mut frame,
+            &bar,
+            &mut scene,
+            &view(&clock, &prompt, 1.0)
+        ));
         let login = frame.canvas.pixel(
             layout.avatar.center_x() as u32,
             layout.avatar.center_y() as u32,
         );
         assert_ne!(locked, login, "抽屉抽走后头像必须露出来");
         assert_eq!(login[3], 255, "头像必须是不透明的实心圆");
+    }
+
+    /// 登录层的底图是「抽屉层整屏 + 时钟区纯底图小块」拼出来的，必须和壁纸
+    /// 基本一致 —— 拼错就是卡片、投影留在登录层上。
+    #[test]
+    fn login_backdrop_is_pure_wallpaper() {
+        let (width, height) = (640, 480);
+        let bar = yl_ui::load_bar();
+        let clock = FlipClock::new(Clock::from_epoch_seconds(0));
+        let prompt = Prompt::default();
+        let mut frame = frame(width, height);
+        let mut scene = scene(width, height);
+        draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
+        draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 1.0));
+
+        // 同一组参数新建的场景还没画卡片，抽屉层里就是「壁纸 + 压暗」本身。
+        let reference = self::scene(width, height);
+        let wallpaper = |x: u32, y: u32| reference.cover.pixel(x, y);
+
+        let layout = layout(width, height, scale());
+        // 时钟区里（第一张卡正中）：抽屉层上是卡片，登录层上必须是壁纸。
+        // 小块底图按 1/2 存、用到时再放大，允许一点重采样误差，但绝不能
+        // 是卡片本身的亮色。
+        let (cx, cy) = layout.cards[0].center();
+        let backdrop = frame.canvas.pixel(cx as u32, cy as u32);
+        let pure = wallpaper(cx as u32, cy as u32);
+        let off = backdrop[..3]
+            .iter()
+            .zip(pure[..3].iter())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(off <= 4, "卡片区没还原成底图：{backdrop:?} / {pure:?}");
+        // 整块时钟区的底图都是「1/2 缩小再放大」拼回来的，网格采样确认它
+        // 处处都接近壁纸本身；登录层的头像 / 名字 / 密码框压在这块区域上，
+        // 采样时跳过。
+        let patch = scene.patch_rect;
+        let mut worst = 0u8;
+        let mut y = patch.y as u32 + 4;
+        while y < (patch.bottom() as u32).saturating_sub(4) {
+            let mut x = patch.x as u32 + 4;
+            while x < (patch.right() as u32).saturating_sub(4) {
+                let covered =
+                    [layout.avatar, layout.name, layout.field, layout.hint]
+                        .iter()
+                        .any(|rect| {
+                            rect.expand(10.0).contains(x as f32, y as f32)
+                        });
+                if !covered {
+                    let got = frame.canvas.pixel(x, y);
+                    let want = wallpaper(x, y);
+                    let delta = got[..3]
+                        .iter()
+                        .zip(want[..3].iter())
+                        .map(|(a, b)| a.abs_diff(*b))
+                        .max()
+                        .unwrap();
+                    worst = worst.max(delta);
+                }
+                x += 16;
+            }
+            y += 16;
+        }
+        // 阈值放在 12：壁纸自带的颗粒纹理在 1/2 采样后必然丢一点，最多十来个
+        // 灰阶；而真正的错位（卡片、投影留在登录层上）会差到上百。
+        assert!(worst <= 12, "时钟区底图有重采样痕迹：偏差 {worst}");
+        // 时钟区外：本来就是底图，拼装不该动它。
+        let (ox, oy) = (4, 4);
+        assert_eq!(frame.canvas.pixel(ox, oy), wallpaper(ox, oy));
     }
 
     #[test]
@@ -1141,12 +1458,12 @@ mod tests {
         draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
         assert!(!scene.cover_stale);
 
-        // 秒变了：必须重烘
+        // 秒变了：那一位必须重画，但抽屉层不必整块重烘
         let next = Clock::from_epoch_seconds(1);
         clock.set_time(next);
-        scene.invalidate_cover();
         draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
         assert!(!scene.cover_stale);
+        assert!(!scene.date_stale);
     }
 
     #[test]
@@ -1213,6 +1530,10 @@ mod tests {
 
         // 逐像素比对整张卡：上半张要跟「新数字」一致，下半张要跟「旧数字」
         // 一致。只比对新旧确实不同的像素，避免拿两边都一样的卡底凑数。
+        // 抽屉盖满屏幕时屏幕内容就是抽屉层本身，所以比的是 `cover`。
+        let cover_old = scene_old.cover();
+        let cover_new = scene_new.cover();
+        let cover_flip = scene_flip.cover();
         let x0 = card.x.round() as u32;
         let x1 = (card.x + card.w).round() as u32;
         let y0 = card.y.round() as u32;
@@ -1221,12 +1542,12 @@ mod tests {
         let (mut upper_diff, mut lower_diff) = (0, 0);
         for y in y0..y1 {
             for x in x0..x1 {
-                let old_px = old.canvas.pixel(x, y);
-                let new_px = new.canvas.pixel(x, y);
+                let old_px = cover_old.pixel(x, y);
+                let new_px = cover_new.pixel(x, y);
                 if old_px == new_px {
                     continue;
                 }
-                let got = flip.canvas.pixel(x, y);
+                let got = cover_flip.pixel(x, y);
                 if y < mid {
                     upper_diff += 1;
                     assert_eq!(got, new_px, "上半张 ({x},{y}) 应已换成新数字");
@@ -1255,8 +1576,8 @@ mod tests {
         let clock = FlipClock::new(Clock::from_epoch_seconds(0));
         let prompt = Prompt::default();
         draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
-        // 左上角落在卡片外，看到的就是压暗后的壁纸本身。
-        let px = frame.canvas.pixel(1, 1);
+        // 左上角落在卡片外，看到的就是压暗后的壁纸本身（抽屉层即屏幕内容）。
+        let px = scene.cover().pixel(1, 1);
         assert!(
             px[2] > px[0],
             "壁纸是蓝的，锁屏上也必须是蓝的（否则就是暗红）：{px:?}"
@@ -1281,8 +1602,8 @@ mod tests {
         let covered = yl_core::raster::cover(&image, width, height);
         let file = Scene::from_cover(width, height, &covered);
         for (x, y) in [(1, 1), (width / 2, 1), (1, height - 2)] {
-            let a = generated.base.pixel(x, y);
-            let b = file.base.pixel(x, y);
+            let a = generated.cover.pixel(x, y);
+            let b = file.cover.pixel(x, y);
             for channel in 0..3 {
                 assert!(
                     a[channel].abs_diff(b[channel]) <= 1,
@@ -1324,11 +1645,12 @@ mod tests {
         let mut clock = FlipClock::new(Clock::from_epoch_seconds(0));
         let prompt = Prompt::default();
         let mut pixels = Vec::new();
+        let mut upload = yl_ui::paint::FrameUpload::new();
+        let stride = w as usize * 4;
 
         draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
-        frame.canvas.to_argb8888_premultiplied_into(&mut pixels);
+        scene.cover().to_argb8888_premultiplied_into(&mut pixels);
 
-        frame.canvas.take_damage();
         clock.set_time(Clock::from_epoch_seconds(1));
         let mut worst = 0.0f64;
         let mut paint_ms = 0.0f64;
@@ -1340,7 +1662,8 @@ mod tests {
             draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
             paint_ms += tick.elapsed().as_secs_f64();
             let tick = std::time::Instant::now();
-            if let Some(dirty) = frame.damage_argb(&mut pixels) {
+            if let Some(dirty) = upload.dirty(scene.cover()) {
+                upload.paint(scene.cover(), &mut pixels, stride, dirty, false);
                 area = dirty;
             }
             conv_ms += tick.elapsed().as_secs_f64();
@@ -1402,6 +1725,20 @@ mod tests {
         println!("共享内存写入：逐行 {rows:.2}ms/帧，整行 {full:.2}ms/帧");
     }
 
+    /// 与 `app` 一样按绘制结果挑像素来源，交给行指纹比对。
+    fn commit_area(
+        frame: &Frame,
+        scene: &Scene,
+        composited: bool,
+        upload: &mut yl_ui::paint::FrameUpload,
+    ) -> Option<Rect> {
+        let source = match composited {
+            true => &frame.canvas,
+            false => scene.cover(),
+        };
+        upload.dirty(source)
+    }
+
     /// 锁屏静止时屏幕上一块像素都不该变：不重绘、不转换、不上传。
     #[test]
     fn steady_frame_reports_no_damage() {
@@ -1411,23 +1748,30 @@ mod tests {
         let mut scene = scene(width, height);
         let mut clock = FlipClock::new(Clock::from_epoch_seconds(0));
         let prompt = Prompt::default();
+        let mut upload = yl_ui::paint::FrameUpload::new();
 
         // 首帧必须整屏铺一次：屏幕缓冲里还是空的。
-        draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
+        let composited =
+            draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
         assert_eq!(
-            frame.canvas.take_damage(),
+            commit_area(&frame, &scene, composited, &mut upload),
             Some(Rect::new(0.0, 0.0, width as f32, height as f32)),
             "首帧必须整屏贴抽屉层"
         );
 
         // 让所有翻页动画跑完，再画一帧把收尾的静止画面补上。
         clock.advance(1000.0);
-        draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
-        frame.canvas.take_damage();
+        let composited =
+            draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
+        commit_area(&frame, &scene, composited, &mut upload);
 
         // 之后什么都没变：脏区为空，调用方据此跳过提交。
-        draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
-        assert!(frame.canvas.take_damage().is_none(), "静止帧不该有任何脏区");
+        let composited =
+            draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
+        assert!(
+            commit_area(&frame, &scene, composited, &mut upload).is_none(),
+            "静止帧不该有任何脏区"
+        );
     }
 
     /// 翻页帧的脏区必须只覆盖正在翻的那张卡，不能退回整屏。
@@ -1441,44 +1785,114 @@ mod tests {
         let prompt = Prompt::default();
         let layout = layout(width, height, scale());
         let card = layout.cards[5];
+        let mut upload = yl_ui::paint::FrameUpload::new();
 
-        draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
-        frame.canvas.take_damage();
+        let composited =
+            draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
+        commit_area(&frame, &scene, composited, &mut upload);
 
         clock.set_time(Clock::from_epoch_seconds(1));
         clock.advance(96.0);
-        draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
-        let area = frame.canvas.take_damage().expect("翻页必须有脏区");
-        assert_eq!(
-            area.intersect(card),
-            area,
-            "翻页脏区 {area:?} 必须落在秒位卡片 {card:?} 内"
+        let composited =
+            draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
+        let area = commit_area(&frame, &scene, composited, &mut upload)
+            .expect("翻页必须有脏区");
+        // 脏区精确到整行，所以横向总是整屏宽；纵向必须落在正在翻的那张卡里。
+        assert!(
+            area.y >= card.y - 1.0 && area.bottom() <= card.bottom() + 1.0,
+            "翻页脏区 {area:?} 必须落在秒位卡片 {card:?} 的纵向范围内"
         );
         assert!(
-            area.w < width as f32 * 0.5,
+            area.h < height as f32 * 0.5,
             "翻页脏区 {area:?} 不该扩散到半屏"
         );
     }
 
-    /// 抽屉抽走后合回来时，屏幕上是登录层，必须整屏重贴一次抽屉层。
+    /// 完整走一遍 `app` 的提交管线：画一帧、按行指纹找脏区、把脏区写进
+    /// 共享内存映射的模拟缓冲。
+    fn show(
+        frame: &mut Frame,
+        bar: &BarFile,
+        scene: &mut Scene,
+        upload: &mut yl_ui::paint::FrameUpload,
+        screen: &mut [u8],
+        view: &View,
+    ) {
+        let composited = draw(frame, bar, scene, view);
+        let source = match composited {
+            true => &frame.canvas,
+            false => scene.cover(),
+        };
+        let stride = frame.canvas.width() as usize * 4;
+        if let Some(area) = upload.dirty(source) {
+            upload.paint(source, screen, stride, area, false);
+        }
+    }
+
+    /// 抽屉抽走后合回来时，屏幕上必须整屏回到抽屉层，登录层不能有残留。
+    ///
+    /// 脏区由行指纹算出，未必是「整屏一块」，但只要逐像素对得上就说明
+    /// 增量提交没有漏行——这比断言脏区形状更贴近真正要保证的东西。
     #[test]
-    fn cover_comes_back_with_a_full_repaint() {
+    fn cover_comes_back_without_login_leftovers() {
         let (width, height) = (640, 480);
         let bar = yl_ui::load_bar();
         let mut frame = frame(width, height);
         let mut scene = scene(width, height);
         let clock = FlipClock::new(Clock::from_epoch_seconds(0));
         let prompt = Prompt::default();
+        let mut upload = yl_ui::paint::FrameUpload::new();
+        let mut screen = vec![0u8; width as usize * 4 * height as usize];
 
-        draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
-        frame.canvas.take_damage();
-        draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.5));
-        frame.canvas.take_damage();
-        draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
+        for reveal in [0.0, 0.5, 0.0] {
+            show(
+                &mut frame,
+                &bar,
+                &mut scene,
+                &mut upload,
+                &mut screen,
+                &view(&clock, &prompt, reveal),
+            );
+        }
+
+        let expected = scene.cover().to_argb8888_premultiplied();
         assert_eq!(
-            frame.canvas.take_damage(),
-            Some(Rect::new(0.0, 0.0, width as f32, height as f32)),
-            "抽屉合上时必须整屏重贴，否则登录层会残留在屏幕上"
+            screen, expected,
+            "抽屉合上后屏幕必须整屏回到抽屉层，登录层不能残留"
         );
+    }
+
+    /// 静止锁屏时画布像素缓冲必须被释放：屏幕上那份就是抽屉层本身，
+    /// 再留一份整屏副本纯属重复。抽屉抽走后要能按需分配回来。
+    #[test]
+    fn idle_cover_releases_the_composite_canvas() {
+        let (width, height) = (320, 240);
+        let bar = yl_ui::load_bar();
+        let mut frame = frame(width, height);
+        let mut scene = scene(width, height);
+        let clock = FlipClock::new(Clock::from_epoch_seconds(0));
+        let prompt = Prompt::default();
+
+        assert!(!draw(
+            &mut frame,
+            &bar,
+            &mut scene,
+            &view(&clock, &prompt, 0.0)
+        ));
+        assert!(
+            !frame.canvas.is_allocated(),
+            "抽屉盖满屏幕时不该留着整屏合成缓冲"
+        );
+        assert_eq!(frame.canvas.width(), width);
+        assert_eq!(frame.canvas.height(), height);
+
+        // 抽屉抽走：画布要重新分配出来，登录层才画得进去。
+        assert!(draw(
+            &mut frame,
+            &bar,
+            &mut scene,
+            &view(&clock, &prompt, 1.0)
+        ));
+        assert!(frame.canvas.is_allocated(), "抽走抽屉后必须分配回画布");
     }
 }

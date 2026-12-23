@@ -9,10 +9,10 @@ use yl_core::icons;
 use yl_ui::geom::Rect;
 use yl_ui::icon;
 use yl_ui::widget;
-use yl_ui::{Canvas, Color, Feedback, Shape, TextEngine, Tokens};
+use yl_ui::{Canvas, Color, Feedback, Material, Shape, TextEngine, Tokens};
 
 use crate::apps::DockApp;
-use crate::layout::{self, DockLayout, ICON_CELL, RADIUS};
+use crate::layout::{self, DockLayout, ICON_CELL};
 use crate::state::DockState;
 
 /// 套件自绘图标的边长。
@@ -59,11 +59,15 @@ pub fn draw(
             .collect::<Vec<f32>>(),
     );
 
+    // 底板圆角与状态栏的岛同源：同一个配置值派生，Dock 不再自己存一个半径，
+    // 两条浮在桌面上的表面看起来才是同一套圆角。
+    // 底色同样走全局材质：Dock 与栏、窗口一起受同一个透明度控制。
+    let material = Material::from_bar(bar);
     widget::glass(
         canvas,
         base.glass,
-        RADIUS.min(base.glass.h * 0.5),
-        tokens.surface,
+        shape.large.min(base.glass.h * 0.5),
+        material.window(tokens),
     );
 
     for (index, app) in state.apps.iter().enumerate() {
@@ -137,7 +141,7 @@ fn draw_chip(
         base,
         feedback,
         tokens,
-        widget::RADIUS.min(side * 0.5),
+        widget::icon_layer_radius(side),
         widget::CHIP_DOCK,
     );
 }

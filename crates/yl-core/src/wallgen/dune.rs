@@ -2,7 +2,7 @@
 
 use crate::png::Image;
 
-use super::primitives::{cover, put, rand, ramp, RgbF};
+use super::primitives::{cover, put, ramp, rand, RgbF};
 
 /// 沙丘：远天由靛蓝褪成暖橙，一轮低悬的夕阳压在沙脊后面；五道沙脊由远
 /// 及近铺开，迎光的一侧亮、背光的一侧沉，脊线上留一道细窄的受光边，沙面
@@ -55,9 +55,7 @@ pub(super) fn dune(image: &mut Image, hue: f64, seed: u64) {
             let w1 = (u * freq * tau + phase).sin();
             let w2 = (u * freq * 2.4 * tau + phase2).sin();
             let w3 = (u * freq * 5.1 * tau + phase * 1.7).sin();
-            row.push(
-                (level + amp * (0.72 * w1 + 0.26 * w2 + 0.10 * w3)) * hf,
-            );
+            row.push((level + amp * (0.72 * w1 + 0.26 * w2 + 0.10 * w3)) * hf);
         }
         // 坡度：相邻列的差分，供受光 / 背光判断用。
         let mut srow = vec![0.0f32; width as usize];

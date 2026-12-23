@@ -747,6 +747,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "yl-app"
+version = "0.1.0"
+dependencies = [
+ "yl-core",
+ "yl-ipc",
+ "yl-ui",
+ "yl-wayland",
+]
+
+[[package]]
 name = "yl-bar"
 version = "0.1.0"
 dependencies = [
@@ -810,6 +820,7 @@ dependencies = [
 name = "yl-files"
 version = "0.1.0"
 dependencies = [
+ "yl-app",
  "yl-core",
  "yl-ipc",
  "yl-ui",
@@ -841,6 +852,7 @@ name = "yl-monitor"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "yl-app",
  "yl-core",
  "yl-ipc",
  "yl-ui",
@@ -851,6 +863,7 @@ dependencies = [
 name = "yl-music"
 version = "0.1.0"
 dependencies = [
+ "yl-app",
  "yl-core",
  "yl-ipc",
  "yl-ui",
@@ -861,6 +874,7 @@ dependencies = [
 name = "yl-note"
 version = "0.1.0"
 dependencies = [
+ "yl-app",
  "yl-core",
  "yl-ipc",
  "yl-ui",
@@ -892,6 +906,7 @@ dependencies = [
 name = "yl-pic"
 version = "0.1.0"
 dependencies = [
+ "yl-app",
  "yl-core",
  "yl-ipc",
  "yl-ui",
@@ -905,6 +920,7 @@ dependencies = [
  "libc",
  "wayland-client",
  "wayland-protocols-wlr",
+ "yl-app",
  "yl-core",
  "yl-ipc",
  "yl-ui",
@@ -916,6 +932,7 @@ name = "yl-settings"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "yl-app",
  "yl-core",
  "yl-ipc",
  "yl-ui",
@@ -938,6 +955,7 @@ name = "yl-ui"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
+ "libc",
  "serde",
  "thiserror",
  "toml",
@@ -948,6 +966,7 @@ dependencies = [
 name = "yl-video"
 version = "0.1.0"
 dependencies = [
+ "yl-app",
  "yl-core",
  "yl-ipc",
  "yl-ui",

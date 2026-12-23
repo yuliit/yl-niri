@@ -72,6 +72,8 @@ pub struct Scene<'a> {
     pub sort_slide: f32,
     pub close: Feedback,
     pub focus_search: bool,
+    /// 输入光标这一帧是否亮着：与文件管理器同一套相位。
+    pub caret_on: bool,
     /// 状态栏右侧的操作反馈，优先于默认指标显示。
     pub message: Option<&'a str>,
     /// 采样失败时的提示，画成错误色。
@@ -112,25 +114,21 @@ fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         },
     );
 
+    draw_search(canvas, text, scene);
+
     if scene.tab == Tab::Processes {
         // 排序按钮与页签栏共用同一份分段控件原语：轨道、选中块与滑动曲线
         // 完全同源，因此「切页签」和「切排序」的动画一模一样。
-        widget::segmented_track(
-            canvas,
-            layout.sort_ctrl,
-            t.surface_container,
-        );
+        widget::segmented_track(canvas, layout.sort_ctrl, t.surface_container);
         let inner = layout.sort_ctrl.shrink(widget::SEGMENT_PAD);
         let items: Vec<Rect> = (0..SortKey::ALL.len())
-            .map(|index| {
-                widget::segment_rect(inner, index, SortKey::ALL.len())
-            })
+            .map(|index| widget::segment_rect(inner, index, SortKey::ALL.len()))
             .collect();
         for (index, rect) in layout.sort_items.iter().enumerate() {
             widget::feedback_overlay(
                 canvas,
                 *rect,
-                radius_all(widget::RADIUS.min(rect.h * 0.5)),
+                radius_all(widget::radius(rect.w, rect.h)),
                 t,
                 scene.sort_fb.get(index),
             );
@@ -152,6 +150,58 @@ fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
                 color,
             );
         }
+    }
+}
+
+/// 标题栏搜索框：进程一多就靠它按名称、PID 或命令行筛出目标。
+///
+/// 与文件管理器、启动器共用同一份搜索框原语，填充色与圆角同源；聚焦时
+/// 底下压一条主色横线，输入文字末尾跟一根闪烁光标。
+fn draw_search(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
+    let field = scene.layout.search;
+    // 窗口太窄时搜索框被整块让给标题，这里什么都不画。
+    if field.w <= 0.0 {
+        return;
+    }
+    let t = scene.tokens;
+    let content = widget::search_field(canvas, field, t, scene.focus_search);
+    let icon_rect = Rect::new(content.x, field.center_y() - 9.0, 18.0, 18.0);
+    icon::search(canvas, icon_rect, t.on_surface_variant);
+    let text_rect = Rect::new(
+        icon_rect.right() + 8.0,
+        field.y,
+        (content.right() - icon_rect.right() - 8.0).max(0.0),
+        field.h,
+    );
+    let body = scene.scale.role(TypeRole::Body);
+    if scene.filter.is_empty() {
+        let placeholder = match scene.tab {
+            Tab::Processes => "搜索进程",
+            Tab::Services => "搜索服务",
+            Tab::Startups => "搜索启动项",
+        };
+        let color = t.on_surface_variant.fade(0.7);
+        text.draw_ellipsized(canvas, placeholder, text_rect, body, color);
+    } else {
+        text.draw_ellipsized(
+            canvas,
+            scene.filter,
+            text_rect,
+            body,
+            t.on_surface,
+        );
+    }
+    if scene.focus_search && scene.caret_on {
+        // 光标跟在这段文字之后；文字被裁短时仍夹在框内，不会跑到框外。
+        let width = text.measure(scene.filter, body);
+        let caret_x = (text_rect.x + width + 1.0).min(text_rect.right() - 1.5);
+        let caret = Rect::new(
+            caret_x,
+            text_rect.y + 7.0,
+            1.5,
+            (text_rect.h - 14.0).max(1.0),
+        );
+        canvas.fill_rect(caret, t.primary);
     }
 }
 
@@ -338,7 +388,7 @@ fn draw_tabs(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         widget::feedback_overlay(
             canvas,
             *rect,
-            radius_all(widget::RADIUS.min(rect.h * 0.5)),
+            radius_all(widget::radius(rect.w, rect.h)),
             t,
             scene.tabs_fb.get(index),
         );
@@ -436,7 +486,7 @@ fn draw_process_header(
         canvas,
         text,
         columns.mem,
-        "内存",
+        "PSS",
         size,
         scene,
         SortKey::Memory,
@@ -586,7 +636,7 @@ fn draw_process_row(
     if selected {
         canvas.fill_rounded_rect(
             row,
-            radius_all(widget::ROW_RADIUS),
+            radius_all(widget::radius(row.w, row.h)),
             t.primary_container,
         );
     }
@@ -709,7 +759,7 @@ fn draw_service_row(
     if selected {
         canvas.fill_rounded_rect(
             row,
-            radius_all(widget::ROW_RADIUS),
+            radius_all(widget::radius(row.w, row.h)),
             t.primary_container,
         );
     }
@@ -805,7 +855,7 @@ fn draw_startup_row(
     if selected {
         canvas.fill_rounded_rect(
             row,
-            radius_all(widget::ROW_RADIUS),
+            radius_all(widget::radius(row.w, row.h)),
             t.primary_container,
         );
     }
@@ -1068,7 +1118,7 @@ fn draw_status(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         let chip = Rect::new(chip.x, chip.y, width, chip.h);
         canvas.fill_rounded_rect(
             chip,
-            radius_all(widget::RADIUS.min(chip.h * 0.5)),
+            radius_all(widget::radius(chip.w, chip.h)),
             t.surface_high,
         );
         let inner =
@@ -1268,6 +1318,7 @@ mod tests {
             sort_slide: SortKey::Cpu.index() as f32,
             close: Feedback::default(),
             focus_search: false,
+            caret_on: true,
             message: None,
             error: None,
         };
@@ -1275,6 +1326,21 @@ mod tests {
         let mut text = TextEngine::new(&config.bar.font, &config.term.font);
         draw(&mut canvas, &mut text, &scene);
         canvas
+    }
+
+    #[test]
+    fn render_paints_the_toolbar_search_field() {
+        let rows = vec![process(1, "alpha", 'R')];
+        let canvas = render(Tab::Processes, &rows, &[], &[]);
+        let layout = layout::compute(880.0, 660.0, SortKey::ALL.len());
+        let field = layout.search;
+        assert!(field.w > 0.0, "默认宽度下应有搜索框");
+        // 搜索框是浮在工具栏上的一层容器，框内底色与栏外底色必须不同。
+        let inside =
+            canvas.pixel((field.x + 4.0) as u32, field.center_y() as u32);
+        let outside =
+            canvas.pixel((field.x - 4.0) as u32, field.center_y() as u32);
+        assert!(differs(inside, outside), "搜索框没画出来");
     }
 
     #[test]

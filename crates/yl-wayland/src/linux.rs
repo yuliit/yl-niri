@@ -55,6 +55,13 @@ use crate::types::{
 /// 每个表面维护的共享内存槽：一个 memfd + 两个可轮换的 buffer。
 struct ShmSlot {
     file: File,
+    /// memfd 的 `MAP_SHARED` 映射，两格首尾相接。
+    ///
+    /// 增量提交直接往这里画，省掉调用方那份整帧预乘镜像（每窗口 6 MB），
+    /// 也省掉每帧 `lseek` + `write` 的系统调用：合成器看到的就是同一片
+    /// 页缓存，写完即生效，不需要额外的 flush。
+    map: *mut u8,
+    map_len: usize,
     pool: wl_shm_pool::WlShmPool,
     buffers: Vec<wl_buffer::WlBuffer>,
     width: u32,
@@ -81,6 +88,7 @@ impl ShmSlot {
         let frame = stride * height as usize;
         let total = frame * 2;
         let file = create_memfd("yl-shm", total)?;
+        let map = map_shared(&file, total)?;
         let pool = shm.create_pool(file.as_fd(), total as i32, qh, ());
         let mut buffers = Vec::with_capacity(2);
         for index in 0..2 {
@@ -97,6 +105,8 @@ impl ShmSlot {
         }
         Ok(Self {
             file,
+            map,
+            map_len: total,
             pool,
             buffers,
             width,
@@ -105,6 +115,40 @@ impl ShmSlot {
             next: 0,
             both_filled: false,
         })
+    }
+
+    /// 两格 buffer 的写时映射。
+    fn mapped_mut(&mut self) -> &mut [u8] {
+        // SAFETY: `map` 是 `ShmSlot::new` 里 mmap 出来、长度 `map_len` 的
+        // `MAP_SHARED` 映射，只在 `&mut self` 下解引用，不会与其它借用重叠。
+        unsafe { std::slice::from_raw_parts_mut(self.map, self.map_len) }
+    }
+
+    /// 直接在共享内存里画这一帧，返回 `(落在哪一格, 是否整帧重画)`。
+    ///
+    /// `paint` 对每一格各调用一次，拿到该格的整帧映射、行距，以及「这一格
+    /// 是否必须整帧重画」。两格都要写：合成器可能还拿着上一格没释放，轮到
+    /// 它时脏区必须已经是新内容，否则翻页会闪回两帧前的旧画面。
+    ///
+    /// 整帧重画时调用方必须把 damage 也放大到整屏：合成器只重新合成声明过
+    /// 的区域，其余部分仍用旧 buffer 的缓存纹理，画面就会前后对不上。
+    fn paint_direct(
+        &mut self,
+        paint: &mut impl FnMut(&mut [u8], usize, bool),
+    ) -> Result<(usize, bool), Error> {
+        let frame = self.stride * self.height as usize;
+        let full = !self.both_filled;
+        let index = self.next;
+        self.next = (self.next + 1) % self.buffers.len();
+        let stride = self.stride;
+        let count = self.buffers.len();
+        let map = self.mapped_mut();
+        for slot in 0..count {
+            let dst = &mut map[slot * frame..(slot + 1) * frame];
+            paint(dst, stride, full);
+        }
+        self.both_filled = true;
+        Ok((index, full))
     }
 
     /// 写入一帧像素，返回该帧落在哪个 buffer 上。
@@ -142,7 +186,8 @@ impl ShmSlot {
         self.file.write_all(slice).map_err(io_err)
     }
 
-    /// 只把 `area` 覆盖的行写进共享内存，返回这一帧落在哪个 buffer 上。
+    /// 只把 `area` 覆盖的行写进共享内存，返回这一帧落在哪个 buffer 上，
+    /// 以及是否退回了整帧写入。
     ///
     /// 锁屏静止时每帧只有一张卡片在变，整帧 13MB 的写入纯属白烧 IO。这里
     /// 按行只搬脏区，其余字节保持上一次写入的内容。
@@ -153,7 +198,7 @@ impl ShmSlot {
         &mut self,
         pixels: &[u8],
         area: (i32, i32, i32, i32),
-    ) -> Result<usize, Error> {
+    ) -> Result<(usize, bool), Error> {
         let frame = self.stride * self.height as usize;
         if pixels.len() < frame {
             return Err(Error::Io(format!(
@@ -163,12 +208,12 @@ impl ShmSlot {
         }
         let (x, y, w, h) = area;
         if w <= 0 || h <= 0 {
-            return Ok(self.next);
+            return Ok((self.next, false));
         }
         // 还没写过一整帧时脏区之外都是零，增量提交等于贴一张全透明的图。
         // 这一帧按整帧处理，顺便把每一格都填上。
         if !self.both_filled {
-            return self.write_frame(pixels);
+            return Ok((self.write_frame(pixels)?, true));
         }
         let index = self.next;
         self.next = (self.next + 1) % self.buffers.len();
@@ -204,7 +249,7 @@ impl ShmSlot {
                     .map_err(io_err)?;
             }
         }
-        Ok(index)
+        Ok((index, false))
     }
 
     fn buffer(&self, index: usize) -> wl_buffer::WlBuffer {
@@ -218,11 +263,45 @@ impl Drop for ShmSlot {
             buffer.destroy();
         }
         self.pool.destroy();
+        // 映射必须在 wl 对象之后拆：合成器那边可能还拿着这两格在做合成。
+        // SAFETY: `map` 来自 `map_shared`，长度为 `map_len`，只在这里释放一次。
+        unsafe {
+            libc::munmap(self.map as *mut libc::c_void, self.map_len);
+        }
     }
 }
 
 fn io_err(source: std::io::Error) -> Error {
     Error::Io(source.to_string())
+}
+
+/// 把 memfd 映射成可读写的共享内存，返回首地址。
+///
+/// `wl_shm` 池本来就是 memfd，合成器与客户端共享同一片页缓存；映射之后
+/// 客户端可以直接往像素里画，不必再 `lseek` + `write` 搬一遍。
+fn map_shared(file: &File, len: usize) -> Result<*mut u8, Error> {
+    if len == 0 {
+        return Err(Error::Io("共享内存长度为 0".to_string()));
+    }
+    // SAFETY: `file` 是本进程持有的 memfd，`len` 不超过它的大小（由调用方
+    // 用同一算式算出来），映射为 MAP_SHARED 后与池的 fd 指向同一片内存。
+    let ptr = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    if ptr == libc::MAP_FAILED {
+        return Err(Error::Io(format!(
+            "映射共享内存失败：{}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    Ok(ptr as *mut u8)
 }
 
 fn create_memfd(name: &str, size: usize) -> Result<File, Error> {
@@ -726,11 +805,8 @@ impl App {
             return false;
         };
         // 抑制器按 seat 生效：桌面只有一个 seat，取第一个即可。
-        let Some(seat) = self
-            .state
-            .seats
-            .iter()
-            .find_map(|entry| entry.wl.as_ref())
+        let Some(seat) =
+            self.state.seats.iter().find_map(|entry| entry.wl.as_ref())
         else {
             return false;
         };
@@ -1103,6 +1179,30 @@ impl App {
         let qh = self.queue.handle();
         self.state
             .commit_frame_incremental(&qh, id, pixels, width, height, area)
+    }
+
+    /// 直接在共享内存里画这一帧，调用方不必再准备整帧像素镜像。
+    ///
+    /// `paint` 会对两个 buffer 各调用一次，参数是 `(该格的整帧映射, 行距,
+    /// 是否必须整帧重画)`：`area` 覆盖的行需要画，`full` 为真时则要画满整屏
+    /// （新建的槽或尺寸刚变过，另一格还是空的）。返回后 damage 已经按需要
+    /// 放大到整屏，调用方不必自己判断。
+    ///
+    /// 这是目前唯一不需要整帧镜像的路径：像素在画的过程中就直接落进共享
+    /// 内存，省掉了每窗口一份 `宽×高×4` 的常驻缓冲，也省掉 `lseek` + `write`
+    /// 的搬运。缺点是无法再做 [`crate::check_argb`] 那样的整帧校验——字节
+    /// 直接写进池里，校验就得逐行读回来，反而更贵。
+    pub fn commit_frame_direct(
+        &mut self,
+        id: SurfaceId,
+        width: u32,
+        height: u32,
+        area: (i32, i32, i32, i32),
+        paint: impl FnMut(&mut [u8], usize, bool),
+    ) -> Result<(), Error> {
+        let qh = self.queue.handle();
+        self.state
+            .commit_frame_direct(&qh, id, width, height, area, paint)
     }
 
     /// 派发事件，最多等待 `timeout_ms` 毫秒；返回本轮产生的事件。
@@ -1652,6 +1752,30 @@ impl State {
         self.commit_frame_impl(qh, id, pixels, width, height, Some(area), true)
     }
 
+    /// 直接在共享内存里画这一帧，不再需要调用方准备整帧像素镜像。
+    fn commit_frame_direct(
+        &mut self,
+        qh: &QueueHandle<State>,
+        id: SurfaceId,
+        width: u32,
+        height: u32,
+        area: (i32, i32, i32, i32),
+        mut paint: impl FnMut(&mut [u8], usize, bool),
+    ) -> Result<(), Error> {
+        let Some(area) = clip_area(Some(area), width, height) else {
+            return Ok(());
+        };
+        let (slot, _) = self.slot_for(qh, id, width, height)?;
+        let (index, full) = slot.paint_direct(&mut paint)?;
+        // 整帧重画时必须把 damage 放大到整屏，否则合成器只重新合成脏区，
+        // 其余部分仍是旧 buffer 的缓存纹理，画面会前后对不上。
+        let area = match full {
+            true => (0, 0, width as i32, height as i32),
+            false => area,
+        };
+        self.finish_frame(qh, id, index, area)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn commit_frame_impl(
         &mut self,
@@ -1663,28 +1787,37 @@ impl State {
         damage: Option<(i32, i32, i32, i32)>,
         incremental: bool,
     ) -> Result<(), Error> {
+        // 先把 damage 夹到表面范围内；夹完是空的就说明这一帧什么都没变，
+        // 连 attach 都不必做。
+        let Some(area) = clip_area(damage, width, height) else {
+            return Ok(());
+        };
+        let (slot, rebuild) = self.slot_for(qh, id, width, height)?;
+        // 新分配的槽里什么都没有，增量写入只会在脏区外留下一片黑。
+        let (index, full) = match incremental && !rebuild {
+            true => slot.write_damage(pixels, area)?,
+            false => (slot.write_frame(pixels)?, false),
+        };
+        let area = match full {
+            true => (0, 0, width as i32, height as i32),
+            false => area,
+        };
+        self.finish_frame(qh, id, index, area)
+    }
+
+    /// 取出（必要时重建）这个表面的共享内存槽。
+    fn slot_for(
+        &mut self,
+        qh: &QueueHandle<State>,
+        id: SurfaceId,
+        width: u32,
+        height: u32,
+    ) -> Result<(&mut ShmSlot, bool), Error> {
         let shm = self.shm.clone().ok_or(Error::MissingGlobal("wl_shm"))?;
         let entry = match self.surfaces.get_mut(&id) {
             Some(entry) => entry,
             None => return Err(Error::Protocol(format!("未知表面 {id}"))),
         };
-
-        // 先把 damage 夹到表面范围内；夹完是空的就说明这一帧什么都没变，
-        // 连 attach 都不必做。
-        let area = match damage {
-            Some((x, y, w, h)) => {
-                let x0 = x.max(0).min(width as i32);
-                let y0 = y.max(0).min(height as i32);
-                let x1 = x.saturating_add(w).max(0).min(width as i32);
-                let y1 = y.saturating_add(h).max(0).min(height as i32);
-                if x1 <= x0 || y1 <= y0 {
-                    return Ok(());
-                }
-                (x0, y0, x1 - x0, y1 - y0)
-            }
-            None => (0, 0, width as i32, height as i32),
-        };
-
         let rebuild = match &entry.shm {
             Some(slot) => slot.width != width || slot.height != height,
             None => true,
@@ -1693,19 +1826,31 @@ impl State {
             entry.shm = None;
             entry.shm = Some(ShmSlot::new(&shm, qh, width, height)?);
         }
-
         let slot = entry
             .shm
             .as_mut()
             .ok_or_else(|| Error::Protocol("共享内存槽未就绪".to_string()))?;
-        // 新分配的槽里什么都没有，增量写入只会在脏区外留下一片黑。
-        let index = if incremental && !rebuild {
-            slot.write_damage(pixels, area)?
-        } else {
-            slot.write_frame(pixels)?
-        };
-        let buffer = slot.buffer(index);
+        Ok((slot, rebuild))
+    }
 
+    /// 贴上新 buffer 并提交，登记下一帧回调。
+    fn finish_frame(
+        &mut self,
+        qh: &QueueHandle<State>,
+        id: SurfaceId,
+        index: usize,
+        area: (i32, i32, i32, i32),
+    ) -> Result<(), Error> {
+        let entry = match self.surfaces.get_mut(&id) {
+            Some(entry) => entry,
+            None => return Err(Error::Protocol(format!("未知表面 {id}"))),
+        };
+        let buffer = match entry.shm.as_ref() {
+            Some(slot) => slot.buffer(index),
+            None => {
+                return Err(Error::Protocol("共享内存槽未就绪".to_string()))
+            }
+        };
         // 登记下一帧回调：合成器把这一帧显示出去之后才会触发它。
         // 动画按上屏节拍推进，而不是靠固定定时器猜一个接近的值。
         if entry.frame.is_none() {
@@ -1715,6 +1860,23 @@ impl State {
         entry.surface.damage(area.0, area.1, area.2, area.3);
         entry.surface.commit();
         Ok(())
+    }
+}
+
+/// 把 damage 夹到表面范围内；夹完是空的返回 `None`（这一帧不必提交）。
+fn clip_area(
+    damage: Option<(i32, i32, i32, i32)>,
+    width: u32,
+    height: u32,
+) -> Option<(i32, i32, i32, i32)> {
+    let (x, y, w, h) = damage.unwrap_or((0, 0, width as i32, height as i32));
+    let x0 = x.max(0).min(width as i32);
+    let y0 = y.max(0).min(height as i32);
+    let x1 = x.saturating_add(w).max(0).min(width as i32);
+    let y1 = y.saturating_add(h).max(0).min(height as i32);
+    match x1 <= x0 || y1 <= y0 {
+        true => None,
+        false => Some((x0, y0, x1 - x0, y1 - y0)),
     }
 }
 
@@ -2386,8 +2548,11 @@ impl
 
 /// 抑制器会告知「现在是否真的生效」，但捕获逻辑不依赖它：
 /// 合成器没把抑制器挂到焦点表面上时，按键照常走全局 binds，用户再按一次即可。
-impl Dispatch<zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1, SurfaceId>
-    for State
+impl
+    Dispatch<
+        zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
+        SurfaceId,
+    > for State
 {
     fn event(
         _state: &mut Self,

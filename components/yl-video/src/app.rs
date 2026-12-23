@@ -2,25 +2,23 @@
 //!
 //! 状态规则在 [`crate::timeline`]，字幕在 [`crate::subtitle`]，几何在
 //! [`crate::layout`]，绘制在 [`crate::paint`]；这里只把输入翻译成状态变化，
-//! 并调度 [`crate::decode`] 与 [`crate::audio`] 两条外部进程链路。
+//! 并调度 [`crate::decode`] 与 [`crate::audio`] 两条外部进程链路。窗口外壳由
+//! `yl-app` 统一提供。
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
+use yl_app::{Spec, WindowState};
 use yl_core::config::{Config, VideoFit};
 use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
-use yl_ipc::transport::Listener;
-use yl_ipc::{Component, ComponentRequest};
-use yl_ui::pace;
+use yl_ipc::Component;
 use yl_ui::{
-    load_config, palette_from, text_engine_for, FeedbackSet, Frame,
-    FrameUpload, MotionSpec, Shape, TextEngine, Tokens, TypeScale,
+    load_config, palette_from, Canvas, FeedbackSet, Material, MotionSpec,
+    Shape, TextEngine, Tokens, TypeScale,
 };
-use yl_wayland::{
-    App, Event, InputEvent, PointerButton, SurfaceId,
-};
+use yl_wayland::PointerButton;
 
 use yl_core::audio::describe_error;
 
@@ -78,8 +76,7 @@ struct VideoApp {
 impl VideoApp {
     fn new() -> Self {
         let config = load_config();
-        let palette = palette_from(&config);
-        let tokens = Tokens::from_palette(&palette);
+        let tokens = Tokens::from_config(&config);
         let motion = MotionSpec::from_config(&config.motion);
         let mut app = Self {
             fit: config.video.fit,
@@ -128,8 +125,7 @@ impl VideoApp {
 
     fn reload(&mut self) {
         self.config = load_config();
-        let palette = palette_from(&self.config);
-        self.tokens = Tokens::from_palette(&palette);
+        self.tokens = Tokens::from_config(&self.config);
         self.shape = Shape::from_bar(
             self.config.bar.island_radius,
             self.config.bar.chip_radius,
@@ -557,191 +553,101 @@ impl VideoApp {
 }
 
 pub fn run() -> ExitCode {
-    match main_loop() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("yl-video: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    yl_app::run(
+        VideoApp::new(),
+        Spec {
+            component: Component::Video,
+            app_id: "yl-video",
+            title: "视频播放器",
+            base_size: (WIDTH, HEIGHT),
+        },
+    )
 }
 
-fn main_loop() -> Result<(), String> {
-    let mut state = VideoApp::new();
-    let mut app = App::connect().map_err(|error| error.to_string())?;
-    let listener = Listener::spawn(Component::Video);
-    app.set_wake_fd(listener.wake_fd());
+impl WindowState for VideoApp {
+    fn font(&self) -> &str {
+        &self.font
+    }
 
-    // 窗口尺寸：上次记住的优先，否则按配置档位缩放基准尺寸。
-    let mut sizing = yl_core::window::WindowSizing::new(
-        "yl-video",
-        &load_config(),
-        (WIDTH, HEIGHT),
-    );
+    fn tokens(&self) -> Tokens {
+        self.tokens
+    }
 
-    let mut surface: Option<SurfaceId> = None;
-    let mut frame: Option<Frame> = None;
-    let mut upload = FrameUpload::new();
-    let mut engine: Option<TextEngine> = Some(text_engine_for(&state.font));
-    let mut dirty = true;
-    let mut last = Instant::now();
+    fn size(&self) -> (u32, u32) {
+        self.size
+    }
 
-    loop {
-        if surface.is_none() {
-            surface = Some(app.open_app_window("yl-video", "视频播放器", sizing.initial())?);
+    fn set_size(&mut self, width: u32, height: u32) {
+        self.size = (width, height);
+    }
+
+    fn quit(&self) -> bool {
+        self.quit
+    }
+
+    fn reload(&mut self) {
+        VideoApp::reload(self);
+    }
+
+    fn on_show(&mut self, view: &str) -> bool {
+        if view.is_empty() {
+            return false;
         }
+        self.open(&paths::expand_tilde(view));
+        true
+    }
 
-        let wait = pace::next_frame_wait(frame.as_ref(), pace::IDLE_WAIT_MS);
-        let events = app.pump(wait).map_err(|error| error.to_string())?;
-
-        for request in listener.poll() {
-            match request {
-                ComponentRequest::Reload => {
-                    state.reload();
-                    if let Some(frame) = frame.as_mut() {
-                        frame.restyle(state.tokens, &state.font);
-                    }
-                    dirty = true;
-                }
-                ComponentRequest::Show { view } => {
-                    if !view.is_empty() {
-                        state.open(&paths::expand_tilde(&view));
-                        dirty = true;
-                    }
-                }
-                ComponentRequest::Quit | ComponentRequest::Hide => {
-                    return Ok(())
-                }
-                ComponentRequest::Ping
-                | ComponentRequest::ShowAnchored { .. } => {}
-            }
+    fn on_configured(&mut self, resized: bool) -> bool {
+        // 画面尺寸变了，解码目标分辨率跟着变，得重新起一遍解码。
+        if resized && self.media.is_some() {
+            self.start_decoder();
         }
+        false
+    }
 
-        for event in &events {
-            match event {
-                Event::Configured { id, width, height }
-                    if Some(*id) == surface =>
-                {
-                    sizing.on_configured(*width, *height);
-                    let resized = state.size != (*width, *height);
-                    state.size = (*width, *height);
-                    frame = Some(yl_ui::reuse_frame(
-                        frame.take(),
-                        *width,
-                        *height,
-                        state.tokens,
-                        || {
-                            engine
-                                .take()
-                                .unwrap_or_else(|| text_engine_for(&state.font))
-                        },
-                    ));
-                    if resized && state.media.is_some() {
-                        state.start_decoder();
-                    }
-                    dirty = true;
-                }
-                Event::Closed { id } if Some(*id) == surface => return Ok(()),
-                Event::Input {
-                    id,
-                    event: InputEvent::Key { code, pressed },
-                } if Some(*id) == surface => {
-                    dirty |= state.on_key(*code, *pressed);
-                }
-                Event::Input {
-                    id,
-                    event: InputEvent::PointerMotion { x, y },
-                } if Some(*id) == surface => {
-                    dirty |= state.on_motion(*x, *y);
-                }
-                Event::Input {
-                    id,
-                    event:
-                        InputEvent::PointerButton {
-                            button,
-                            pressed,
-                            x,
-                            y,
-                        },
-                } if Some(*id) == surface => {
-                    if *pressed {
-                        // 顶栏空白处按下即请求拖动：交给合成器接管之后，
-                        // 这次按下不再当成界面点击处理。
-                        if *button == PointerButton::Left
-                            && app.resize_at(*id, *x, *y, state.size)
-                        {
-                            // 缩放由合成器接管，界面这一轮不做任何事。
-                            sizing.begin_resize();
-                        } else if state.on_press(*button, *x, *y) {
-                            let _ = app.start_move(*id);
-                        } else {
-                            dirty |= state.on_click(*button, *x, *y);
-                        }
-                    } else {
-                        dirty |= state.on_release();
-                    }
-                }
-                Event::Input {
-                    id,
-                    event: InputEvent::PointerLeave,
-                } if Some(*id) == surface => {
-                    state.reset_feedback();
-                    dirty = true;
-                }
-                Event::Input {
-                    id,
-                    event: InputEvent::PointerAxis { value },
-                } if Some(*id) == surface => {
-                    dirty |= state.on_scroll(*value);
-                }
-                _ => {}
-            }
-        }
+    fn on_key(&mut self, code: u32, pressed: bool) -> bool {
+        VideoApp::on_key(self, code, pressed)
+    }
 
-        let now = Instant::now();
-        let dt = now.saturating_duration_since(last).as_secs_f64();
-        last = now;
-        let feedback_animating = state.sync_feedback(now);
-        let animating = state.tick(dt) || feedback_animating;
+    fn on_motion(&mut self, x: f64, y: f64) -> bool {
+        VideoApp::on_motion(self, x, y)
+    }
 
-        let Some(frame) = frame.as_mut() else {
-            continue;
-        };
-        frame.set_animating(animating);
-        if dirty {
-            frame.request();
-            dirty = false;
-        }
-        let Some(_dt) = frame.begin_frame(now) else {
-            sizing.flush();
-            continue;
-        };
+    fn on_press(&mut self, button: PointerButton, x: f64, y: f64) {
+        VideoApp::on_press(self, button, x, y);
+    }
 
-        let subtitle = state.subtitle_text();
-        let info = state.header_info();
-        let scene = state.scene(subtitle.as_deref(), &info);
-        paint::draw(&mut frame.canvas, &mut frame.text, &scene);
+    fn on_click(&mut self, button: PointerButton, x: f64, y: f64) -> bool {
+        VideoApp::on_click(self, button, x, y)
+    }
 
-        let width = frame.canvas.width();
-        let height = frame.canvas.height();
-        let Some(id) = surface else {
-            continue;
-        };
-        // 只把真正变化的那一块转成预乘像素，并且只写脏区覆盖的行。
-        if let Some(area) = upload.update(&frame.canvas) {
-            app.commit_frame_incremental(
-                id,
-                upload.pixels(),
-                width,
-                height,
-                area.to_area(),
-            )
-            .map_err(|error| error.to_string())?;
-        }
+    fn on_release(&mut self) -> bool {
+        VideoApp::on_release(self)
+    }
 
-        if state.quit {
-            return Ok(());
-        }
+    fn on_scroll(&mut self, value: f64) -> bool {
+        VideoApp::on_scroll(self, value)
+    }
+
+    fn reset_feedback(&mut self) {
+        VideoApp::reset_feedback(self);
+    }
+
+    fn title_hit(&self, x: f32, y: f32) -> bool {
+        layout::title_at(&self.layout(), x, y)
+    }
+
+    fn advance(&mut self, now: Instant, dt: f64) -> bool {
+        // 播放位置推进与悬停反馈都要算进节拍：任一在动就继续出帧。
+        let ticking = self.tick(dt);
+        ticking | self.sync_feedback(now)
+    }
+
+    fn paint(&mut self, canvas: &mut Canvas, text: &mut TextEngine) {
+        let subtitle = self.subtitle_text();
+        let info = self.header_info();
+        let scene = self.scene(subtitle.as_deref(), &info);
+        paint::draw(canvas, text, &scene);
     }
 }
 

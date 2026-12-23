@@ -62,11 +62,8 @@ pub fn render_jsonc(input: &RenderInput<'_>) -> String {
     let _ = writeln!(out, "  \"position\": \"top\",");
     let _ = writeln!(out, "  \"height\": {},", bar.height);
     // waybar 的边距只收整数，小数按四舍五入落整。
-    let _ = writeln!(
-        out,
-        "  \"margin-top\": {},",
-        bar.margin_top.round() as i64
-    );
+    let _ =
+        writeln!(out, "  \"margin-top\": {},", bar.margin_top.round() as i64);
     let _ = writeln!(out, "  \"margin-left\": {},", bar.margin_side);
     let _ = writeln!(out, "  \"margin-right\": {},", bar.margin_side);
     let _ = writeln!(out, "  \"spacing\": 6,");

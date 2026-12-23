@@ -136,7 +136,7 @@ impl Daemon {
             eprintln!("yld: {message}");
         }
         // 已经跑起来的组件读的是磁盘上的旧文件，启动时统一推一次重载。
-        notify_components();
+        yl_ipc::broadcast_reload();
         Ok(daemon)
     }
 
@@ -321,7 +321,7 @@ impl Daemon {
             },
             Request::Reload => match self.reload() {
                 Ok(()) => {
-                    notify_components();
+                    yl_ipc::broadcast_reload();
                     (
                         Response::Ok {
                             message: String::from("配置已重载"),
@@ -469,7 +469,7 @@ impl Daemon {
         self.persist_theme();
         match self.reload() {
             Ok(()) => {
-                notify_components();
+                yl_ipc::broadcast_reload();
                 Response::Ok {
                     message: format!(
                         "主题已切换为{}",
@@ -690,7 +690,7 @@ impl Daemon {
                 if let Err(message) = self.render_configs() {
                     eprintln!("yld: {message}");
                 }
-                notify_components();
+                yl_ipc::broadcast_reload();
                 Response::Ok {
                     message: format!("壁纸已切换为 {}", path.display()),
                 }
@@ -763,7 +763,7 @@ impl Daemon {
                 if let Err(message) = self.render_configs() {
                     eprintln!("yld: {message}");
                 }
-                notify_components();
+                yl_ipc::broadcast_reload();
                 Response::Ok {
                     message: format!("已切换到内置「{}」壁纸", style.label()),
                 }
@@ -850,32 +850,6 @@ fn config_stamp() -> Option<SystemTime> {
     std::fs::metadata(paths::config_file())
         .and_then(|meta| meta.modified())
         .ok()
-}
-
-/// 通知各常驻组件重读派生配置。组件没运行时忽略错误。
-///
-/// 单向发送：`Reload` 没有可用的返回值，等应答只会让这里陪着某个卡住的
-/// 组件等满读超时——而它是在守护进程的请求处理路径上跑的，一卡就是所有
-/// `yl` 命令一起卡。
-fn notify_components() {
-    for component in [
-        Component::Bar,
-        Component::Dock,
-        Component::Notify,
-        Component::Panel,
-        Component::Term,
-        Component::Files,
-        Component::Settings,
-        Component::Monitor,
-        Component::Note,
-        Component::Pic,
-        Component::Music,
-        Component::Video,
-        Component::Record,
-    ] {
-        let _ =
-            transport::send_component_now(component, &ComponentRequest::Reload);
-    }
 }
 
 /// 把 Wayland 层的输出信息翻译成对外协议类型。

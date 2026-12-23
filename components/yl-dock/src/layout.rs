@@ -30,8 +30,6 @@ pub const MAX_GROW: f32 = 0.28;
 pub const PRESS_SHRINK: f32 = 0.08;
 /// 底板高度：上下留白 + 一格图标。
 pub const BAR_HEIGHT: u32 = 62;
-/// 底板的圆角半径。
-pub const RADIUS: f32 = 18.0;
 /// 同上的浮点版本，绘制时用。
 pub const BAR_H: f32 = BAR_HEIGHT as f32;
 /// 放大后图标顶出底板的高度。

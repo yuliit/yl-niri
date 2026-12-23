@@ -85,12 +85,19 @@ pub struct BarFile {
     pub chip_radius: u32,
     pub bar_alpha: f64,
     pub chip_alpha: f64,
+    /// 材质档位：`glass` / `tonal` / `solid`。老派生文件里没有这一项，
+    /// 缺省按玻璃处理。
+    #[serde(default = "default_bar_surface")]
+    pub surface: String,
     pub font: String,
     pub font_size: u32,
     pub clock_seconds: bool,
     /// 时钟旁是否显示日期。老派生文件里没有这一项，缺省按开启处理。
     #[serde(default = "yes")]
     pub clock_date: bool,
+    /// 时钟右侧是否显示天气。老派生文件里没有这一项，缺省按开启处理。
+    #[serde(default = "yes")]
+    pub weather: bool,
     pub modules: BarModules,
     pub colors: BarColors,
 }
@@ -176,6 +183,10 @@ fn default_bar_position() -> String {
 
 fn default_window_gap() -> f64 {
     3.0
+}
+
+fn default_bar_surface() -> String {
+    "glass".into()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

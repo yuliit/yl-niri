@@ -474,7 +474,10 @@ fn spring_set_eases_in_instead_of_jumping() {
     // 弹簧从静止起步：第一帧不该吃掉太多路程，否则看起来就是「闪过去」。
     assert!(first > 0.0 && first < 0.2, "起步应平缓：{first}");
     let middle = set.value(0);
-    assert!(middle > 0.0 && middle < 1.0, "约 130ms 后仍在途中：{middle}");
+    assert!(
+        middle > 0.0 && middle < 1.0,
+        "约 130ms 后仍在途中：{middle}"
+    );
 
     for _ in 0..120 {
         now += Duration::from_millis(16);

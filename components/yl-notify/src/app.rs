@@ -5,9 +5,10 @@ use std::time::Instant;
 use yl_core::generated::NotifyFile;
 use yl_ipc::transport::Listener;
 use yl_ipc::{Component, ComponentRequest};
+use yl_ui::paint::FrameUpload;
 use yl_ui::{
-    load_config, load_notify, text_engine_for, FeedbackSet, Frame, MotionSpec,
-    TextEngine, Tokens,
+    load_config, load_notify, text_engine_for, FeedbackSet, Frame, Material,
+    MotionSpec, TextEngine, Tokens,
 };
 use yl_wayland::{
     Anchors, App, Event, InputEvent, LayerOptions, Margin, PointerButton,
@@ -58,7 +59,9 @@ pub fn run() -> ExitCode {
 
 fn main_loop() -> Result<(), String> {
     let mut file = load_notify();
-    let mut tokens = Tokens::from_notify(&file.colors);
+    // 通知卡片跟着全局材质走：玻璃档与任意色调都能透出壁纸。
+    let material = Material::from_config(&load_config());
+    let mut tokens = Tokens::from_notify(&file.colors).with_material(&material);
 
     let mut app = App::connect().map_err(|error| error.to_string())?;
     let listener = Listener::spawn(Component::Notify);
@@ -76,6 +79,8 @@ fn main_loop() -> Result<(), String> {
     // 画布不存在时文本引擎放在这里，保证同一时刻只有一份字体被加载。
     let mut idle_engine: Option<TextEngine> = Some(text_engine_for(&file.font));
     let mut painted: Option<Painted> = None;
+    // 逐行增量上传：只常驻每行一个指纹，像素直接写进共享内存那一格的映射。
+    let mut upload = FrameUpload::new();
     // 指针悬停 / 按下命中的通知 id；反馈进度按下标索引，下标由这两项换算。
     let mut hover: Option<u32> = None;
     let mut press: Option<u32> = None;
@@ -117,7 +122,9 @@ fn main_loop() -> Result<(), String> {
                 ComponentRequest::Reload => {
                     let old_position = file.position.clone();
                     file = load_notify();
-                    tokens = Tokens::from_notify(&file.colors);
+                    let material = Material::from_config(&load_config());
+                    tokens = Tokens::from_notify(&file.colors)
+                        .with_material(&material);
                     // 动效参数也跟着配置走，重载后从静止重新开始，避免旧进度残留。
                     feedback = FeedbackSet::new(MotionSpec::from_config(
                         &load_config().motion,
@@ -151,7 +158,8 @@ fn main_loop() -> Result<(), String> {
                 }
                 ComponentRequest::Quit => return Ok(()),
                 ComponentRequest::Ping
-                | ComponentRequest::ShowAnchored { .. } => {}
+                | ComponentRequest::ShowAnchored { .. }
+                | ComponentRequest::Attach { .. } => {}
             }
         }
 
@@ -327,13 +335,24 @@ fn main_loop() -> Result<(), String> {
         }
 
         paint::draw(frame, &file, &cards, &feedback);
-        let pixels = frame.to_argb8888();
         let id = match surface {
             Some(id) => id,
             None => continue,
         };
-        app.commit_frame(id, &pixels, current.width, current.height)
+        // 逐行比指纹：只把真正变化的行转成预乘像素，直接写进共享内存那一格。
+        let (width, height) = (frame.canvas.width(), frame.canvas.height());
+        if let Some(area) = upload.dirty(&frame.canvas) {
+            app.commit_frame_direct(
+                id,
+                width,
+                height,
+                area.to_area(),
+                |dst, stride, full| {
+                    upload.paint(&frame.canvas, dst, stride, area, full);
+                },
+            )
             .map_err(|error| error.to_string())?;
+        }
         committed = true;
         painted = Some(current);
     }

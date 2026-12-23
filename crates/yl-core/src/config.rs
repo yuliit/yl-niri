@@ -87,6 +87,27 @@ pub enum BarStyle {
     Fullbar,
 }
 
+/// 表面材质档位。
+///
+/// 三档共用同一套语义色与同一个透明度旋钮（`bar_alpha`），区别只在
+/// 「用哪一层底色」和「抽屉怎么跟它配套」：
+///
+/// - `glass`：容器色 + 主题淡染，抽屉同色——靠透明度分层；
+/// - `tonal`：容器色 + 更淡的主题染，抽屉升一档色调——靠 tone 分层；
+/// - `solid`：M3 的 `surface` 原色，不染色，抽屉同色——不分层。
+///
+/// 想「纯色又透出壁纸」，选实心再把 `bar_alpha` 压低即可。
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum BarSurface {
+    #[default]
+    Glass,
+    Tonal,
+    Solid,
+}
+
 /// 状态栏贴在屏幕的哪一侧。
 ///
 /// 顶 / 底是横向条，左 / 右是竖向条：竖条里各模块从上往下排，厚度沿用
@@ -190,7 +211,14 @@ pub enum FilesView {
 pub enum FileSort {
     #[default]
     Name,
+    /// 名称倒序：Z 到 A。
+    #[serde(rename = "name-desc")]
+    NameDesc,
+    /// 最后修改时间在前。
     Modified,
+    /// 最早修改时间在前。
+    #[serde(rename = "modified-asc")]
+    ModifiedAsc,
     Size,
     Kind,
 }
@@ -762,13 +790,24 @@ pub struct Bar {
     pub margin_side: u32,
     pub island_radius: u32,
     pub chip_radius: u32,
+    /// 所有窗口、栏、浮层与 Dock 共用的不透明度：`0` 全透、`1` 不透明。
+    ///
+    /// 三档材质都认这个旋钮：玻璃档默认压低就能透出壁纸，色调 / 实心档
+    /// 想要同样的通透感也只需把它调小，不必为了透明而改用玻璃。
     pub bar_alpha: f64,
     pub chip_alpha: f64,
+    /// 材质档位：`glass` 玻璃、`tonal` 色调、`solid` 实心纯色。
+    ///
+    /// 档位只决定用哪一层底色、染多少主题色；透明度统一看 `bar_alpha`。
+    #[serde(default)]
+    pub surface: BarSurface,
     pub font: String,
     pub font_size: u32,
     pub clock_seconds: bool,
-    /// 时钟旁是否显示日期（`12月21日 周日`）。
+    /// 时钟旁是否显示日期（`12/22`）。
     pub clock_date: bool,
+    /// 时钟右侧是否显示天气（图标 + 气温）。需要联网，关掉就不发请求。
+    pub weather: bool,
     pub dock: DockMode,
     pub modules: BarModules,
 }
@@ -787,10 +826,12 @@ impl Default for Bar {
             chip_radius: 14,
             bar_alpha: 0.50,
             chip_alpha: 0.62,
+            surface: BarSurface::Glass,
             font: "Adwaita Sans".into(),
             font_size: 13,
             clock_seconds: true,
             clock_date: true,
+            weather: true,
             dock: DockMode::Always,
             modules: BarModules::default(),
         }

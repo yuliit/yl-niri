@@ -182,7 +182,7 @@ pub fn draw(
 ) -> Rect {
     let t = scene.tokens;
     // 页头是压在整窗表面上的一层薄板：用比整窗更亮的表面容器色，
-    // 靠色调差而不是透明度把页头和正文分开。
+    // 靠色调差而不是透明度把页头和正文分开；透明度已烘进表面色阶。
     canvas.fill_rect(chrome.bar, t.surface_low);
     if chrome.spec.divider && chrome.bar.h > 0.0 {
         canvas.hline(
@@ -224,7 +224,11 @@ pub fn draw(
         .unwrap_or(0.0);
     let title_budget = (right
         - left
-        - if sub_w > 0.0 { sub_w + SUBTITLE_GAP } else { 0.0 })
+        - if sub_w > 0.0 {
+            sub_w + SUBTITLE_GAP
+        } else {
+            0.0
+        })
     .max(0.0);
     let fitted_title = text.ellipsize(scene.title, title_budget, title_size);
     let title_w = text.measure(&fitted_title, title_size);

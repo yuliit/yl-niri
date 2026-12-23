@@ -1,7 +1,8 @@
 //! 编辑器组件：窗口生命周期、按键分发、保存与滚动。
 //!
 //! 修改全部委托给 [`Buffer`]，这里只负责把按键翻译成编辑动作，因此绝大多数
-//! 行为可以在没有 Wayland 的环境里单测。
+//! 行为可以在没有 Wayland 的环境里单测。窗口外壳（表面、帧节拍、增量上传）
+//! 由 `yl-app` 统一提供。
 
 use std::path::Path;
 #[cfg(test)]
@@ -9,18 +10,15 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
+use yl_app::{Spec, WindowState};
 use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
-use yl_ipc::transport::Listener;
-use yl_ipc::{Component, ComponentRequest};
-use yl_ui::pace;
+use yl_ipc::Component;
 use yl_ui::{
-    load_config, palette_from, text_engine_for, FeedbackSet, Frame,
-    FrameUpload, MotionSpec, Shape, TextEngine, Tokens, TypeScale,
+    load_config, palette_from, Canvas, FeedbackSet, Material, MotionSpec,
+    Shape, TextEngine, Tokens, TypeScale,
 };
-use yl_wayland::{
-    App, Event, InputEvent, PointerButton, SurfaceId,
-};
+use yl_wayland::PointerButton;
 
 use crate::buffer::Buffer;
 #[cfg(test)]
@@ -61,8 +59,7 @@ struct EditorApp {
 impl EditorApp {
     fn new() -> Self {
         let config = load_config();
-        let palette = palette_from(&config);
-        let tokens = Tokens::from_palette(&palette);
+        let tokens = Tokens::from_config(&config);
         let shape =
             Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
         let mut app = Self {
@@ -91,8 +88,7 @@ impl EditorApp {
 
     fn reload(&mut self) {
         let config = load_config();
-        let palette = palette_from(&config);
-        self.tokens = Tokens::from_palette(&palette);
+        self.tokens = Tokens::from_config(&config);
         self.shape =
             Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
         self.scale = TypeScale::from_base(config.bar.font_size);
@@ -347,198 +343,89 @@ impl EditorApp {
 }
 
 pub fn run() -> ExitCode {
-    match main_loop() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("yl-note: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    yl_app::run(
+        EditorApp::new(),
+        Spec {
+            component: Component::Note,
+            app_id: "yl-note",
+            title: "文本编辑器",
+            base_size: (WIDTH, HEIGHT),
+        },
+    )
 }
 
-fn main_loop() -> Result<(), String> {
-    let mut state = EditorApp::new();
-    let mut app = App::connect().map_err(|error| error.to_string())?;
-    let listener = Listener::spawn(Component::Note);
-    app.set_wake_fd(listener.wake_fd());
+impl WindowState for EditorApp {
+    fn font(&self) -> &str {
+        &self.font
+    }
 
-    // 窗口尺寸：上次记住的优先，否则按配置档位缩放基准尺寸。
-    let mut sizing = yl_core::window::WindowSizing::new(
-        "yl-note",
-        &load_config(),
-        (WIDTH, HEIGHT),
-    );
+    fn tokens(&self) -> Tokens {
+        self.tokens
+    }
 
-    let mut surface: Option<SurfaceId> = None;
-    let mut frame: Option<Frame> = None;
-    let mut upload = FrameUpload::new();
-    let mut engine: Option<TextEngine> = Some(text_engine_for(&state.font));
-    let mut dirty = true;
-    // 上一帧是否真的提交出了内容：动画节拍靠它判断有没有帧在等上屏。
-    let mut committed = true;
+    fn size(&self) -> (u32, u32) {
+        self.size
+    }
 
-    loop {
-        if surface.is_none() {
-            surface = Some(app.open_app_window("yl-note", "文本编辑器", sizing.initial())?);
+    fn set_size(&mut self, width: u32, height: u32) {
+        self.size = (width, height);
+    }
+
+    fn quit(&self) -> bool {
+        self.quit
+    }
+
+    fn reload(&mut self) {
+        EditorApp::reload(self);
+    }
+
+    fn on_show(&mut self, view: &str) -> bool {
+        if view.is_empty() {
+            return false;
         }
+        self.open(&paths::expand_tilde(view));
+        true
+    }
 
-        let feedback_animating = state.sync_feedback(Instant::now());
-        let wait = pace::wait_ms(
-            dirty,
-            feedback_animating,
-            committed,
-            pace::IDLE_WAIT_MS,
-            || app.frame_wait(surface, pace::ANIM_WAIT_MS),
-        );
-        let events = app.pump(wait).map_err(|error| error.to_string())?;
+    fn on_key(&mut self, code: u32, pressed: bool) -> bool {
+        EditorApp::on_key(self, code, pressed)
+    }
 
-        for request in listener.poll() {
-            match request {
-                ComponentRequest::Reload => {
-                    state.reload();
-                    if let Some(frame) = frame.as_mut() {
-                        frame.restyle(state.tokens, &state.font);
-                    }
-                    dirty = true;
-                }
-                ComponentRequest::Show { view } => {
-                    if !view.is_empty() {
-                        state.open(&paths::expand_tilde(&view));
-                        dirty = true;
-                    }
-                }
-                ComponentRequest::Quit | ComponentRequest::Hide => {
-                    return Ok(())
-                }
-                ComponentRequest::Ping
-                | ComponentRequest::ShowAnchored { .. } => {}
-            }
-        }
+    fn on_motion(&mut self, x: f64, y: f64) -> bool {
+        EditorApp::on_motion(self, x, y)
+    }
 
-        for event in &events {
-            match event {
-                Event::Configured { id, width, height }
-                    if Some(*id) == surface =>
-                {
-                    sizing.on_configured(*width, *height);
-                    state.size = (*width, *height);
-                    frame = Some(yl_ui::reuse_frame(
-                        frame.take(),
-                        *width,
-                        *height,
-                        state.tokens,
-                        || {
-                            engine
-                                .take()
-                                .unwrap_or_else(|| text_engine_for(&state.font))
-                        },
-                    ));
-                    if let Some(frame) = frame.as_mut() {
-                        state.advance = frame.text.mono_advance(FONT_SIZE);
-                    }
-                    state.scroll_to_cursor();
-                    dirty = true;
-                }
-                Event::Closed { id } if Some(*id) == surface => return Ok(()),
-                Event::Input {
-                    id,
-                    event: InputEvent::Key { code, pressed },
-                } if Some(*id) == surface => {
-                    dirty |= state.on_key(*code, *pressed);
-                }
-                Event::Input {
-                    id,
-                    event: InputEvent::PointerLeave,
-                } if Some(*id) == surface => {
-                    state.reset_feedback();
-                    dirty = true;
-                }
-                Event::Input {
-                    id,
-                    event: InputEvent::PointerMotion { x, y },
-                } if Some(*id) == surface => {
-                    dirty |= state.on_motion(*x, *y);
-                }
-                Event::Input {
-                    id,
-                    event:
-                        InputEvent::PointerButton {
-                            button,
-                            pressed,
-                            x,
-                            y,
-                        },
-                } if Some(*id) == surface => {
-                    dirty |= if *pressed {
-                        // 工具栏空白处按下即请求拖动：交给合成器接管之后，
-                        // 这次按下不再当成界面点击处理。
-                        if *button == PointerButton::Left
-                            && app.resize_at(*id, *x, *y, state.size)
-                        {
-                            sizing.begin_resize();
-                            false
-                        } else if *button == PointerButton::Left
-                            && layout::title_at(
-                                &state.layout(),
-                                *x as f32,
-                                *y as f32,
-                            )
-                        {
-                            let _ = app.start_move(*id);
-                            false
-                        } else {
-                            state.on_press(*button, *x, *y);
-                            state.on_click(*button, *x, *y)
-                        }
-                    } else {
-                        state.on_release()
-                    };
-                }
-                Event::Input {
-                    id,
-                    event: InputEvent::PointerAxis { value },
-                } if Some(*id) == surface => {
-                    dirty |= state.on_scroll(*value);
-                }
-                _ => {}
-            }
-        }
+    fn on_press(&mut self, button: PointerButton, x: f64, y: f64) {
+        EditorApp::on_press(self, button, x, y);
+    }
 
-        if state.quit {
-            return Ok(());
-        }
+    fn on_click(&mut self, button: PointerButton, x: f64, y: f64) -> bool {
+        EditorApp::on_click(self, button, x, y)
+    }
 
-        // 静止时不再唤醒：窗口的淡入淡出交给 niri 自己的动画。
-        if !dirty && !feedback_animating {
-            // 空闲轮次把拖出来的尺寸落一次盘：拖动期间合成器会连发多条
-            // configure，逐条写文件纯属浪费。
-            sizing.flush();
-            continue;
-        }
-        let Some(frame) = frame.as_mut() else {
-            continue;
-        };
-        let scene = state.scene();
-        paint::draw(&mut frame.canvas, &mut frame.text, &scene);
-        let width = frame.canvas.width();
-        let height = frame.canvas.height();
-        let Some(id) = surface else {
-            continue;
-        };
-        // 只把真正变化的那一块转成预乘像素，并且只写脏区覆盖的行。
-        let area = upload.update(&frame.canvas);
-        committed = area.is_some();
-        if let Some(area) = area {
-            app.commit_frame_incremental(
-                id,
-                upload.pixels(),
-                width,
-                height,
-                area.to_area(),
-            )
-            .map_err(|error| error.to_string())?;
-        }
-        dirty = false;
+    fn on_release(&mut self) -> bool {
+        EditorApp::on_release(self)
+    }
+
+    fn on_scroll(&mut self, value: f64) -> bool {
+        EditorApp::on_scroll(self, value)
+    }
+
+    fn reset_feedback(&mut self) {
+        EditorApp::reset_feedback(self);
+    }
+
+    fn title_hit(&self, x: f32, y: f32) -> bool {
+        layout::title_at(&self.layout(), x, y)
+    }
+
+    fn sync_feedback(&mut self, now: Instant) -> bool {
+        EditorApp::sync_feedback(self, now)
+    }
+
+    fn paint(&mut self, canvas: &mut Canvas, text: &mut TextEngine) {
+        let scene = self.scene();
+        paint::draw(canvas, text, &scene);
     }
 }
 

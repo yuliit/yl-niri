@@ -8,8 +8,8 @@ use yl_ipc::transport::Listener;
 use yl_ipc::Component;
 use yl_ui::pace;
 use yl_ui::{
-    load_bar, load_config, text_engine, Canvas, Color, DrawerTransition,
-    Frame, FrameUpload, MotionSpec, Tokens,
+    load_bar, load_config, text_engine, Canvas, Color, DrawerTransition, Frame,
+    FrameUpload, Material, MotionSpec, Tokens,
 };
 use yl_wayland::{
     App, Event, InputEvent, LayerOptions, PointerButton, SurfaceId,
@@ -54,7 +54,8 @@ fn main_loop() -> Result<(), String> {
         return Ok(());
     }
     let mut mode = Mode::parse(&bar.dock);
-    let mut tokens = Tokens::from_bar(&bar.colors);
+    let mut tokens =
+        Tokens::from_bar(&bar.colors).with_material(&Material::from_bar(&bar));
     let spec = MotionSpec::from_config(&load_config().motion);
 
     let mut app = App::connect().map_err(|error| error.to_string())?;
@@ -141,7 +142,8 @@ fn main_loop() -> Result<(), String> {
                         continue;
                     }
                     let next = Mode::parse(&bar.dock);
-                    tokens = Tokens::from_bar(&bar.colors);
+                    tokens = Tokens::from_bar(&bar.colors)
+                        .with_material(&Material::from_bar(&bar));
                     // 字号与停靠方式都可能变，文本引擎跟着重建：直接换一套表面最省事。
                     if let Some(id) = surface.take() {
                         app.destroy_surface(id);
@@ -230,8 +232,12 @@ fn main_loop() -> Result<(), String> {
                         InputEvent::PointerEnter { .. } => reveal.dock_enter(),
                         InputEvent::PointerLeave => {
                             reveal.dock_leave(Instant::now());
-                            dirty |=
-                                on_input(&mut state, layout.as_ref(), event, dy);
+                            dirty |= on_input(
+                                &mut state,
+                                layout.as_ref(),
+                                event,
+                                dy,
+                            );
                         }
                         _ => {
                             dirty |=
@@ -365,15 +371,17 @@ fn main_loop() -> Result<(), String> {
             paint::draw(canvas, text, tokens, &bar, &state, &mut cache, base)
         });
         let (width, height) = (frame.canvas.width(), frame.canvas.height());
-        let area = upload.update(&frame.canvas);
+        let area = upload.dirty(&frame.canvas);
         committed = area.is_some();
         if let Some(area) = area {
-            app.commit_frame_incremental(
+            app.commit_frame_direct(
                 surface_id,
-                upload.pixels(),
                 width,
                 height,
                 area.to_area(),
+                |dst, stride, full| {
+                    upload.paint(&frame.canvas, dst, stride, area, full);
+                },
             )
             .map_err(|error| error.to_string())?;
         }
@@ -440,9 +448,7 @@ fn on_input(
     dy: f32,
 ) -> bool {
     let slot_at = |x: f64, y: f64| {
-        layout.and_then(|layout| {
-            layout::hit(layout, x as f32, y as f32 + dy)
-        })
+        layout.and_then(|layout| layout::hit(layout, x as f32, y as f32 + dy))
     };
     match event {
         InputEvent::PointerMotion { x, y } => {

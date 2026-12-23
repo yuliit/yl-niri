@@ -45,7 +45,7 @@ pub fn draw(
             .fade(card_alpha(card.enter, card.leave));
         canvas.soft_shadow(
             moved(card.rect, dx, dy),
-            radius_all(widget::RADIUS),
+            radius_all(widget::radius(card.rect.w, card.rect.h)),
             shadow.blur,
             shadow.offset_y,
             color,
@@ -55,7 +55,7 @@ pub fn draw(
         draw_card(
             canvas,
             tokens,
-            widget::RADIUS,
+            widget::radius(card.rect.w, card.rect.h),
             card,
             feedback.get(index),
             text,
@@ -103,7 +103,9 @@ fn draw_card(
 ) {
     let (dx, dy) = slide_offset(file, card.enter, card.leave);
     let fade = card_alpha(card.enter, card.leave);
-    let bottom = tokens.surface_container.with_alpha(fade);
+    // 卡片的透明度已经带着全局材质那档，入场/退场再乘上去，
+    // 不能直接 `with_alpha`，否则会把材质透明度抹掉。
+    let bottom = tokens.surface_container.fade(fade);
     widget::glass(canvas, moved(card.rect, dx, dy), radius, bottom);
 
     // 状态层压在卡片底之上、文字之下：悬停变亮而文字始终清晰。

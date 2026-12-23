@@ -111,6 +111,50 @@ fn parse(text: &str) -> Option<(u8, bool)> {
     Some(((number * 100.0).round().clamp(0.0, 100.0) as u8, muted))
 }
 
+/// 原始 f32 PCM 播放器的两个候选命令：先 `pw-cat`，再 `paplay`。
+///
+/// 两者都从标准输入读交错小端 f32，解码好的样本可以直接喂进去；参数表由这
+/// 里统一给出，视频与音乐两条链路才不会在采样率、格式名上写出分歧（`pw-cat`
+/// 认 `--format=f32`，`paplay` 认 `--format=float32le`，写错只会静默无声）。
+/// 这里只拼参数，不起进程——进程由调用方持有并负责回收。
+pub fn raw_pcm_players(
+    rate: u32,
+    channels: u16,
+) -> [(&'static str, Vec<String>); 2] {
+    let rate = rate.max(1).to_string();
+    let channels = channels.max(1).to_string();
+    [
+        (
+            "pw-cat",
+            vec![
+                String::from("--playback"),
+                String::from("--raw"),
+                String::from("--format=f32"),
+                format!("--rate={rate}"),
+                format!("--channels={channels}"),
+                String::from("-"),
+            ],
+        ),
+        (
+            "paplay",
+            vec![
+                String::from("--raw"),
+                String::from("--format=float32le"),
+                format!("--rate={rate}"),
+                format!("--channels={channels}"),
+            ],
+        ),
+    ]
+}
+
+/// 起播失败的诊断信息。
+///
+/// 视频与音乐两个播放器都要把底层报错翻成一句用户能照做的话，措辞必须一致：
+/// 同一台机器上「视频说 pipewire 没跑、音乐说输出不可用」会让人以为坏了两处。
+pub fn describe_error(error: &str) -> String {
+    format!("音频输出不可用：{error}。请确认 pipewire 或 pulseaudio 正在运行")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,6 +175,24 @@ mod tests {
     }
 
     #[test]
+    fn raw_pcm_players_names_the_two_programs() {
+        let players = raw_pcm_players(48_000, 2);
+        assert_eq!(players[0].0, "pw-cat");
+        assert_eq!(players[1].0, "paplay");
+        assert!(players[0].1.iter().any(|arg| arg == "--rate=48000"));
+        assert!(players[1].1.iter().any(|arg| arg == "--channels=2"));
+        assert!(players[0].1.iter().any(|arg| arg == "--format=f32"));
+        assert!(players[1].1.iter().any(|arg| arg == "--format=float32le"));
+    }
+
+    #[test]
+    fn raw_pcm_players_clamps_zero_rate_and_channels() {
+        let players = raw_pcm_players(0, 0);
+        assert!(players[0].1.iter().any(|arg| arg == "--rate=1"));
+        assert!(players[0].1.iter().any(|arg| arg == "--channels=1"));
+    }
+
+    #[test]
     fn missing_device_draws_as_silent() {
         let missing = &Device::MISSING;
         assert!(!missing.available);
@@ -146,12 +208,4 @@ mod tests {
         };
         assert!((device.level() - 0.4).abs() < f32::EPSILON);
     }
-}
-
-/// 起播失败的诊断信息。
-///
-/// 视频与音乐两个播放器都要把底层报错翻成一句用户能照做的话，措辞必须一致：
-/// 同一台机器上「视频说 pipewire 没跑、音乐说输出不可用」会让人以为坏了两处。
-pub fn describe_error(error: &str) -> String {
-    format!("音频输出不可用：{error}。请确认 pipewire 或 pulseaudio 正在运行")
 }

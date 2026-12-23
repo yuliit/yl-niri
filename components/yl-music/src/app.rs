@@ -3,27 +3,24 @@
 //! 播放状态机在 [`crate::player`]，曲库与队列在 [`crate::library`]，WAV 解码在
 //! [`crate::wav`]，频谱在 [`crate::spectrum`]；这里只负责把输入翻译成状态变化，
 //! 并把解码好的样本流交给 [`crate::audio`]。因此交互逻辑可以在没有 Wayland
-//! 的环境里单测。
+//! 的环境里单测。窗口外壳由 `yl-app` 统一提供。
 
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
+use yl_app::{Spec, WindowState};
 use yl_core::color::Rgb;
 use yl_core::config::MusicView;
 use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
 use yl_core::png::{self, Image};
-use yl_ipc::transport::Listener;
-use yl_ipc::{Component, ComponentRequest};
-use yl_ui::pace;
+use yl_ipc::Component;
 use yl_ui::{
-    load_config, palette_from, text_engine_for, Color, FeedbackSet, Frame,
+    load_config, palette_from, Canvas, Color, FeedbackSet, Material,
     MotionSpec, Shape, Slide, TextEngine, Tokens, Tween, TypeScale,
 };
-use yl_wayland::{
-    App, Event, InputEvent, PointerButton, SurfaceId,
-};
+use yl_wayland::PointerButton;
 
 use yl_core::audio::describe_error;
 
@@ -109,8 +106,7 @@ struct MusicApp {
 impl MusicApp {
     fn new() -> Self {
         let config = load_config();
-        let palette = palette_from(&config);
-        let tokens = Tokens::from_palette(&palette);
+        let tokens = Tokens::from_config(&config);
         let motion = MotionSpec::from_config(&config.motion);
         let mut app = Self {
             tab: tab_from_view(config.music.view),
@@ -175,8 +171,7 @@ impl MusicApp {
 
     fn reload(&mut self) {
         self.config = load_config();
-        let palette = palette_from(&self.config);
-        self.tokens = Tokens::from_palette(&palette);
+        self.tokens = Tokens::from_config(&self.config);
         self.shape = Shape::from_bar(
             self.config.bar.island_radius,
             self.config.bar.chip_radius,
@@ -247,7 +242,7 @@ impl MusicApp {
         self.lyric_line = None;
         self.lyric_scroll = 0.0;
         self.spectrum.reset();
-        self.tokens = Tokens::from_palette(&palette_from(&self.config));
+        self.tokens = Tokens::from_config(&self.config);
         self.accent = self.tokens.primary;
 
         let Some(track) = self.player.track() else {
@@ -336,7 +331,7 @@ impl MusicApp {
             hsv.rotated(120.0).to_rgb().to_hex(),
             hsv.rotated(240.0).to_rgb().to_hex(),
         ];
-        self.tokens = Tokens::from_palette(&palette_from(&config));
+        self.tokens = Tokens::from_config(&config);
         self.accent = self.tokens.primary;
     }
 
@@ -350,9 +345,7 @@ impl MusicApp {
             let path = track.path.clone();
             match self.output.play_file(&path, self.player.volume()) {
                 Ok(()) => self.audio_ok = true,
-                Err(error) => {
-                    self.message = Some(describe_error(&error))
-                }
+                Err(error) => self.message = Some(describe_error(&error)),
             }
             return;
         }
@@ -902,275 +895,87 @@ fn next_tab(tab: Tab) -> Tab {
     }
 }
 
-/// 比较两帧预乘 ARGB 像素，返回「确实变了」的包围盒 `(x, y, 宽, 高)`。
-///
-/// 返回 `None` 表示没法比较（缓冲比声明的尺寸短），调用方按整帧提交；
-/// 返回空矩形表示两帧完全一致，这次提交可以直接跳过。
-///
-/// 逐行先比一整行：没变的行直接跳过，静止画面（只有一两个控件在动）几乎
-/// 不花时间。有差异的行再从两端向中间找第一个不同的像素，并按 4 像素一档
-/// 粗扫——宽窗口左侧那一大片没动的区域不会被逐像素走一遍。
-fn frame_damage(
-    previous: &[u8],
-    current: &[u8],
-    width: u32,
-    height: u32,
-) -> Option<(i32, i32, i32, i32)> {
-    let stride = width as usize * 4;
-    let cols = width as usize;
-    let len = stride * height as usize;
-    if previous.len() < len || current.len() < len || len == 0 {
-        return None;
-    }
-    let mut first_row: Option<usize> = None;
-    let mut last_row = 0usize;
-    for row in 0..height as usize {
-        let start = row * stride;
-        if previous[start..start + stride] != current[start..start + stride] {
-            if first_row.is_none() {
-                first_row = Some(row);
-            }
-            last_row = row;
-        }
-    }
-    let Some(first_row) = first_row else {
-        return Some((0, 0, 0, 0));
-    };
-    let mut min_x = cols;
-    let mut max_x = 0usize;
-    for row in first_row..=last_row {
-        let start = row * stride;
-        let mut lo = 0usize;
-        while lo + 4 <= cols
-            && previous[start + lo * 4..start + lo * 4 + 16]
-                == current[start + lo * 4..start + lo * 4 + 16]
-        {
-            lo += 4;
-        }
-        while lo < cols
-            && previous[start + lo * 4..start + lo * 4 + 4]
-                == current[start + lo * 4..start + lo * 4 + 4]
-        {
-            lo += 1;
-        }
-        if lo == cols {
-            continue;
-        }
-        let mut hi = cols;
-        while hi >= lo + 4
-            && previous[start + (hi - 4) * 4..start + hi * 4]
-                == current[start + (hi - 4) * 4..start + hi * 4]
-        {
-            hi -= 4;
-        }
-        while hi > lo
-            && previous[start + (hi - 1) * 4..start + hi * 4]
-                == current[start + (hi - 1) * 4..start + hi * 4]
-        {
-            hi -= 1;
-        }
-        min_x = min_x.min(lo);
-        max_x = max_x.max(hi - 1);
-    }
-    Some((
-        min_x as i32,
-        first_row as i32,
-        (max_x + 1 - min_x) as i32,
-        (last_row + 1 - first_row) as i32,
-    ))
-}
-
 pub fn run() -> ExitCode {
-    match main_loop() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("yl-music: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    yl_app::run(
+        MusicApp::new(),
+        Spec {
+            component: Component::Music,
+            app_id: "yl-music",
+            title: "音乐播放器",
+            base_size: (WIDTH, HEIGHT),
+        },
+    )
 }
 
-fn main_loop() -> Result<(), String> {
-    let mut state = MusicApp::new();
-    let mut app = App::connect().map_err(|error| error.to_string())?;
-    let listener = Listener::spawn(Component::Music);
-    app.set_wake_fd(listener.wake_fd());
+impl WindowState for MusicApp {
+    fn font(&self) -> &str {
+        &self.font
+    }
 
-    // 窗口尺寸：上次记住的优先，否则按配置档位缩放基准尺寸。
-    let mut sizing = yl_core::window::WindowSizing::new(
-        "yl-music",
-        &load_config(),
-        (WIDTH, HEIGHT),
-    );
+    fn tokens(&self) -> Tokens {
+        self.tokens
+    }
 
-    let mut surface: Option<SurfaceId> = None;
-    let mut frame: Option<Frame> = None;
-    let mut engine: Option<TextEngine> = Some(text_engine_for(&state.font));
-    let mut dirty = true;
-    let mut last = Instant::now();
-    // 提交缓冲复用：每帧 6MB 的 ARGB 数据不必反复分配再释放。
-    let mut pixels = Vec::new();
-    // 上一帧已经提交出去的像素：用来算出「这一帧到底改了哪块」。
-    // 和 `pixels` 逐帧交换，两边都是整帧缓冲，交换本身零拷贝。
-    let mut shown = Vec::new();
-    let mut shown_size = (0u32, 0u32);
+    fn size(&self) -> (u32, u32) {
+        self.size
+    }
 
-    loop {
-        if surface.is_none() {
-            surface = Some(app.open_app_window("yl-music", "音乐播放器", sizing.initial())?);
+    fn set_size(&mut self, width: u32, height: u32) {
+        self.size = (width, height);
+    }
+
+    fn quit(&self) -> bool {
+        self.quit
+    }
+
+    fn reload(&mut self) {
+        MusicApp::reload(self);
+    }
+
+    fn on_show(&mut self, view: &str) -> bool {
+        if view.is_empty() {
+            return false;
         }
+        self.open(&paths::expand_tilde(view));
+        true
+    }
 
-        let wait = pace::next_frame_wait(frame.as_ref(), pace::IDLE_WAIT_MS);
-        let events = app.pump(wait).map_err(|error| error.to_string())?;
+    fn on_key(&mut self, code: u32, pressed: bool) -> bool {
+        MusicApp::on_key(self, code, pressed)
+    }
 
-        for request in listener.poll() {
-            match request {
-                ComponentRequest::Reload => {
-                    state.reload();
-                    if let Some(frame) = frame.as_mut() {
-                        frame.restyle(state.tokens, &state.font);
-                    }
-                    dirty = true;
-                }
-                ComponentRequest::Show { view } => {
-                    if !view.is_empty() {
-                        state.open(&paths::expand_tilde(&view));
-                        dirty = true;
-                    }
-                }
-                ComponentRequest::Quit | ComponentRequest::Hide => {
-                    return Ok(())
-                }
-                ComponentRequest::Ping
-                | ComponentRequest::ShowAnchored { .. } => {}
-            }
-        }
+    fn on_motion(&mut self, x: f64, y: f64) -> bool {
+        MusicApp::on_motion(self, x, y)
+    }
 
-        for event in &events {
-            match event {
-                Event::Configured { id, width, height }
-                    if Some(*id) == surface =>
-                {
-                    sizing.on_configured(*width, *height);
-                    state.size = (*width, *height);
-                    frame = Some(yl_ui::reuse_frame(
-                        frame.take(),
-                        *width,
-                        *height,
-                        state.tokens,
-                        || {
-                            engine
-                                .take()
-                                .unwrap_or_else(|| text_engine_for(&state.font))
-                        },
-                    ));
-                    dirty = true;
-                }
-                Event::Closed { id } if Some(*id) == surface => return Ok(()),
-                Event::Input {
-                    id,
-                    event: InputEvent::Key { code, pressed },
-                } if Some(*id) == surface => {
-                    dirty |= state.on_key(*code, *pressed);
-                }
-                Event::Input {
-                    id,
-                    event: InputEvent::PointerMotion { x, y },
-                } if Some(*id) == surface => {
-                    dirty |= state.on_motion(*x, *y);
-                }
-                Event::Input {
-                    id,
-                    event:
-                        InputEvent::PointerButton {
-                            button,
-                            pressed,
-                            x,
-                            y,
-                        },
-                } if Some(*id) == surface => {
-                    dirty |= if *pressed {
-                        // 顶栏空白处按下即请求拖动：交给合成器接管之后，
-                        // 这次按下不再当成界面点击处理。
-                        if *button == PointerButton::Left
-                            && app.resize_at(*id, *x, *y, state.size)
-                        {
-                            sizing.begin_resize();
-                            false
-                        } else if *button == PointerButton::Left
-                            && layout::title_at(
-                                &state.layout(),
-                                *x as f32,
-                                *y as f32,
-                            )
-                        {
-                            let _ = app.start_move(*id);
-                            false
-                        } else {
-                            state.on_click(*button, *x, *y)
-                        }
-                    } else {
-                        state.on_release()
-                    };
-                }
-                Event::Input {
-                    id,
-                    event: InputEvent::PointerAxis { value },
-                } if Some(*id) == surface => {
-                    dirty |= state.on_scroll(*value);
-                }
-                _ => {}
-            }
-        }
+    fn on_click(&mut self, button: PointerButton, x: f64, y: f64) -> bool {
+        MusicApp::on_click(self, button, x, y)
+    }
 
-        let now = Instant::now();
-        let dt = now.saturating_duration_since(last).as_secs_f64();
-        last = now;
-        let mut animating = state.tick(dt);
-        animating |= state.sync_feedback(now);
+    fn on_release(&mut self) -> bool {
+        MusicApp::on_release(self)
+    }
 
-        let Some(frame) = frame.as_mut() else {
-            continue;
-        };
-        frame.set_animating(animating);
-        if dirty {
-            frame.request();
-            dirty = false;
-        }
-        let Some(_dt) = frame.begin_frame(now) else {
-            sizing.flush();
-            continue;
-        };
+    fn on_scroll(&mut self, value: f64) -> bool {
+        MusicApp::on_scroll(self, value)
+    }
 
-        let title = state.title();
-        let subtitle = state.subtitle();
-        let rows = state.rows();
-        let scene = state.scene(&title, &subtitle, &rows);
-        paint::draw(&mut frame.canvas, &mut frame.text, &scene);
+    fn title_hit(&self, x: f32, y: f32) -> bool {
+        layout::title_at(&self.layout(), x, y)
+    }
 
-        frame.canvas.to_argb8888_premultiplied_into(&mut pixels);
-        let width = frame.canvas.width();
-        let height = frame.canvas.height();
-        let Some(id) = surface else {
-            continue;
-        };
-        // 只有和上一帧尺寸一致时才有比较的意义；否则整帧重提交。
-        let comparable =
-            shown_size == (width, height) && shown.len() == pixels.len();
-        let damage = if comparable {
-            frame_damage(&shown, &pixels, width, height)
-        } else {
-            None
-        };
-        app.commit_frame_damaged(id, &pixels, width, height, damage)
-            .map_err(|error| error.to_string())?;
-        // 换到下一帧的写入缓冲：旧的一帧变成「上一帧」，全程零拷贝。
-        std::mem::swap(&mut shown, &mut pixels);
-        shown_size = (width, height);
+    fn advance(&mut self, now: Instant, dt: f64) -> bool {
+        // 播放位置推进与悬停反馈都要算进节拍：任一在动就继续出帧。
+        let ticking = self.tick(dt);
+        ticking | self.sync_feedback(now)
+    }
 
-        if state.quit {
-            return Ok(());
-        }
+    fn paint(&mut self, canvas: &mut Canvas, text: &mut TextEngine) {
+        let title = self.title();
+        let subtitle = self.subtitle();
+        let rows = self.rows();
+        let scene = self.scene(&title, &subtitle, &rows);
+        paint::draw(canvas, text, &scene);
     }
 }
 
@@ -1506,33 +1311,5 @@ mod tests {
         assert!(!app.tick(0.1));
         app.on_key(57, true);
         assert!(app.tick(0.1));
-    }
-
-    #[test]
-    fn frame_damage_reports_nothing_for_identical_frames() {
-        let previous = vec![0u8; 8 * 6 * 4];
-        let current = previous.clone();
-        assert_eq!(
-            frame_damage(&previous, &current, 8, 6),
-            Some((0, 0, 0, 0)),
-            "完全一致时不该有脏区"
-        );
-    }
-
-    #[test]
-    fn frame_damage_bounds_the_changed_pixels() {
-        let previous = vec![0u8; 8 * 6 * 4];
-        let mut current = previous.clone();
-        // 改 (2,1) 与 (5,3)：包围盒应是 x=2..6、y=1..4
-        current[(8 + 2) * 4] = 1;
-        current[(3 * 8 + 5) * 4] = 1;
-        assert_eq!(frame_damage(&previous, &current, 8, 6), Some((2, 1, 4, 3)));
-    }
-
-    #[test]
-    fn frame_damage_rejects_short_buffers() {
-        let previous = vec![0u8; 8 * 6 * 4];
-        let current = vec![0u8; 8 * 6 * 4 - 4];
-        assert_eq!(frame_damage(&previous, &current, 8, 6), None);
     }
 }

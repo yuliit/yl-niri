@@ -86,9 +86,38 @@ impl Component {
         )
     }
 
+    /// 会读派生配置的组件全集，配置变化时逐个通知它们重读。
+    pub const ALL: [Component; 13] = [
+        Component::Bar,
+        Component::Dock,
+        Component::Notify,
+        Component::Panel,
+        Component::Term,
+        Component::Files,
+        Component::Settings,
+        Component::Monitor,
+        Component::Note,
+        Component::Pic,
+        Component::Music,
+        Component::Video,
+        Component::Record,
+    ];
+
     /// Socket 绝对路径。
     pub fn socket_path(self) -> std::path::PathBuf {
         yl_core::paths::runtime_dir().join(self.socket_name())
+    }
+}
+
+/// 配置已变：逐个通知所有组件重读派生配置。
+///
+/// 单向发送：`Reload` 没有可用的返回值，等应答只会陪着某个卡住的组件等满
+/// 读超时——调用方若在守护的请求处理路径上，一卡就是所有 `yl` 命令一起卡。
+/// 组件没在运行时忽略错误。
+pub fn broadcast_reload() {
+    for component in Component::ALL {
+        let _ =
+            transport::send_component_now(component, &ComponentRequest::Reload);
     }
 }
 
@@ -220,6 +249,15 @@ pub enum ComponentRequest {
     /// 适合键盘拉起的启动器；托盘面板这类由状态栏点出来的浮层要贴着
     /// 被点的图标弹出，才符合「点哪儿出哪儿」的直觉。
     ShowAnchored { view: String, anchor: Anchor },
+    /// 抽屉的附着状态：`yl-panel` 展开 / 收起时发给 `yl-bar`。
+    ///
+    /// 面板是独立进程，状态栏看不到它的抽屉动画；靠这条消息，状态栏才能
+    /// 在面板展开期间把被挂载的那块岛屿收成实心，收起后再放回玻璃。
+    /// `anchor` 是面板的贴靠点，状态栏按它认出来是哪一块岛屿被挂上了。
+    Attach {
+        attached: bool,
+        anchor: Option<Anchor>,
+    },
     /// 关闭界面。
     Hide,
     /// 退出进程。

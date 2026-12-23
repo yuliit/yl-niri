@@ -124,11 +124,11 @@ yl-niri/
 │   │       ├── png.rs            # PNG 解码（自带 inflate，零外部依赖）
 │   │       ├── inflate.rs        # DEFLATE 解压
 │   │       ├── raster.rs         # 缩放 / 裁剪 / cover 采样
-│   │       ├── wallgen/          # 程序化壁纸（极光 / 深海 / 沙丘 / 暮色 / 雾林 / 月河）
+│   │       ├── wallgen/          # 程序化壁纸（极光 / 沙滩 / 沙丘 / 暮色 / 雾林 / 月河）
 │   │       │   ├── mod.rs        # Style 枚举、generate 调度与上限常量
 │   │       │   ├── primitives.rs # 浮点色、符号距离形状、混合与写入
 │   │       │   ├── aurora.rs / dusk.rs / dune.rs
-│   │       │   ├── mist_forest.rs / deep_sea.rs / river_night.rs
+│   │       │   ├── mist_forest.rs / beach.rs / river_night.rs
 │   │       │   └── tests.rs      # 整图断言（尺寸 / 不透明度 / 可复现）
 │   │       ├── wallpaper.rs      # 壁纸轮播策略
 │   │       ├── niri.rs           # niri IPC 客户端
@@ -167,6 +167,11 @@ yl-niri/
 │   │       ├── wire.rs           # 对齐、写入器、读取器、Value
 │   │       ├── message.rs        # 消息头字段与整条消息编解码
 │   │       └── conn.rs           # 地址解析、SASL 认证、Hello、收发
+│   │
+│   ├── yl-app/                   # 普通窗口组件外壳：表面 / 帧节拍 / 增量上传
+│   │   └── src/
+│   │       ├── lib.rs            # 导出 Spec / Window / WindowState / run / drive
+│   │       └── window.rs         # 主循环骨架 + 指针拖动 + 逐行脏区上传
 │   │
 │   └── yl-ui/                    # M3 渲染工具包（画布 / 文本 / 令牌 / 控件）
 │       └── src/
@@ -240,7 +245,7 @@ target 之间存在启动时序竞态，交给合成器管理更稳。
 
 | 目录 | 角色 | 产物 | 名字的含义 | 举例 |
 | --- | --- | --- | --- | --- |
-| `crates/` | 库 | 只有 `[lib]` | 能力域，不描述用途场景 | `yl-core` / `yl-ipc` / `yl-wayland` / `yl-dbus` / `yl-ui` |
+| `crates/` | 库 | 只有 `[lib]` | 能力域，不描述用途场景 | `yl-core` / `yl-ipc` / `yl-wayland` / `yl-dbus` / `yl-ui` / `yl-app` |
 | `components/` | 组件 | `[lib]` + `[[bin]]` | 屏幕上那件东西，与用户语言一致 | `yl-bar` / `yl-panel` / `yl-dock` / `yl-lock` / `yl-term` … |
 | `services/` | 服务 | `[[bin]]`，常驻 | 它的职责 | `yl-daemon` |
 | `tools/` | 工具 | `[[bin]]`，一次性 | 它的职责 | `yl-cli` |
@@ -379,7 +384,8 @@ chip_alpha = 0.86
 font = "Inter"
 font_size = 13
 clock_seconds = false
-clock_date = true         # 时钟左侧显示 12月21日 周日
+clock_date = true         # 时钟左侧显示 12/22
+weather = true            # 时钟右侧显示天气图标与气温（需联网）
 dock = "always"          # always | autohide | hidden
 
 [bar.modules]
@@ -635,7 +641,7 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 | 图像 | `image`（`yl` / `yld` 用）+ `rsvg-convert` 子进程 | 位图解码；图标矢量光栅化走外部命令；`yl-pic` 走自研 `yl-core::png` + `yl-core::raster` |
 | 并发 | 线程 + `mpsc` + `poll` | 全仓库无 async 运行时；IPC 监听线程 + 唤醒 fd |
 | 文件监听 | `notify` | inotify |
-| 音频输出 | `pw-cat` / `paplay` 子进程 | 原始 f32 PCM 走管道，不链接 libpipewire / libasound |
+| 音频输出 | `pw-cat` / `paplay` 子进程 | 原始 f32 PCM 走管道，不链接 libpipewire / libasound；两条候选命令的参数表由 `yl-core::audio::raw_pcm_players` 一处给出，视频与音乐不会各写一份 |
 
 ### 5.1 渲染分层：为什么要分两档
 
@@ -856,7 +862,11 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 5. **表面重配置复用帧**：`yl_ui::reuse_frame` 在窗口缩放 / 重新映射时保留原画布与文本引擎，只按新尺寸重建像素缓冲；配置重载走 `Frame::restyle`，字体家族没变就不重建引擎。
 6. `yl doctor` 没有 `--mem`：实测 RSS 由外部工具（`ps` 或 `/proc/<pid>/status`）读取后与下表比对，超预算算缺陷。
 
-**实测（本机 2026-12，优化后静止 RSS）**：`yl-bar` ≈ 7 MB、`yl-notify` ≈ 6.5 MB、`yl-panel` ≈ 7 MB、`yl-settings` / `yl-monitor` / `yl-term` ≈ 21–27 MB（含窗口像素缓冲），全部远低于上表目标；优化前同口径为 180–380 MB。静止 CPU 为 0（10 秒内 0 tick）。
+**实测（本机 2026-12，2560×1336，PSS 口径，静止态）**：整条桌面栈（niri + yld + 13 个组件）合计 **≈ 79 MB**。其中 `yl-bar` 2.4 MB、`yl-dock` 1.1 MB、`yl-notify` 0.7 MB、`yl-panel` 0.9 MB、`yl-term` 1.1 MB、`yl-files` 1.3 MB、`yl-settings` 1.3 MB、`yl-note` 1.4 MB、`yl-pic` 1.2 MB、`yl-music` 1.4 MB、`yl-video` 1.3 MB、`yl-record` 1.1 MB、`yl-monitor` 14.7 MB（其中约 6 MB 是整屏帧缓冲里与合成器共享的那一半）、`yld` 0.5 MB、niri 50.8 MB。
+
+`yl-lock` 锁定时 RSS ≈ 58 MB / PSS ≈ 37 MB：27 MB 是与合成器共享的双槽 `wl_shm` 缓冲（PSS 各记一半），独占匿名部分 ≈ 20 MB —— 一块整屏抽屉层（零拷贝上传的像素来源，13.7 MB）、一块按 1/2 下采样的时钟区底图（1.1 MB）、六张卡片（约 1.4 MB）。同口径优化前独占匿名部分 ≈ 27 MB、运行峰值 94 MB，现为 20 MB / 47 MB。
+
+全部远低于上表目标；优化前同口径为 180–380 MB。静止 CPU 为 0（10 秒内 0 tick）。
 
 （原 GTK4 方案约 250–400 MB、原第三方 Rust 方案约 260 MB 的对比数字来自早期调研，仅作背景。）
 
@@ -887,8 +897,9 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 21. **配置写回不重排文件**：`yl-core::toml_patch` 只做行级最小改动，保留用户注释、空行与段落顺序，不引入 `toml_edit` 第三方依赖；新键插在对应段落内而非文件末尾。✔
 22. **界面打磨分阶段推进**：先把 `yl-ui` 的令牌、窗口外壳、投影补齐，再逐组件迁移，最后做字体与主题预设。顺序见第 11 节。✔
 23. **普通窗口有尺寸档位与拖拽缩放**：无边框窗口没有服务端装饰，边缘缩放自己做命中测试并直接映射 `xdg_toplevel.resize` 的标准边枚举；尺寸档位只缩放基准尺寸，用户拖过的尺寸单独记在 `~/.local/state/yl-niri/windows/`，配置与运行期状态严格分离。✔
-25. **主题预设只换种子，不换渲染路径**：`theme.preset`（auto / nord / catppuccin / gruvbox / m3）只提供深/浅两套种子色，之后仍走 `yl-core::palette` 的 M3 色阶展开，因此对比度校验、`chroma_boost`、`surface_tint` 对预设一样生效，不会出现「预设走另一套渲染」的分叉。取色优先级统一为「显式三色 > 预设 > 壁纸采样 > 内置默认」，由 `yl-core::preset` 一处裁决，`yl theme`、`yld`、`yl-ui` 与设置界面共用同一份；设了预设时连壁纸采样都跳过。✔
 24. **输入法暂定，不阻塞主线**：协议前端 + 轻量拼音引擎方案已验证可行（本机 niri 26.04 支持 `zwp_input_method_v2`），但引擎词库调优周期长、XWayland 应用不兼容、与 fcitx5 冲突，**本轮不启动**。先保留现有 fcitx5，等界面打磨完成后再评估。详见第 12 节。⏸
+25. **主题预设只换种子，不换渲染路径**：`theme.preset`（auto / nord / catppuccin / gruvbox / m3）只提供深/浅两套种子色，之后仍走 `yl-core::palette` 的 M3 色阶展开，因此对比度校验、`chroma_boost`、`surface_tint` 对预设一样生效，不会出现「预设走另一套渲染」的分叉。取色优先级统一为「显式三色 > 预设 > 壁纸采样 > 内置默认」，由 `yl-core::preset` 一处裁决，`yl theme`、`yld`、`yl-ui` 与设置界面共用同一份；设了预设时连壁纸采样都跳过。✔
+26. **普通窗口共用一套外壳**：`yl-note` / `yl-pic` / `yl-settings` / `yl-files` / `yl-monitor` / `yl-music` / `yl-video` / `yl-record` 八个组件的 `main_loop` 曾是同一段代码的八份拷贝（建表面、收指令、分发输入、算节拍、逐行上传、提交、退出，合计约 2000 行）。现在骨架收进 `yl-app`：组件只实现 `yl-app::WindowState` 的按键 / 指针 / 节拍 / 绘制回调，外壳统一负责表面与提交。刻意不覆盖 layer-shell 组件（`yl-bar` / `yl-panel` / `yl-notify` / `yl-dock`，没有「记住尺寸 / 边缘缩放 / 顶栏拖动」这套普通窗口行为）、`yl-term`（同一轮里要轮询多个 PTY fd，等待时长与事件来源都不同）与 `yl-lock`（`ext-session-lock` 表面，锁未确认生效前一帧都不能提交，还要在看门狗与信号路径上兜底解锁，时序与普通窗口相反）；硬套只会更绕。✔
 
 ---
 

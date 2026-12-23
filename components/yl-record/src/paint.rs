@@ -30,11 +30,13 @@ pub struct Scene<'a> {
 
 pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     canvas.clear(Color::TRANSPARENT);
-    // HUD 整块是一枚实心浮层：底板与面板浮层共用同一份实现、同一个圆角。
+    // HUD 整块是一枚浮层：底板与面板浮层共用同一份实现、同一个圆角。
+    // 底色跟着全局材质走，透明时能看见底下的画面。
+    let bounds = canvas.bounds();
     widget::glass(
         canvas,
-        canvas.bounds(),
-        widget::RADIUS,
+        bounds,
+        widget::radius(bounds.w, bounds.h),
         scene.tokens.surface_low,
     );
     draw_state(canvas, text, scene);

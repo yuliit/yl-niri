@@ -133,6 +133,19 @@ pub fn draw(
     draw_body(canvas, text, grid, palette, renderer, view, area, true)
 }
 
+/// 单元格左边界：把分数格宽落到整像素。
+///
+/// 相邻两格共用同一个取整函数，边界因此完全重合：背景块按「同色连续格」
+/// 合并成一条来填，也不会在接缝那一列各填一半、混出一条 1px 竖线。
+fn cell_left(area_x: f32, col: usize, cell_w: f32) -> f32 {
+    (area_x + col as f32 * cell_w).round()
+}
+
+/// 单元格上边界：同理，逐行对齐到整像素，行与行之间不留混色横缝。
+fn cell_top(area_y: f32, row: usize, cell_h: f32) -> f32 {
+    (area_y + row as f32 * cell_h).round()
+}
+
 /// 只画内容、不铺整块底色：一窗多窗格时底色由外层统一铺好。
 ///
 /// `cursor` 控制是否画光标——只有获得焦点的窗格才该有光标。
@@ -162,7 +175,8 @@ pub fn draw_body(
             Some(index) => index,
             None => break,
         };
-        let y = area.y + row as f32 * renderer.cell_h;
+        let top = cell_top(area.y, row, renderer.cell_h);
+        let bottom = cell_top(area.y, row + 1, renderer.cell_h);
         let baseline = renderer.baseline(area.y, row);
         let mut col = 0;
         while col < cols.min(cells.len()) {
@@ -181,12 +195,9 @@ pub fn draw_body(
                 run_end += 1;
             }
             if bg != palette.background {
-                let rect = Rect::new(
-                    area.x + run_start as f32 * renderer.cell_w,
-                    y,
-                    (run_end - run_start) as f32 * renderer.cell_w,
-                    renderer.cell_h,
-                );
+                let left = cell_left(area.x, run_start, renderer.cell_w);
+                let right = cell_left(area.x, run_end, renderer.cell_w);
+                let rect = Rect::new(left, top, right - left, bottom - top);
                 canvas.fill_rect(rect, bg);
             }
             for (index, cell) in
@@ -198,7 +209,8 @@ pub fn draw_body(
                     text,
                     cell,
                     fg,
-                    area.x + index as f32 * renderer.cell_w,
+                    cell_left(area.x, index, renderer.cell_w),
+                    cell_left(area.x, index + 1, renderer.cell_w),
                     baseline,
                     renderer,
                 );
@@ -246,29 +258,167 @@ fn resolve(
     (fg, bg)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_glyph(
     canvas: &mut Canvas,
     text: &mut TextEngine,
     cell: &Cell,
     fg: Color,
-    x: f32,
+    left: f32,
+    right: f32,
     baseline: f32,
     renderer: &Renderer,
 ) {
     if cell.ch == ' ' || cell.ch == crate::grid::PLACEHOLDER {
         return;
     }
-    let mut buf = [0u8; 4];
-    let glyph = cell.ch.encode_utf8(&mut buf);
-    text.draw_mono(canvas, glyph, x, baseline, renderer.font_size, fg, true);
+    if !draw_powerline(canvas, cell.ch, fg, left, right, baseline, renderer) {
+        let mut buf = [0u8; 4];
+        let glyph = cell.ch.encode_utf8(&mut buf);
+        text.draw_mono(
+            canvas,
+            glyph,
+            left,
+            baseline,
+            renderer.font_size,
+            fg,
+            true,
+        );
+    }
     if cell.attr.has(flags::UNDERLINE) {
         let y = baseline + renderer.descent * 0.4;
-        canvas.hline(x, y, renderer.cell_w, 1.0, fg);
+        canvas.hline(left, y, right - left, 1.0, fg);
     }
     if cell.attr.has(flags::STRIKE) {
         let y = baseline - renderer.ascent * 0.32;
-        canvas.hline(x, y, renderer.cell_w, 1.0, fg);
+        canvas.hline(left, y, right - left, 1.0, fg);
     }
+}
+
+/// 归一化半平面距离：`a*x + b*y + c <= 0` 的一侧算内部，返回值是像素距离。
+fn half_plane(a: f32, b: f32, c: f32, cx: f32, cy: f32) -> f32 {
+    (a * cx + b * cy + c) / (a * a + b * b).sqrt()
+}
+
+/// 三角形的有符号距离：三条边各取一条半平面，最大值即距离，内部为负。
+///
+/// 顶点顺序不必讲究：先用重心把三条边的方向统一，保证内部落在负侧。
+fn triangle(p: [(f32, f32); 3], cx: f32, cy: f32) -> f32 {
+    let gx = (p[0].0 + p[1].0 + p[2].0) / 3.0;
+    let gy = (p[0].1 + p[1].1 + p[2].1) / 3.0;
+    let mut dist = f32::NEG_INFINITY;
+    for i in 0..3 {
+        let (ax, ay) = p[i];
+        let (bx, by) = p[(i + 1) % 3];
+        let (mut a, mut b, mut c) = (ay - by, bx - ax, ax * by - bx * ay);
+        if a * gx + b * gy + c > 0.0 {
+            a = -a;
+            b = -b;
+            c = -c;
+        }
+        dist = dist.max(half_plane(a, b, c, cx, cy));
+    }
+    dist
+}
+
+/// 到直线的有符号距离；取绝对值就是到这条线的像素距离。
+fn line_dist(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
+    half_plane(ay - by, bx - ax, ax * by - bx * ay, cx, cy)
+}
+
+/// Powerline 分隔符（U+E0B0–U+E0BC）与细斜线（U+2571/U+2572）按单元格
+/// 几何现画，不取字体字形。
+///
+/// 字体里这几张字形是按字体自己的行高设计的：Adwaita Mono 的斜分隔符位图
+/// 是 8×15，而这里的单元格只有 6.6×13.3——照字形画会上下戳出色块、左右压
+/// 到邻居的字，块与块之间就对不齐。改成按单元格尺寸现算几何，分隔符正好
+/// 铺满背景块那一格，任何字体、任何字号都严丝合缝。
+///
+/// 返回 true 表示已接管该字符；false 则交回字体照常排版。
+fn draw_powerline(
+    canvas: &mut Canvas,
+    ch: char,
+    fg: Color,
+    x0: f32,
+    x1: f32,
+    baseline: f32,
+    renderer: &Renderer,
+) -> bool {
+    // 左右边界由调用方按整像素给出：分隔符的竖边必须正好压在两块背景的
+    // 接缝上，否则三角形自己的竖边会在接缝旁留下一条半透明竖线（看起来
+    // 就是 `|`）。这里绝不能再自行取整，否则累积误差会把竖边挪开一格。
+    let w = x1 - x0;
+    let raw_y0 =
+        baseline - (renderer.cell_h + renderer.ascent - renderer.descent) * 0.5;
+    let y0 = raw_y0.round();
+    let y1 = (raw_y0 + renderer.cell_h).round();
+    let h = y1 - y0;
+    let ym = (y0 + y1) * 0.5;
+    let thin = (w * 0.16).max(1.0);
+
+    let dist = |cx: f32, cy: f32| -> f32 {
+        match ch {
+            // 实心右箭头：左边缘满高，尖端在右侧中线。
+            '\u{e0b0}' => triangle([(x0, y0), (x0, y1), (x1, ym)], cx, cy),
+            // 细右箭头：底边只占中间一半高度。
+            '\u{e0b1}' => triangle(
+                [(x0, ym - h * 0.25), (x0, ym + h * 0.25), (x1, ym)],
+                cx,
+                cy,
+            ),
+            '\u{e0b2}' => triangle([(x1, y0), (x1, y1), (x0, ym)], cx, cy),
+            '\u{e0b3}' => triangle(
+                [(x1, ym - h * 0.25), (x1, ym + h * 0.25), (x0, ym)],
+                cx,
+                cy,
+            ),
+            // 右半圆：圆心落在左边缘，右半边是圆弧。
+            '\u{e0b4}' => (cy - ym).hypot(cx - x0) - h * 0.5,
+            '\u{e0b6}' => (cy - ym).hypot(cx - x1) - h * 0.5,
+            // 实心斜分隔：填半格三角形，斜边就是两色交界。
+            // 四种形状两两互为补集：E0B8/E0B9 沿 `\`，E0BA/E0BC 沿 `/`。
+            '\u{e0b8}' => triangle([(x0, y0), (x0, y1), (x1, y1)], cx, cy),
+            '\u{e0ba}' => triangle([(x1, y0), (x0, y1), (x1, y1)], cx, cy),
+            '\u{e0bc}' => triangle([(x0, y0), (x1, y0), (x0, y1)], cx, cy),
+            // 细斜分隔：沿同一条斜线画一条细线，不填三角形。
+            '\u{e0b9}' => line_dist(x0, y0, x1, y1, cx, cy).abs() - thin * 0.5,
+            '\u{e0bb}' => line_dist(x1, y0, x0, y1, cx, cy).abs() - thin * 0.5,
+            // 制表符里的细斜线 U+2571 `╱`、U+2572 `╲`：同一个色块内部的子项
+            // 分隔符也按格子现画，粗细和斜边一致，也不怕字体缺这两个字。
+            '\u{2571}' => line_dist(x1, y0, x0, y1, cx, cy).abs() - thin * 0.5,
+            '\u{2572}' => line_dist(x0, y0, x1, y1, cx, cy).abs() - thin * 0.5,
+            _ => f32::NAN,
+        }
+    };
+
+    if !matches!(
+        ch,
+        '\u{e0b0}'
+            | '\u{e0b1}'
+            | '\u{e0b2}'
+            | '\u{e0b3}'
+            | '\u{e0b4}'
+            | '\u{e0b6}'
+            | '\u{e0b8}'
+            | '\u{e0b9}'
+            | '\u{e0ba}'
+            | '\u{e0bb}'
+            | '\u{e0bc}'
+            | '\u{2571}'
+            | '\u{2572}'
+    ) {
+        return false;
+    }
+
+    // 像素中心采样，覆盖率由「到边界的有符号距离」给出，相当于 1px 抗锯齿。
+    for py in (y0.floor() as i32)..(y1.ceil() as i32) {
+        for px in (x0.floor() as i32)..(x1.ceil() as i32) {
+            let coverage =
+                (0.5 - dist(px as f32 + 0.5, py as f32 + 0.5)).clamp(0.0, 1.0);
+            canvas.blend_pixel(px, py, fg, coverage);
+        }
+    }
+    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -298,10 +448,12 @@ fn draw_cursor(
         Some(row) if row < rows => row,
         _ => return,
     };
-    let x = area.x + cursor.col as f32 * renderer.cell_w;
-    let y = area.y + row as f32 * renderer.cell_h;
+    let x = cell_left(area.x, cursor.col, renderer.cell_w);
+    let y = cell_top(area.y, row, renderer.cell_h);
+    let x1 = cell_left(area.x, cursor.col + 1, renderer.cell_w);
+    let y1 = cell_top(area.y, row + 1, renderer.cell_h);
     if view.block_cursor {
-        let rect = Rect::new(x, y, renderer.cell_w, renderer.cell_h);
+        let rect = Rect::new(x, y, x1 - x, y1 - y);
         canvas.fill_rect(rect, palette.cursor);
         let cell = grid.cell(cursor.row, cursor.col);
         let mut buf = [0u8; 4];
@@ -319,7 +471,7 @@ fn draw_cursor(
             );
         }
     } else {
-        let rect = Rect::new(x, y, 2.0, renderer.cell_h);
+        let rect = Rect::new(x, y, 2.0, y1 - y);
         canvas.fill_rect(rect, palette.cursor);
     }
 }
@@ -484,6 +636,104 @@ mod tests {
             point_at(&grid, &renderer(), area, 0, 200.0, 200.0).unwrap();
         assert_eq!(point.col, 3);
         assert_eq!(point.line, 1);
+    }
+
+    #[test]
+    fn powerline_separator_fills_the_cell() {
+        let renderer = Renderer {
+            cell_w: 6.6,
+            cell_h: 13.31,
+            font_size: 11.0,
+            ascent: 9.0,
+            descent: 3.0,
+        };
+        // 让单元格顶部正好落在 y=0：draw_glyph 收的是基线，这里反推回去。
+        let baseline =
+            (renderer.cell_h + renderer.ascent - renderer.descent) * 0.5;
+        // 与 draw_body 一样把左右边界落到整像素：4.0 与 4+6.6≈11。
+        let (x0, x1) = (4.0, 11.0);
+        let seps = [
+            '\u{e0b0}', '\u{e0b1}', '\u{e0b2}', '\u{e0b3}', '\u{e0b4}',
+            '\u{e0b6}', '\u{e0b8}', '\u{e0b9}', '\u{e0ba}', '\u{e0bb}',
+            '\u{e0bc}', '\u{2571}', '\u{2572}',
+        ];
+        // 一格之内画，邻居格子里一个像素都不许有：否则相邻色块会糊成一片。
+        for ch in seps {
+            let mut canvas = Canvas::new(20, 20);
+            draw_powerline(
+                &mut canvas,
+                ch,
+                Color::rgb(255, 255, 255),
+                x0,
+                x1,
+                baseline,
+                &renderer,
+            );
+            for y in 0..20u32 {
+                for x in 0..20u32 {
+                    // 整像素之后单元格正好是 4..11 × 0..13（13.31 落到 13）。
+                    let inside = (4..11).contains(&x) && y <= 12;
+                    if !inside {
+                        assert_eq!(
+                            canvas.pixel(x, y)[3],
+                            0,
+                            "{ch:?} 溢出到 ({x},{y})"
+                        );
+                    }
+                }
+            }
+        }
+        // 斜分隔符填半格、斜边即色块边界：U+E0BA 填右下，U+E0BC 填左上，
+        // 两者沿同一条 `/` 斜线互为补集。提示符行首用 U+E0BA、其余用 U+E0BC，
+        // 于是每个色块的左右边都是 `/`，整块成为向右倾的平行四边形。
+        let mut canvas = Canvas::new(20, 20);
+        draw_powerline(
+            &mut canvas,
+            '\u{e0ba}',
+            Color::rgb(255, 255, 255),
+            x0,
+            x1,
+            baseline,
+            &renderer,
+        );
+        assert_eq!(canvas.pixel(9, 12)[3], 255, "U+E0BA 应填右下");
+        assert_eq!(canvas.pixel(4, 0)[3], 0, "U+E0BA 左上应为空");
+
+        let mut upper = Canvas::new(20, 20);
+        draw_powerline(
+            &mut upper,
+            '\u{e0bc}',
+            Color::rgb(255, 255, 255),
+            x0,
+            x1,
+            baseline,
+            &renderer,
+        );
+        assert_eq!(upper.pixel(4, 0)[3], 255, "U+E0BC 应填左上");
+        assert_eq!(upper.pixel(9, 12)[3], 0, "U+E0BC 右下应为空");
+        // 互补：两块拼起来要盖满这一格。两张三角形各自按自己的边做抗锯齿，
+        // 同一条斜边两侧的覆盖率之和在拐角处会差几个百分点（单像素混一点
+        // 色，肉眼看不出来），所以只要求不留成片的缝。
+        for y in 0..13u32 {
+            for x in 4..11u32 {
+                let a = canvas.pixel(x, y)[3] as u32;
+                let b = upper.pixel(x, y)[3] as u32;
+                assert!(a + b >= 240, "({x},{y}) 漏缝: {a}+{b}");
+            }
+        }
+
+        let mut canvas = Canvas::new(20, 20);
+        draw_powerline(
+            &mut canvas,
+            '\u{e0b0}',
+            Color::rgb(255, 255, 255),
+            x0,
+            x1,
+            baseline,
+            &renderer,
+        );
+        assert_eq!(canvas.pixel(4, 6)[3], 255);
+        assert_eq!(canvas.pixel(9, 0)[3], 0);
     }
 
     #[test]

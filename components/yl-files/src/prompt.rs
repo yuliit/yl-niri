@@ -11,9 +11,19 @@ use crate::ops;
 /// 当前确认框要做什么。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
-    NewFolder { dir: PathBuf },
-    Rename { path: PathBuf },
-    Delete { path: PathBuf },
+    NewFolder {
+        dir: PathBuf,
+    },
+    NewFile {
+        dir: PathBuf,
+    },
+    Rename {
+        path: PathBuf,
+    },
+    /// 删除一批条目。单选与多选共用同一个分支，只是长度不同。
+    Delete {
+        paths: Vec<PathBuf>,
+    },
 }
 
 /// 一个打开的确认框。
@@ -34,6 +44,16 @@ impl Prompt {
         }
     }
 
+    /// 在当前目录新建文件：默认名带扩展名，双击就能打开。
+    pub fn new_file(dir: &Path) -> Self {
+        Self {
+            text: ops::free_name(dir, ops::DEFAULT_FILE),
+            kind: Kind::NewFile {
+                dir: dir.to_path_buf(),
+            },
+        }
+    }
+
     /// 重命名：输入框预填原名，方便只改一部分。
     pub fn rename(path: &Path) -> Self {
         Self {
@@ -46,11 +66,19 @@ impl Prompt {
 
     /// 删除：不需要输入，名字只用于提示。
     pub fn delete(path: &Path) -> Self {
+        Self::delete_many(vec![path.to_path_buf()])
+    }
+
+    /// 批量删除：输入框里写一条摘要，真正的名单留在 `kind` 里。
+    pub fn delete_many(paths: Vec<PathBuf>) -> Self {
+        let text = match paths.len() {
+            1 => paths.first().map(|path| ops::describe(path)),
+            count => Some(format!("共 {count} 项")),
+        }
+        .unwrap_or_default();
         Self {
-            text: ops::describe(path),
-            kind: Kind::Delete {
-                path: path.to_path_buf(),
-            },
+            text,
+            kind: Kind::Delete { paths },
         }
     }
 
@@ -58,6 +86,7 @@ impl Prompt {
     pub fn title(&self) -> &'static str {
         match self.kind {
             Kind::NewFolder { .. } => "新建文件夹",
+            Kind::NewFile { .. } => "新建文件",
             Kind::Rename { .. } => "重命名",
             Kind::Delete { .. } => "删除条目",
         }
@@ -66,12 +95,17 @@ impl Prompt {
     /// 输入框下方的说明。
     pub fn hint(&self) -> String {
         match &self.kind {
-            Kind::NewFolder { dir } => format!("位置：{}", dir.display()),
+            Kind::NewFolder { dir } | Kind::NewFile { dir } => {
+                format!("位置：{}", dir.display())
+            }
             Kind::Rename { path } => match path.parent() {
                 Some(parent) => format!("位置：{}", parent.display()),
                 None => String::from("位置：未知"),
             },
-            Kind::Delete { .. } => String::from("删除后无法恢复"),
+            Kind::Delete { paths } => match paths.len() {
+                1 => String::from("删除后无法恢复"),
+                count => format!("将删除 {count} 项，删除后无法恢复"),
+            },
         }
     }
 
@@ -120,6 +154,10 @@ impl Prompt {
                     }
                 }
             }
+            Kind::NewFile { dir } => match ops::create_file(dir, &self.text) {
+                Ok(path) => (true, format!("已新建 {}", ops::describe(&path))),
+                Err(error) => (false, format!("新建失败：{}", reason(&error))),
+            },
             Kind::Rename { path } => match ops::rename(path, &self.text) {
                 Ok(target) => {
                     (true, format!("已重命名为 {}", ops::describe(&target)))
@@ -128,11 +166,38 @@ impl Prompt {
                     (false, format!("重命名失败：{}", reason(&error)))
                 }
             },
-            Kind::Delete { path } => match ops::remove(path) {
-                Ok(()) => (true, format!("已删除 {}", ops::describe(path))),
-                Err(error) => (false, format!("删除失败：{}", reason(&error))),
-            },
+            Kind::Delete { paths } => delete_all(paths),
         }
+    }
+}
+
+/// 逐项删除：一项失败不影响其余项，最后汇总成一句状态栏文案。
+fn delete_all(paths: &[PathBuf]) -> (bool, String) {
+    if let [path] = paths {
+        return match ops::remove(path) {
+            Ok(()) => (true, format!("已删除 {}", ops::describe(path))),
+            Err(error) => (false, format!("删除失败：{}", reason(&error))),
+        };
+    }
+    let mut done = 0usize;
+    let mut failure: Option<String> = None;
+    for path in paths {
+        match ops::remove(path) {
+            Ok(()) => done += 1,
+            Err(error) => {
+                if failure.is_none() {
+                    failure = Some(reason(&error));
+                }
+            }
+        }
+    }
+    let failed = paths.len() - done;
+    match failure {
+        None => (true, format!("已删除 {done} 项")),
+        Some(reason) => (
+            false,
+            format!("已删除 {done} 项，{failed} 项失败：{reason}"),
+        ),
     }
 }
 
@@ -174,6 +239,28 @@ mod tests {
         assert!(prompt.hint().contains(&dir.display().to_string()));
         assert!(prompt.editable());
         assert!(!prompt.danger());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn new_file_prefills_a_name_with_extension() {
+        let dir = temp_dir();
+        let prompt = Prompt::new_file(&dir);
+        assert_eq!(prompt.text, ops::DEFAULT_FILE);
+        assert_eq!(prompt.title(), "新建文件");
+        assert!(prompt.text.ends_with(".txt"), "默认名应带扩展名");
+        assert!(prompt.hint().contains(&dir.display().to_string()));
+        assert!(prompt.editable());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn commit_creates_the_file() {
+        let dir = temp_dir();
+        let prompt = Prompt::new_file(&dir);
+        let (ok, message) = prompt.commit();
+        assert!(ok, "新建文件应成功：{message}");
+        assert!(dir.join(&prompt.text).is_file());
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -252,6 +339,31 @@ mod tests {
         let (ok, message) = prompt.commit();
         assert!(ok, "{message}");
         assert!(!path.exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn commit_delete_many_summarizes() {
+        let dir = temp_dir();
+        let first = dir.join("a.txt");
+        let second = dir.join("b.txt");
+        fs::write(&first, b"a").expect("写文件");
+        fs::write(&second, b"b").expect("写文件");
+        let prompt = Prompt::delete_many(vec![first.clone(), second.clone()]);
+        assert_eq!(prompt.text, "共 2 项");
+        assert_eq!(prompt.hint(), "将删除 2 项，删除后无法恢复");
+        assert!(prompt.danger());
+        assert!(!prompt.editable());
+        let (ok, message) = prompt.commit();
+        assert!(ok, "{message}");
+        assert_eq!(message, "已删除 2 项");
+        assert!(!first.exists());
+        assert!(!second.exists());
+
+        let missing = dir.join("gone.txt");
+        let prompt = Prompt::delete_many(vec![missing.clone()]);
+        let (ok, message) = prompt.commit();
+        assert!(!ok, "{message}");
         let _ = fs::remove_dir_all(dir);
     }
 

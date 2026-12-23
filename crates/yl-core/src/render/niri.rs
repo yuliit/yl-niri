@@ -193,8 +193,7 @@ fn render_layout(out: &mut String, input: &RenderInput<'_>) {
     // 窗口间距」倒推，写成负数就是把工作区顶缘收回来。收小数是 niri 独有
     // 的能力，半像素才落得下去。
     let reserved = cfg.bar.height + cfg.bar.margin_top.ceil() as u32;
-    let strut = cfg.bar.margin_top + cfg.bar.window_gap
-        + cfg.bar.height as f64
+    let strut = cfg.bar.margin_top + cfg.bar.window_gap + cfg.bar.height as f64
         - f64::from(reserved)
         - cfg.bar.margin_top.floor()
         - cfg.layout.gaps as f64;

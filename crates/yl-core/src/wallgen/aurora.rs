@@ -96,7 +96,13 @@ pub(super) fn aurora(image: &mut Image, hue: f64, seed: u64) {
             }
             let n = ((nx * 34.0 * tau + py * 0.03).sin() * 0.5 + 0.5)
                 * ((nx * 83.0 * tau - py * 0.05).sin() * 0.5 + 0.5);
-            add(image, x, y, veil_color, core * (0.30 + 0.70 * n) * vert * 0.11);
+            add(
+                image,
+                x,
+                y,
+                veil_color,
+                core * (0.30 + 0.70 * n) * vert * 0.11,
+            );
         }
     }
 
@@ -166,7 +172,8 @@ pub(super) fn aurora(image: &mut Image, hue: f64, seed: u64) {
                 // 横向位置随高度摆动，帘子才是弯的；再叠一个高频小摆。
                 let cx = c.cx
                     + c.amp * (t * c.freq * tau + c.phase).sin()
-                    + c.amp * 0.30
+                    + c.amp
+                        * 0.30
                         * (t * c.freq * 2.6 * tau + c.phase * 1.7).sin();
                 // 越高越宽：帘子往上被拉开，边缘才散得开。
                 let sigma = c.sigma * (1.0 + 0.55 * t);
@@ -196,7 +203,13 @@ pub(super) fn aurora(image: &mut Image, hue: f64, seed: u64) {
                     let body = ramp(&[(0.0, low), (0.55, mid), (1.0, high)], t);
                     add(image, x, y, body, a);
                     // 外围弥散偏青，帘边不是一刀切的硬边。
-                    add(image, x, y, veil_color, veil * along * 0.10 * c.strength);
+                    add(
+                        image,
+                        x,
+                        y,
+                        veil_color,
+                        veil * along * 0.10 * c.strength,
+                    );
                 }
                 // 帘底再压一道亮边：极光最抓眼的就是这条下缘。
                 let rim = (-((t - 0.94) / 0.10).powi(2)).exp();

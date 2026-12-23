@@ -2,7 +2,7 @@
 
 use crate::png::Image;
 
-use super::primitives::{blend, cone, cover, put, rand, ramp, RgbF};
+use super::primitives::{blend, cone, cover, put, ramp, rand, RgbF};
 
 /// 一株针叶树的剪影：几层锥冠叠成塔形，底下接着树干。
 fn fir(image: &mut Image, x: f32, base: f32, h: f32, tiers: u32, color: RgbF) {
@@ -97,11 +97,11 @@ pub(super) fn river_night(image: &mut Image, hue: f64, seed: u64) {
         river_base
             + (nx * meander_freq * tau + phase_a).sin() * meander_amp
             + (nx * meander_freq * 2.4 * tau + phase_b).sin()
-                * meander_amp * 0.32
+                * meander_amp
+                * 0.32
     };
-    let half_w = |nx: f32| {
-        0.048 + 0.012 * (nx * 1.3 * tau + phase_c).sin() + 0.012 * nx
-    };
+    let half_w =
+        |nx: f32| 0.048 + 0.012 * (nx * 1.3 * tau + phase_c).sin() + 0.012 * nx;
 
     let land = RgbF::hsl(hue + 16.0 + tint, 0.24, 0.052);
     let land_high = RgbF::hsl(hue + 8.0 + tint, 0.20, 0.092);
@@ -135,9 +135,8 @@ pub(super) fn river_night(image: &mut Image, hue: f64, seed: u64) {
 
             // 山脊：近脊压远脊，脊线上留一道被月光擦亮的边。
             if ny >= near[x as usize] {
-                let rim =
-                    (1.0 - (ny - near[x as usize]) / (min_side * 0.006))
-                        .clamp(0.0, 1.0);
+                let rim = (1.0 - (ny - near[x as usize]) / (min_side * 0.006))
+                    .clamp(0.0, 1.0);
                 color = ridge_near.over(moon_glow, rim * rim * 0.10);
             } else if ny >= far[x as usize] {
                 let span = (near[x as usize] - far[x as usize]).max(1e-3);
@@ -151,8 +150,8 @@ pub(super) fn river_night(image: &mut Image, hue: f64, seed: u64) {
                 let u =
                     ((ny - valley_top) / (1.0 - valley_top)).clamp(0.0, 1.0);
                 let roll = (nx * 2.6 * tau + phase_b).sin() * 0.5 + 0.5;
-                color = land
-                    .mix(land_high, (1.0 - u) * 0.55 * (0.4 + 0.6 * roll));
+                color =
+                    land.mix(land_high, (1.0 - u) * 0.55 * (0.4 + 0.6 * roll));
                 // 谷底贴地的一层薄雾，把山脚和地面接起来。
                 let mist = (-((ny - valley_top) / 0.055).powi(2)).exp();
                 color = color.over(haze, mist * 0.12);
@@ -252,7 +251,13 @@ pub(super) fn river_night(image: &mut Image, hue: f64, seed: u64) {
                     if px as u32 >= width || py as u32 >= height {
                         continue;
                     }
-                    blend(image, px as u32, py as u32, star_color, f * bright * 0.40);
+                    blend(
+                        image,
+                        px as u32,
+                        py as u32,
+                        star_color,
+                        f * bright * 0.40,
+                    );
                 }
             }
         }
@@ -268,7 +273,8 @@ pub(super) fn river_night(image: &mut Image, hue: f64, seed: u64) {
     let y1 = ((my + halo_r).min(hf - 1.0)) as u32;
     for py in y0..=y1 {
         for px in x0..=x1 {
-            let dd = ((px as f32 - mx).powi(2) + (py as f32 - my).powi(2)).sqrt();
+            let dd =
+                ((px as f32 - mx).powi(2) + (py as f32 - my).powi(2)).sqrt();
             if dd > halo_r {
                 continue;
             }
@@ -337,7 +343,8 @@ pub(super) fn river_night(image: &mut Image, hue: f64, seed: u64) {
             let down = ((ny - top) / (1.0 - top)).clamp(0.0, 1.0);
             let tone = fg.mix(tree_dark, down * 0.50);
             // 岸顶擦一道很淡的月光边，前景才不是一块死黑。
-            let rim = (1.0 - (ny - top) / (0.0055_f32.max(1.0 / hf))).clamp(0.0, 1.0);
+            let rim =
+                (1.0 - (ny - top) / (0.0055_f32.max(1.0 / hf))).clamp(0.0, 1.0);
             let color = tone.over(bank_lit, rim * rim * 0.22);
             put(image, x, y, color, 1.4, seed);
         }
@@ -369,7 +376,8 @@ pub(super) fn river_night(image: &mut Image, hue: f64, seed: u64) {
     // 前景芦苇：几丛高的立在滩沿上，剪影挡在河面上，画面才立得住。
     let fg_reeds = 9u64;
     for i in 0..fg_reeds {
-        let nx = 0.03 + (i as f32 / fg_reeds as f32) * 0.94
+        let nx = 0.03
+            + (i as f32 / fg_reeds as f32) * 0.94
             + (rand(seed, 620 + i) - 0.5) * 0.060;
         if !(0.01..0.99).contains(&nx) {
             continue;

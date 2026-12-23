@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 
 /// 新建文件夹的默认名。
 pub const DEFAULT_FOLDER: &str = "新建文件夹";
+/// 新建文件的默认名：带扩展名，双击就能交给对应程序打开。
+pub const DEFAULT_FILE: &str = "新建文件.txt";
 
 /// 名字合法性检查；`Err` 里是可以直接展示给用户的理由。
 pub fn check_name(name: &str) -> Result<&str, &'static str> {
@@ -29,15 +31,28 @@ fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, reason)
 }
 
-/// 目录里还没有 `base` 时直接用 `base`，否则依次尝试 `base 2`、`base 3`……
+/// 在名字上补序号：有扩展名时插在扩展名之前，否则接在末尾。
 ///
-/// 这是新建文件夹的默认名：用户按回车就能得到一个不撞名的结果。
+/// `a.txt` → `a 2.txt`，`新建文件夹` → `新建文件夹 2`。序号放扩展名后面会
+/// 变成 `a.txt 2`，那已经不是同一个后缀了。
+fn numbered(name: &str, counter: usize) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => {
+            format!("{stem} {counter}.{ext}")
+        }
+        _ => format!("{name} {counter}"),
+    }
+}
+
+/// 目录里还没有 `base` 时直接用 `base`，否则依次尝试补序号的名字。
+///
+/// 这是新建的默认名：用户按回车就能得到一个不撞名的结果。
 pub fn free_name(dir: &Path, base: &str) -> String {
     if !dir.join(base).exists() {
         return base.to_string();
     }
     for counter in 2..1000 {
-        let candidate = format!("{base} {counter}");
+        let candidate = numbered(base, counter);
         if !dir.join(&candidate).exists() {
             return candidate;
         }
@@ -51,7 +66,7 @@ pub fn create_folder(dir: &Path, name: &str) -> io::Result<PathBuf> {
     let mut target = dir.join(name);
     let mut counter = 2;
     while target.exists() {
-        target = dir.join(format!("{name} {counter}"));
+        target = dir.join(numbered(name, counter));
         counter += 1;
         if counter > 1000 {
             return Err(io::Error::new(
@@ -61,6 +76,29 @@ pub fn create_folder(dir: &Path, name: &str) -> io::Result<PathBuf> {
         }
     }
     fs::create_dir(&target)?;
+    Ok(target)
+}
+
+/// 新建空文件，重名时自动补序号，绝不覆盖。
+pub fn create_file(dir: &Path, name: &str) -> io::Result<PathBuf> {
+    let name = check_name(name).map_err(invalid)?;
+    let mut target = dir.join(name);
+    let mut counter = 2;
+    while target.exists() {
+        target = dir.join(numbered(name, counter));
+        counter += 1;
+        if counter > 1000 {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "同名条目太多",
+            ));
+        }
+    }
+    // `create_new` 在文件已存在时直接报错，补序号与落盘之间没有覆盖窗口。
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)?;
     Ok(target)
 }
 
@@ -211,6 +249,56 @@ pub fn move_into(source: &Path, dir: &Path) -> io::Result<PathBuf> {
     }
 }
 
+/// 批量操作的结果：成功落地的目标与失败项。
+#[derive(Debug, Default)]
+pub struct Batch {
+    pub done: Vec<PathBuf>,
+    pub failed: Vec<(PathBuf, io::Error)>,
+}
+
+impl Batch {
+    pub fn ok(&self) -> usize {
+        self.done.len()
+    }
+
+    pub fn failed(&self) -> usize {
+        self.failed.len()
+    }
+
+    pub fn is_clean(&self) -> bool {
+        self.failed.is_empty()
+    }
+}
+
+/// 批量落地：逐个调用 [`copy_into`] 或 [`move_into`]，单项失败不中断整批。
+///
+/// 多选之后的一次拖动、一次粘贴都走这里：失败项被收集起来，成功项照常
+/// 落地，因此「三个文件里有一个没权限」不会让另外两个也白做。
+fn batch(sources: &[PathBuf], dir: &Path, cut: bool) -> Batch {
+    let mut result = Batch::default();
+    for source in sources {
+        let outcome = match cut {
+            true => move_into(source, dir),
+            false => copy_into(source, dir),
+        };
+        match outcome {
+            Ok(target) => result.done.push(target),
+            Err(error) => result.failed.push((source.clone(), error)),
+        }
+    }
+    result
+}
+
+/// 批量复制进 `dir`。
+pub fn copy_many(sources: &[PathBuf], dir: &Path) -> Batch {
+    batch(sources, dir, false)
+}
+
+/// 批量移动进 `dir`。
+pub fn move_many(sources: &[PathBuf], dir: &Path) -> Batch {
+    batch(sources, dir, true)
+}
+
 /// 状态栏里展示用的一句话。
 pub fn describe(path: &Path) -> String {
     path.file_name()
@@ -267,6 +355,25 @@ mod tests {
         let second = create_folder(&dir, "笔记").expect("再新建");
         assert_eq!(second, dir.join("笔记 2"));
         assert!(second.is_dir());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn create_file_keeps_extension_when_numbering() {
+        let dir = temp_dir();
+        let first = create_file(&dir, "笔记.txt").expect("新建");
+        assert_eq!(first, dir.join("笔记.txt"));
+        assert!(first.is_file());
+        let second = create_file(&dir, "笔记.txt").expect("再新建");
+        // 序号插在扩展名之前，后缀仍然有效。
+        assert_eq!(second, dir.join("笔记 2.txt"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn create_file_rejects_empty_name() {
+        let dir = temp_dir();
+        assert!(create_file(&dir, "  ").is_err());
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -410,6 +517,51 @@ mod tests {
         assert_eq!(copy, dir.join("a 副本.txt"));
         assert_eq!(fs::read(&copy).expect("读文件"), b"hello");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn copy_many_copies_every_source() {
+        let dir = temp_dir();
+        let dest = temp_dir();
+        for name in ["a.txt", "b.txt"] {
+            fs::write(dir.join(name), b"hello").expect("写文件");
+        }
+        let sources = vec![dir.join("a.txt"), dir.join("b.txt")];
+        let batch = copy_many(&sources, &dest);
+        assert!(batch.is_clean());
+        assert_eq!(batch.ok(), 2);
+        assert!(dest.join("a.txt").exists());
+        assert!(dest.join("b.txt").exists());
+        assert!(dir.join("a.txt").exists(), "复制不该动源文件");
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(dest);
+    }
+
+    #[test]
+    fn move_many_keeps_going_after_a_failure() {
+        let dir = temp_dir();
+        let dest = temp_dir();
+        fs::write(dir.join("a.txt"), b"one").expect("写文件");
+        fs::write(dir.join("b.txt"), b"two").expect("写文件");
+        // 中间一项不存在：整批不该因为这一项停手。
+        let sources = vec![dir.join("missing.txt"), dir.join("a.txt")];
+        let batch = move_many(&sources, &dest);
+        assert_eq!(batch.ok(), 1, "存在的那一项照常落地");
+        assert_eq!(batch.failed(), 1);
+        assert!(dest.join("a.txt").exists());
+        assert!(!dir.join("a.txt").exists());
+
+        // 同名目录占位时补序号，绝不覆盖：这也算成功，但落在新名字上。
+        fs::create_dir_all(dest.join("b.txt")).expect("造一个同名目录占位");
+        let sources = vec![dir.join("b.txt")];
+        let batch = move_many(&sources, &dest);
+        assert!(batch.is_clean());
+        let target = batch.done.first().expect("应给出落地路径");
+        assert_ne!(target, &dest.join("b.txt"), "撞名时不该落到原名上");
+        assert!(target.exists());
+        assert!(!dir.join("b.txt").exists());
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(dest);
     }
 
     #[test]

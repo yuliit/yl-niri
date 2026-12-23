@@ -78,7 +78,9 @@ pub const TILE_H_MAX: f32 = 94.0;
 /// 磁贴间距。
 pub const TILE_GAP: f32 = Spacing::standard().xs;
 /// 磁贴圆角：缩略图裁剪与磁贴描边共用同一个值，避免「图圆一个角、框圆另一个角」。
-pub const TILE_RADIUS: f32 = 12.0;
+///
+/// 取全桌面统一的那一档，磁贴与旁边的行卡片、按钮才是同一种曲率。
+pub const TILE_RADIUS: f32 = widget::RADIUS;
 /// 磁贴下方名称行的高度。
 pub const TILE_CAPTION_H: f32 = 18.0;
 /// 图像与下方名称之间的缝。

@@ -1,0 +1,20 @@
+[package]
+name = "yl-app"
+description = "yl-niri 普通窗口组件的公共外壳：表面、帧、增量上传与事件分发"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "yl_app"
+path = "src/lib.rs"
+
+[dependencies]
+yl-core.workspace = true
+yl-ipc.workspace = true
+yl-ui.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+yl-wayland.workspace = true

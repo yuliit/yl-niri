@@ -30,4 +30,7 @@ fn dump_icons() {
     dump("grid", |c, r, col| {
         icon::chevron_dir(c, r, (0.0, -1.0), col)
     });
+    dump("tray_chevron", |c, r, col| {
+        icon::chevron_flat(c, r, (0.0, -1.0), col)
+    });
 }

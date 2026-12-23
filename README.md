@@ -39,7 +39,8 @@
 | `yl-record` | 录屏：自研 `zwlr_screencopy_v1` 抓帧，`ffmpeg` 编码，`wf-recorder` 作兼容后备 | 可用 |
 
 内部库：`yl-core`（纯逻辑）、`yl-ipc`（Unix Socket 协议）、`yl-ui`（软件渲染与控件）、
-`yl-wayland`（协议绑定与事件循环）、`yl-dbus`（D-Bus 编解码）。
+`yl-wayland`（协议绑定与事件循环）、`yl-app`（普通窗口组件的公共外壳）、
+`yl-dbus`（D-Bus 编解码）。
 
 ## 环境要求
 
@@ -174,7 +175,7 @@ seeds = []               # 留空则从壁纸自动取三个种子色
 [wallpaper]
 backend = "yl"           # "yl" 自研守护，"swww" 退回外部后端
 path = "~/Pictures/Wallpapers/default.png"
-generate = "aurora"      # 文件缺失时自动生成：aurora/dusk/dune/mist/deepsea/rivernight，"none" 关闭
+generate = "aurora"      # 文件缺失时自动生成：aurora/dusk/dune/mist/beach/rivernight，"none" 关闭
 auto_rotate = false
 rotate_minutes = 10
 rotate_order = "name"    # name / random
@@ -195,7 +196,7 @@ transition = "fade"      # none / fade / wipe
 
 ```
 yl-niri/
-├── Cargo.toml            # workspace 根，21 个 crate
+├── Cargo.toml            # workspace 根，22 个 crate
 ├── rust-toolchain.toml
 ├── rustfmt.toml          # max_width = 80
 ├── PLAN.md               # 设计与规划（开发中的决策都记在这里）
@@ -208,6 +209,7 @@ yl-niri/
 │   ├── yl-ipc/           # Unix Socket 协议（$XDG_RUNTIME_DIR/yld.sock）
 │   ├── yl-ui/            # M3 渲染工具包：画布、文本、令牌、控件
 │   ├── yl-wayland/       # Wayland 协议绑定与事件循环
+│   ├── yl-app/           # 普通窗口组件外壳：表面、帧节拍、增量上传
 │   └── yl-dbus/          # D-Bus 编解码（通知守护用）
 │
 ├── components/           # 桌面外壳组件：每个都是一个可执行程序
@@ -253,6 +255,12 @@ cargo fmt --all
 分层约定：`yl-core` 不允许出现 IO / GUI / Wayland 调用；需要系统能力时放在
 `yl-wayland` / `yl-dbus` / `yl-daemon` 等 crate。运行时目标只有 Linux + Wayland，
 不提供其他平台支持。
+
+普通窗口组件（`yl-note` / `yl-pic` / `yl-settings` / `yl-files` / `yl-monitor` /
+`yl-music` / `yl-video` / `yl-record`）不再各自维护主循环，而是实现
+`yl-app::WindowState` 的回调（按键、指针、节拍、绘制），表面创建、指令分发、
+逐行脏区上传与提交统一由 `yl-app` 负责。新增同类窗口组件照这个模式写即可，
+layer-shell 组件、`yl-term` 与 `yl-lock`（会话锁未确认前不能提交帧，时序相反）因事件来源不同不套这层外壳。
 
 ## 卸载
 

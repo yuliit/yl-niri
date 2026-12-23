@@ -32,7 +32,8 @@ use yl_lock::paint::{self, Scene, View};
 use yl_lock::pam;
 use yl_lock::prompt::Prompt;
 use yl_ui::motion::{caret_lit, caret_remaining, Easing, MotionSpec, Tween};
-use yl_ui::{load_bar, text_engine_for, Frame, TextEngine, Tokens};
+use yl_ui::paint::FrameUpload;
+use yl_ui::{load_bar, text_engine_for, Frame, Material, TextEngine, Tokens};
 use yl_wayland::{App, Event, InputEvent, SurfaceId};
 
 /// 动画期间的唤醒间隔：约 60 Hz，软件光栅化在这个节奏下够用。
@@ -69,6 +70,22 @@ fn trace(message: impl std::fmt::Display) {
         eprintln!("yl-lock: {message}");
     }
 }
+
+/// 把 glibc arena 里的空闲页还给内核。
+///
+/// 翻页与抽屉动画期间会分配字形切片、脏区矩形等短命缓冲，glibc 默认把它们
+/// 留在 arena 里不归还，常驻内存会一直停在峰值。动画落定后调一次
+/// `malloc_trim`，这部分内存立刻退回系统，稳态占用只反映真正在用的部分。
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn trim_heap() {
+    // SAFETY: `malloc_trim` 只回收 glibc 空闲页，不触碰任何在用对象。
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn trim_heap() {}
 
 /// 交互阶段。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -392,10 +409,15 @@ impl LockApp {
     /// 也得画出来，否则画面会停在倒数第二帧。
     fn advance(&mut self, dt_ms: f32) -> bool {
         let was = self.is_animating();
+        let reveal_was_moving = !self.reveal.done();
         // 抽屉一旦开始动就让它动到底：认证恰好在动画中途通过时也不能停在
         // 半路，否则淡出的会是「抽屉卡在半空」的画面。
         if self.stage != Stage::Cover {
             self.reveal.advance(dt_ms);
+        }
+        // 抽屉落定（抽走或落回）的那一帧，把动画期间攒下的临时缓冲还给内核。
+        if reveal_was_moving && self.reveal.done() {
+            trim_heap();
         }
         // 落到底才真正回到 Cover：提前切阶段会让秒变的时钟更新按「看得见」
         // 处理，从而在一张已经盖满屏幕的抽屉上起翻页。
@@ -588,8 +610,11 @@ impl WallSource {
 struct Surface {
     frame: Frame,
     scene: Scene,
-    /// 提交给合成器的预乘 ARGB 缓冲。跨帧复用，避免每帧再分配一次 13MB。
-    pixels: Vec<u8>,
+    /// 逐行增量上传：只常驻每行一个指纹，像素直接写进共享内存那一格的映射。
+    ///
+    /// 以前这里挂着 `宽×高×4` 的整帧镜像，4K 屏就是 13 MB；锁屏一挂一整
+    /// 个会话，这份常驻内存实在不划算。
+    upload: FrameUpload,
 }
 
 /// 安装信号处理器：锁屏被外部终止时先解除锁再退出。
@@ -631,13 +656,15 @@ pub fn run() -> Result<(), String> {
     install_signal_handlers();
 
     let bar = load_bar();
-    let tokens = Tokens::from_bar(&bar.colors);
+    // 壁纸与动画参数同读一份配置：分成两次读，改配置后可能拿到两个版本。
+    let config = load_config();
+    // 锁屏卡片与密码框也跟着全局材质走，透出底下的壁纸。
+    let material = Material::from_config(&config);
+    let tokens = Tokens::from_bar(&bar.colors).with_material(&material);
     let mut app = App::connect().map_err(|error| error.to_string())?;
 
     let user = pam::current_user();
     trace(format!("锁屏启动，用户 {user}，PAM 服务 {PAM_SERVICE}"));
-    // 壁纸与动画参数同读一份配置：分成两次读，改配置后可能拿到两个版本。
-    let config = load_config();
     let source = WallSource::from_config(&config);
     let motion = MotionSpec::from_config(&config.motion);
     let (now, within) = local_now();
@@ -724,11 +751,9 @@ pub fn run() -> Result<(), String> {
                     trace(format!("表面 {id} 配置为 {width}×{height}"));
                     configured.get_or_insert_with(Instant::now);
                     let old = surfaces.remove(id);
-                    let (old_frame, old_scene, old_pixels) = match old {
-                        Some(entry) => {
-                            (Some(entry.frame), Some(entry.scene), entry.pixels)
-                        }
-                        None => (None, None, Vec::new()),
+                    let (old_frame, old_scene) = match old {
+                        Some(entry) => (Some(entry.frame), Some(entry.scene)),
+                        None => (None, None),
                     };
                     let frame = yl_ui::reuse_frame(
                         old_frame,
@@ -742,19 +767,17 @@ pub fn run() -> Result<(), String> {
                         },
                     );
                     // 尺寸没变就留着旧壁纸：重新生成一张 4K 壁纸要几十毫秒
-                    let mut scene = match old_scene {
+                    let scene = match old_scene {
                         Some(scene) if !scene.resized(*width, *height) => scene,
                         _ => source.scene(*width, *height),
                     };
-                    // 缓冲换了新的，脏区增量就不能用了，下一帧整屏贴。
-                    scene.invalidate_screen();
                     dbg_cause |= 1;
                     surfaces.insert(
                         *id,
                         Surface {
                             frame,
                             scene,
-                            pixels: old_pixels,
+                            upload: FrameUpload::new(),
                         },
                     );
                     dirty = true;
@@ -834,12 +857,12 @@ pub fn run() -> Result<(), String> {
                 dirty = true;
                 dbg_cause |= 16;
             }
-            // 日期只在跨天时变，那时才真的需要重烘整块抽屉层。
+            // 日期只在跨天时变，那时也只需原地补画日期那一行，抽屉层不必重烘。
             let date = state.clock.time().date_text();
             if shown_date.as_deref() != Some(date.as_str()) {
                 shown_date = Some(date);
                 for surface in surfaces.values_mut() {
-                    surface.scene.invalidate_cover();
+                    surface.scene.invalidate_date();
                 }
             }
         }
@@ -869,33 +892,43 @@ pub fn run() -> Result<(), String> {
                 caret_on: state.caret_on,
             };
             for (id, surface) in surfaces.iter_mut() {
-                paint::draw(
-                    &mut surface.frame,
-                    &bar,
-                    &mut surface.scene,
-                    &view,
-                );
-                let (width, height) = (
-                    surface.frame.canvas.width(),
-                    surface.frame.canvas.height(),
-                );
+                let Surface {
+                    frame,
+                    scene,
+                    upload,
+                } = surface;
+                // 抽屉盖满屏幕时屏幕上就是抽屉层本身，绘制会直接把画布
+                // 释放掉、让上传直接从 `scene.cover` 取像素；只有抽屉被
+                // 抽走时合成结果才在画布上。两条路径的像素内容一一对应，
+                // 行指纹比对能自动找出差异，切换来源不会漏掉任何变化。
+                let composited = paint::draw(frame, &bar, scene, &view);
+                let source = if composited {
+                    &frame.canvas
+                } else {
+                    scene.cover()
+                };
+                let (width, height) =
+                    (frame.canvas.width(), frame.canvas.height());
                 // 整屏都没动（静止的锁屏就是这样）：不必提交，合成器那边
-                // 什么都不会发生，进程可以立刻回到事件阻塞。只转换脏区：
-                // 像素缓冲仍是一份完整镜像，共享内存那边也只写这几行。整屏
-                // 13MB 的转换与上传正是翻页卡顿的来源。
-                let Some(area) = surface.frame.damage_argb(&mut surface.pixels)
-                else {
+                // 什么都不会发生，进程可以立刻回到事件阻塞。只把变化的行转
+                // 成预乘像素，直接写进共享内存那一格，不再有整帧镜像。
+                let Some(area) = upload.dirty(source) else {
                     continue;
                 };
-                let pixels = &surface.pixels;
                 let damage = (
                     area.x as i32,
                     area.y as i32,
                     area.w as i32,
                     area.h as i32,
                 );
-                if let Err(error) = app.commit_frame_incremental(
-                    *id, pixels, width, height, damage,
+                if let Err(error) = app.commit_frame_direct(
+                    *id,
+                    width,
+                    height,
+                    damage,
+                    |dst, stride, full| {
+                        upload.paint(source, dst, stride, area, full);
+                    },
                 ) {
                     trace(format!("提交帧失败：{error}"));
                     return finish(

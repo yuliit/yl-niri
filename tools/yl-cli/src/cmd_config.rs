@@ -44,7 +44,7 @@ source = "builtin"
 path = "~/Pictures/Wallpapers/default.png"
 dir = "~/Pictures/Wallpapers"
 # 内置壁纸风格，选 "builtin" 时使用；文件模式下图片缺失也拿它兜底。
-# 可选 "aurora" / "dusk" / "dune" / "mist" / "deepsea" / "rivernight"，写 "none" 关闭。
+# 可选 "aurora" / "dusk" / "dune" / "mist" / "beach" / "rivernight"，写 "none" 关闭。
 generate = "aurora"
 auto_rotate = false
 rotate_minutes = 10
@@ -103,12 +103,17 @@ island_radius = 20
 chip_radius = 14
 bar_alpha = 0.50
 chip_alpha = 0.62
+# "glass" 半透明玻璃（透出壁纸）、"tonal" 不透明容器色、"solid" 实心纯色。
+# 抽屉（音量面板、托盘浮层）始终是实心同色系，只随档位换底色。
+surface = "glass"
 font = "Adwaita Sans"
 font_size = 13
 # 时钟显示到秒；只改秒时状态栏只提交时钟岛屿那一小块脏区，代价可以忽略。
 clock_seconds = true
-# 时钟左侧显示日期（12月21日 周日）。
+# 时钟左侧显示日期（12/22）。
 clock_date = true
+# 时钟右侧显示天气图标与气温，需要联网。
+weather = true
 # "always" / "autohide" / "hidden"
 dock = "always"
 

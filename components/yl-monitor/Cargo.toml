@@ -20,4 +20,5 @@ yl-core.workspace = true
 yl-ipc.workspace = true
 yl-ui.workspace = true
 yl-wayland.workspace = true
+yl-app.workspace = true
 libc = "0.2"

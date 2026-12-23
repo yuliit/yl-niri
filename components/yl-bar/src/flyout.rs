@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use yl_core::generated::BarFile;
 use yl_ui::geom::Rect;
+use yl_ui::paint::FrameUpload;
 use yl_ui::{
     change, DrawerTransition, FeedbackSet, Frame, MotionSpec, TextEngine,
     TypeRole, TypeScale,
@@ -304,6 +305,11 @@ pub struct Flyout {
     /// 少一层换算就少一次「点第 2 个却激活了第 3 个」的机会。
     pub visible: Vec<usize>,
     pub frame: Option<Frame>,
+    /// 逐行增量上传：浮层每帧都会整块重画，真正变的往往只有一格悬停高亮。
+    ///
+    /// 长期持有的只有每行一个指纹，像素直接写进共享内存那一格的映射里，
+    /// 不再需要一份整帧镜像。
+    pub upload: FrameUpload,
     /// 指针停在哪个格子上。
     pub hover: Option<usize>,
     /// 按在哪个格子上；松开时与悬停一致才算一次点击。
@@ -384,6 +390,14 @@ impl Flyout {
         (mx * shift, my * shift)
     }
 
+    /// 抽屉的展开进度：`0` 收起、`1` 展开。
+    ///
+    /// 状态栏据此把被挂载的那块岛屿收成实心，让抽屉看起来是从栏里长出来的；
+    /// 退场途中会沿同一段进度放回玻璃，与抽屉的折返同步。
+    pub fn progress(&self) -> f32 {
+        self.drawer.progress()
+    }
+
     /// 屏幕上的指针坐标换回浮层的逻辑坐标。
     ///
     /// 展开期间整块内容在平移，指针坐标按同一段位移做逆变换，逻辑坐标就与
@@ -446,6 +460,7 @@ impl Flyout {
             slide,
             visible,
             frame: None,
+            upload: FrameUpload::new(),
             hover: None,
             press: None,
             focused: false,
@@ -474,6 +489,7 @@ impl Flyout {
             slide,
             visible: Vec::new(),
             frame: None,
+            upload: FrameUpload::new(),
             hover: None,
             press: None,
             focused: false,
@@ -770,6 +786,40 @@ mod tests {
             (0.0, -flyout.travel()),
             "收起态必须整块退出去"
         );
+    }
+
+    #[test]
+    fn menu_knows_which_window_it_belongs_to() {
+        let spec = MotionSpec::from_config(&yl_core::config::Motion::default());
+        let menu = Flyout::menu_state(
+            42,
+            String::from("终端"),
+            (120, 72),
+            Slide::Down,
+            spec,
+        );
+        assert_eq!(menu.window_id(), Some(42), "菜单要认得自己的窗口");
+        let tray = Flyout::state(vec![0], Slide::Down, spec);
+        assert_eq!(tray.window_id(), None, "托盘浮层不是菜单");
+    }
+
+    #[test]
+    fn right_clicking_the_same_chip_closes_then_reopens_the_menu() {
+        // 开关的两个分支：收起后马上再右键，抽屉要能从当前位置折返，
+        // 否则菜单会停在退场态里，看起来像「点了没反应」。
+        let spec = MotionSpec::from_config(&yl_core::config::Motion::default());
+        let mut menu = Flyout::menu_state(
+            7,
+            String::from("窗口"),
+            (120, 72),
+            Slide::Down,
+            spec,
+        );
+        menu.close();
+        assert!(menu.is_closing(), "第二次右键应该开始收起");
+        menu.reopen();
+        assert!(!menu.is_closing(), "退场途中再右键要把抽屉推回来");
+        assert!(menu.is_animating(), "折返要演完，主循环得按帧醒着");
     }
 
     #[test]

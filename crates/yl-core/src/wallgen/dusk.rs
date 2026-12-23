@@ -2,7 +2,9 @@
 
 use crate::png::Image;
 
-use super::primitives::{blend, capsule, cover, ellipse, put, ramp, rand, RgbF};
+use super::primitives::{
+    blend, capsule, cover, ellipse, put, ramp, rand, RgbF,
+};
 
 /// 一株枯树剪影：主干略弯，五根枝条左右岔开，末端再分小杈。
 ///
@@ -175,7 +177,8 @@ pub(super) fn dusk(image: &mut Image, hue: f64, seed: u64) {
             color = color.over(sun_halo, pillar * 0.18);
             // 贴地一层很淡的暖雾，把远山和天空接上，地平线才不生硬。
             let mist = (-((ny - 0.760) / 0.045).powi(2)).exp();
-            color = color.over(RgbF::hsl(24.0 + tint, 0.42, 0.230), mist * 0.14);
+            color =
+                color.over(RgbF::hsl(24.0 + tint, 0.42, 0.230), mist * 0.14);
             // 太阳本体：中心亮、边缘略沉，才像一轮落日而不是一个光点。
             let dx = (nx - sun_x) * wf;
             let dy = (ny - sun_y) * hf;

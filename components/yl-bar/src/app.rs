@@ -1,4 +1,4 @@
-use crate::{clock, flyout, layout, paint, power, status, tray};
+use crate::{clock, flyout, layout, paint, power, status, tray, weather};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
@@ -13,8 +13,8 @@ use yl_ipc::{Anchor, Component, ComponentRequest};
 use yl_ui::geom::Rect;
 use yl_ui::pace;
 use yl_ui::{
-    load_bar, load_config, text_engine, Frame, FrameUpload, MotionSpec,
-    TextEngine, Tokens,
+    load_bar, load_config, text_engine, Frame, FrameUpload, Material,
+    MotionSpec, TextEngine, Tokens,
 };
 use yl_wayland::{
     App, Event, InputEvent, LayerOptions, PointerButton, SurfaceId,
@@ -45,6 +45,11 @@ struct Painted {
     height: u32,
     clock: String,
     date: String,
+    weather: Option<weather::Report>,
+    /// 抽屉挂上来的进度：变了就得重画，否则栏会停在半实心的那一帧。
+    attached: f32,
+    /// 抽屉挂在哪一点：挂点换了，收光的岛屿也要跟着换。
+    attach_at: Option<f32>,
     battery: Option<Battery>,
     windows: Vec<Window>,
     workspaces: Vec<WorkspaceInfo>,
@@ -70,7 +75,8 @@ fn main_loop() -> Result<(), String> {
         return Ok(());
     }
     let mut bar = load_bar();
-    let mut tokens = Tokens::from_bar(&bar.colors);
+    let mut tokens =
+        Tokens::from_bar(&bar.colors).with_material(&Material::from_bar(&bar));
     let spec = MotionSpec::from_config(&load_config().motion);
 
     let mut app = App::connect().map_err(|error| error.to_string())?;
@@ -84,6 +90,9 @@ fn main_loop() -> Result<(), String> {
     }
 
     let tray = Tray::spawn();
+    // 天气只在开启时才起线程：关掉天气就真的不发任何请求。配置热重载
+    // 改了开关时在下面循环里按最新值补起 / 停掉。
+    let mut weather = bar.weather.then(weather::Weather::spawn);
     let mut builtins = status::read(&bar.modules);
     let mut tray_sampled = Instant::now();
     let mut state = BarState::new(spec);
@@ -115,9 +124,10 @@ fn main_loop() -> Result<(), String> {
         // 固定值会让每次唤醒都晚一点点，攒几次就整秒跳过，看起来像卡住。
         let clock_wait = clock::millis_until_tick(bar.clock_seconds);
         // 不在动画里就只等到下一次时钟跳变。
-        let wait = pace::cap_ms(clock_wait, state.is_animating(), committed, || {
-            app.frame_wait(Some(surface), pace::ANIM_WAIT_MS)
-        });
+        let wait =
+            pace::cap_ms(clock_wait, state.is_animating(), committed, || {
+                app.frame_wait(Some(surface), pace::ANIM_WAIT_MS)
+            });
         // 托盘图标来自别的进程，等太久就会「注册了却看不见」。
         let wait = wait.min(SAMPLE_WAIT_MS);
         // 浮层正在做反馈动画时按帧醒着，否则动画会一格一格地跳。
@@ -141,6 +151,16 @@ fn main_loop() -> Result<(), String> {
             return Ok(());
         }
 
+        // 配置重载可能改了天气开关：开启就补起线程，关闭就丢掉线程并把
+        // 中岛上的天气清掉，避免显示上一次的旧数据。
+        if bar.weather && weather.is_none() {
+            weather = Some(weather::Weather::spawn());
+            dirty = true;
+        } else if !bar.weather && weather.is_some() {
+            weather = None;
+            dirty |= state.set_weather(None);
+        }
+
         // 事件流这一轮攒下的窗口变化并进投影；重复事件与不影响胶囊的事件
         // 在这里就被滤掉，剩下的靠下面 `current` 的比较决定要不要重画。
         for event in windows.poll() {
@@ -153,6 +173,13 @@ fn main_loop() -> Result<(), String> {
             // 浮层里画的就是这些图标，快照一变就得跟着重画。
             if changed {
                 flyout_dirty = true;
+            }
+        }
+
+        // 天气线程只在通道里有新快照时才醒一下主循环，拉取本身不在这里。
+        if let Some(feed) = weather.as_ref() {
+            if let Some(report) = feed.poll() {
+                dirty |= state.set_weather(Some(report));
             }
         }
 
@@ -198,6 +225,7 @@ fn main_loop() -> Result<(), String> {
                 Event::Closed { id } => {
                     if flyout.as_ref().is_some_and(|open| open.surface == *id) {
                         flyout = None;
+                        state.flyout_at = None;
                         dirty |= state.set_tray_open(false);
                     }
                 }
@@ -325,6 +353,12 @@ fn main_loop() -> Result<(), String> {
         let tray_items = tray_row(&builtins);
         // 唤醒后再读时间：读到的是即将显示的那一秒，而不是等待之前的那一秒。
         let now = clock::local_now();
+        // 抽屉挂上来的进度与挂点：玻璃档据此把被挂的那块岛屿收成实心，
+        // 与抽屉合成一整块。浮层自己带进度，面板的进度来自 IPC 消息。
+        let (attached, attach_at) = match flyout.as_ref() {
+            Some(open) => (open.progress(), state.flyout_at),
+            None => (state.panel_attach_value(), state.panel_at()),
+        };
         let current = Painted {
             width: frame.canvas.width(),
             height: frame.canvas.height(),
@@ -333,6 +367,9 @@ fn main_loop() -> Result<(), String> {
                 true => now.format_date(),
                 false => String::new(),
             },
+            weather: state.weather,
+            attached,
+            attach_at,
             battery: power::read(),
             windows: tracker.windows(),
             workspaces: state.workspaces.clone(),
@@ -362,18 +399,22 @@ fn main_loop() -> Result<(), String> {
             state.set_window_icons(window_icons.images(&app_ids));
         }
         state.set_tray(current.tray.clone());
+        state.attached = current.attached;
+        state.attach_at = current.attach_at;
         layout = Some(paint::draw(frame, &bar, &state));
         // 增量提交自己就能算出精确的变化区域，比按「只变了时钟」去猜脏区更准：
-        // 时钟跳字时提交的宽度正好是那几位数字。
-        let area = upload.update(&frame.canvas);
+        // 时钟跳字时提交的宽度正好是那几位数字。像素直接写进共享内存。
+        let area = upload.dirty(&frame.canvas);
         committed = area.is_some();
         if let Some(area) = area {
-            app.commit_frame_incremental(
+            app.commit_frame_direct(
                 surface,
-                upload.pixels(),
                 current.width,
                 current.height,
                 area.to_area(),
+                |dst, stride, full| {
+                    upload.paint(&frame.canvas, dst, stride, area, full);
+                },
             )
             .map_err(|error| error.to_string())?;
         }
@@ -393,17 +434,28 @@ fn main_loop() -> Result<(), String> {
                         open,
                         &state.tray_icons,
                     );
-                    let pixels = layer.to_argb8888();
                     let (width, height) =
                         (layer.canvas.width(), layer.canvas.height());
-                    app.commit_frame_damaged(
-                        open.surface,
-                        &pixels,
-                        width,
-                        height,
-                        None,
-                    )
-                    .map_err(|error| error.to_string())?;
+                    // 浮层每帧整块重画，真正变的通常只有悬停那一格：按行比
+                    // 指纹后只把变化行转成预乘像素，直接写进共享内存。
+                    if let Some(area) = open.upload.dirty(&layer.canvas) {
+                        app.commit_frame_direct(
+                            open.surface,
+                            width,
+                            height,
+                            area.to_area(),
+                            |dst, stride, full| {
+                                open.upload.paint(
+                                    &layer.canvas,
+                                    dst,
+                                    stride,
+                                    area,
+                                    full,
+                                );
+                            },
+                        )
+                        .map_err(|error| error.to_string())?;
+                    }
                     open.frame = Some(layer);
                     flyout_dirty = false;
                 }
@@ -414,6 +466,7 @@ fn main_loop() -> Result<(), String> {
         // 退场动画跑完才真正拆表面：中途拆掉，抽屉会在半路上被整块抹掉。
         if let Some(id) = gone {
             flyout = None;
+            state.flyout_at = None;
             app.destroy_surface(id);
         }
         painted = Some(current);
@@ -524,6 +577,14 @@ fn on_input(
                                 }
                                 _ => None,
                             };
+                            // 抽屉挂在被点的那一格：展开期间那块岛屿收光，
+                            // 与抽屉合成一整块；收起时原路放回玻璃。
+                            state.flyout_at = effect.tray_icon.map(|icon| {
+                                match bar.is_vertical() {
+                                    true => icon.center_y(),
+                                    false => icon.center_x(),
+                                }
+                            });
                         }
                         effect
                     }
@@ -805,10 +866,13 @@ fn close_tray(slot: &mut Option<Flyout>, state: &mut BarState) -> bool {
     state.set_tray_open(false)
 }
 
-/// 弹出窗口胶囊的右键菜单；返回状态栏是否需要重画。
+/// 右键窗口胶囊：弹出菜单，或收起已经开在这个窗口上的菜单。
 ///
 /// 菜单只装一件事：「关闭窗口」。左键点胶囊是切换窗口，关窗收进右键菜单后
 /// 就不会再出现「想切过去、手一抖却把它关了」。
+///
+/// 同一颗胶囊右键第二次是收起而不是重开：菜单里唯一的选项就是关窗，若再
+/// 弹一份一模一样的出来，「反悔」就没有任何出口——看起来像点了没反应。
 #[allow(clippy::too_many_arguments)]
 fn open_window_menu(
     app: &mut App,
@@ -834,12 +898,28 @@ fn open_window_menu(
         }
         None => return false,
     };
+    // 同一个窗口的菜单已经开着：这一下是「反悔」，收起它。
+    if let Some(open) =
+        slot.as_mut().filter(|open| open.window_id() == Some(id))
+    {
+        // 退场还没跑完时又右键了一次，把抽屉推回去，与托盘的开关一致。
+        match open.is_closing() {
+            true => open.reopen(),
+            false => open.close(),
+        }
+        return state.set_tray_open(false);
+    }
     let Some(chip) = index
         .checked_sub(layout.window_start)
         .and_then(|local| layout.windows.get(local))
     else {
         return false;
     };
+    // 菜单挂在胶囊上：展开期间起始岛收光，与抽屉合成一整块。
+    state.flyout_at = Some(match bar.is_vertical() {
+        true => chip.center_y(),
+        false => chip.center_x(),
+    });
     let size = flyout::menu_size(text, bar.font_size, &title);
     // 状态栏只挂一块浮层：托盘浮层正开着就先拆掉它，否则两块都独占键盘，
     // 后弹出的菜单拿不到焦点。
@@ -1111,6 +1191,14 @@ fn apply_requests(
                 };
             }
             ComponentRequest::Quit => return Ok(true),
+            // 面板展开 / 收起：把被挂载的那块岛屿收光，收起后再放回玻璃。
+            // 锚点是屏幕坐标，减去这条栏的外边距就落回表面坐标。
+            ComponentRequest::Attach { attached, anchor } => {
+                let at = anchor.map(|anchor| {
+                    (anchor.center - bar.margin_side as i32) as f32
+                });
+                *dirty |= state.set_panel_attach(attached, at);
+            }
             // 别的组件要弹层时顺手收起托盘浮层：两块浮层都独占键盘，
             // 叠在一起时后弹出的那个反而可能拿不到焦点。
             ComponentRequest::Hide => {
@@ -1133,7 +1221,8 @@ fn reload(
     frame: &mut Option<Frame>,
 ) -> Result<(), String> {
     let next = load_bar();
-    *tokens = Tokens::from_bar(&next.colors);
+    *tokens = Tokens::from_bar(&next.colors)
+        .with_material(&Material::from_bar(&next));
 
     let resized = next.height != bar.height
         || next.margin_top != bar.margin_top

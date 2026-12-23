@@ -172,7 +172,7 @@ fn draw_top(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         widget::feedback_overlay(
             canvas,
             *rect,
-            radius_all(widget::ROW_RADIUS),
+            radius_all(widget::radius(rect.w, rect.h)),
             tokens,
             feedback,
         );
@@ -206,7 +206,7 @@ fn draw_rhythm(canvas: &mut Canvas, scene: &Scene, area: Rect) {
     widget::plate(
         canvas,
         area,
-        radius_all(area.h * 0.5),
+        radius_all(widget::radius(area.w, area.h)),
         tokens,
         tokens.surface_container,
     );
@@ -707,7 +707,7 @@ fn draw_lyrics(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
                         area.w * 0.76,
                         row_h - 2.0,
                     ),
-                    radius_all(widget::RADIUS),
+                    radius_all(widget::radius(area.w * 0.76, row_h - 2.0)),
                     scene.accent.with_alpha(0.06),
                 );
                 scene.accent
@@ -906,9 +906,9 @@ fn draw_bar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         } else {
             (tokens.surface_high, tokens.on_surface)
         };
-        // 控制键统一画成圆：播放键是实心主色，其余是表面色圆底，
-        // 三种状态只靠颜色区分，形状保持一致。
-        let glyph = widget::circle_button(
+        // 控制键统一画成圆角方块：播放键是实心主色，其余是表面色底片，
+        // 三种状态只靠颜色区分，形状与整页其它按钮保持一致。
+        let glyph = widget::solid_button(
             canvas,
             rect,
             bg,
@@ -971,9 +971,9 @@ fn draw_message(
         width,
         height,
     );
-    // 提示做成浮起的胶囊条：和面板的键帽、设置页的 toast 同一套形状，
-    // 不再是一个贴边的方块。
-    let radius = widget::RADIUS.min(rect.h * 0.5);
+    // 提示做成浮起的表面条：和面板的键帽、设置页的 toast 同一套形状，
+    // 圆角由控件自身宽高算出，不再是一个贴边的方块。
+    let radius = widget::radius(rect.w, rect.h);
     widget::shadow(canvas, rect, radius, tokens, 2);
     widget::glass(canvas, rect, radius, tokens.surface_highest);
     text.draw_centered(

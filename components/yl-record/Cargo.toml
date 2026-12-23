@@ -22,6 +22,7 @@ yl-ui.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 yl-wayland.workspace = true
+yl-app.workspace = true
 wayland-client = "0.31"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 libc = "0.2"

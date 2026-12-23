@@ -140,7 +140,7 @@ fn draw_subtitle(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     );
     canvas.fill_rounded_rect(
         backdrop,
-        [widget::RADIUS.min(size * 0.5); 4],
+        widget::radius_of(backdrop.w, backdrop.h),
         Color::rgb(0, 0, 0).with_alpha(0.55),
     );
 
@@ -163,11 +163,11 @@ fn draw_message(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let area = scene.layout.video;
     let width = (text.measure(message, size) + 24.0).min(area.w - 32.0);
     let rect = Rect::new(area.x + 16.0, area.bottom() - 44.0, width, 28.0);
-    // 提示和音乐播放器用同一块表面底板：胶囊 + 实心容器色。
+    // 提示和音乐播放器用同一块表面底板：圆角同样由控件自身宽高算出。
     widget::glass(
         canvas,
         rect,
-        widget::RADIUS.min(rect.h * 0.5),
+        widget::radius(rect.w, rect.h),
         scene.tokens.surface_high,
     );
     text.draw_ellipsized(
@@ -213,7 +213,7 @@ fn draw_bar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let button = tokens.surface_container.with_alpha(alpha);
     for control in [Control::Prev, Control::Play, Control::Next] {
         let rect = control_rect(&layout, control);
-        // 播放键用主色实心圆做唯一焦点，前后切换保持表面色圆底：
+        // 播放键用主色实心块做唯一焦点，前后切换保持表面色底片：
         // 三个键形状相同、只有主键更亮，视线自然落在播放上。
         let bg = match control {
             Control::Play => tokens.primary.with_alpha(alpha),
@@ -223,7 +223,7 @@ fn draw_bar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             Control::Play => tokens.on_primary,
             _ => tokens.on_surface,
         };
-        widget::circle_button(
+        widget::solid_button(
             canvas,
             rect,
             bg,

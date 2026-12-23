@@ -136,6 +136,7 @@ fn button_style(
 fn draw_canvas(canvas: &mut Canvas, scene: &Scene) {
     let tokens = scene.tokens;
     let view = scene.layout.canvas;
+    // 画布底板跟着整窗走：透明时图片以外的留白也透出壁纸。
     canvas.fill_rect(view, tokens.surface_low);
 
     let size = scene.doc.preview_size();

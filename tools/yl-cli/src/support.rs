@@ -91,10 +91,10 @@ pub fn sample_wallpaper(path: &Path) -> Option<Sample> {
     palette::sample_pixels(small.as_raw(), SAMPLE, SAMPLE)
 }
 
-/// 在 `PATH` 中查找可执行文件。
-pub use yl_core::proc::which;
 /// 优先使用与当前可执行文件同目录的兄弟二进制，回退到 `PATH`。
 pub use yl_core::proc::sibling_or_which as sibling_binary;
+/// 在 `PATH` 中查找可执行文件。
+pub use yl_core::proc::which;
 
 /// 执行命令并返回标准输出（去尾空白）。
 pub fn run_capture(program: &str, args: &[&str]) -> anyhow::Result<String> {

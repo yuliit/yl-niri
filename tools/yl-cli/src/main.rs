@@ -176,7 +176,7 @@ enum WallAction {
     Order { order: String },
     /// 生成一张程序化简约壁纸
     Generate {
-        /// 风格：aurora / dusk / dune / mist / deepsea / rivernight
+        /// 风格：aurora / dusk / dune / mist / beach / rivernight
         #[arg(long, default_value = "aurora")]
         style: String,
         /// 尺寸，形如 3840x2160；缺省取当前最大显示器

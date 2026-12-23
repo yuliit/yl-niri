@@ -4,6 +4,7 @@
 //! 读 `/proc` 只发生在 [`Monitor::refresh`]，且只在窗口存活期间按秒级触发，
 //! 窗口关掉后不再有任何采样。
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
@@ -631,6 +632,8 @@ pub struct Process {
     pub command: String,
     pub state: char,
     pub ticks: u64,
+    /// 常驻内存（字节）。优先取 `/proc/<pid>/smaps_rollup` 的 Pss，即共享页
+    /// 按比例分摊后的真实占用；读不到时退回 `/proc/<pid>/stat` 的 RSS。
     pub rss: u64,
     pub threads: u32,
     pub cpu: f32,
@@ -691,6 +694,26 @@ pub fn parse_stat(text: &str) -> Option<Process> {
     })
 }
 
+/// 读 `/proc/<pid>/smaps_rollup` 的 `Pss` 行（单位转成字节）。
+///
+/// `stat` 里的 RSS 把共享页整份记在每个进程头上：十个组件共用同一份 8 MB
+/// 中文字体时会被重复计成 80 MB。Pss 按「映射该页的进程数」分摊，才反映这个
+/// 进程真实占了多少物理内存。内核不支持或权限不足时返回 `None`，退回 RSS。
+fn read_pss(dir: &Path) -> Option<u64> {
+    fs::read_to_string(dir.join("smaps_rollup"))
+        .ok()
+        .and_then(|text| parse_pss(&text))
+}
+
+/// 从 `smaps_rollup` 文本里取 `Pss:` 行，换算成字节。
+pub fn parse_pss(text: &str) -> Option<u64> {
+    text.lines()
+        .find_map(|line| line.strip_prefix("Pss:"))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|kb| kb.parse::<u64>().ok())
+        .map(|kb| kb.saturating_mul(1024))
+}
+
 /// 解析 `/proc/<pid>/cmdline`：NUL 分隔的 argv，拼成一行。
 pub fn parse_cmdline(raw: &[u8]) -> String {
     let mut parts: Vec<String> = Vec::new();
@@ -741,32 +764,51 @@ impl SortKey {
     }
 }
 
+/// 按排序键比较两个进程：数值键降序，文本键升序，PID 兜底保证稳定。
+pub fn compare(a: &Process, b: &Process, key: SortKey) -> Ordering {
+    let primary = match key {
+        SortKey::Cpu => b.cpu.total_cmp(&a.cpu),
+        SortKey::Memory => b.rss.cmp(&a.rss),
+        SortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        SortKey::Pid => a.pid.cmp(&b.pid),
+    };
+    primary.then_with(|| a.pid.cmp(&b.pid))
+}
+
 /// 按排序键就地排序：数值键降序，文本键升序，PID 兜底保证稳定。
 pub fn sort_processes(list: &mut [Process], key: SortKey) {
-    list.sort_by(|a, b| {
-        let primary = match key {
-            SortKey::Cpu => b.cpu.total_cmp(&a.cpu),
-            SortKey::Memory => b.rss.cmp(&a.rss),
-            SortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-            SortKey::Pid => a.pid.cmp(&b.pid),
-        };
-        primary.then_with(|| a.pid.cmp(&b.pid))
-    });
+    list.sort_by(|a, b| compare(a, b, key));
+}
+
+/// 搜索命中档位：数字越小，越贴近「用户想找的那一行」。
+///
+/// 名称前缀命中排最前，其次名称包含、PID 包含、命令行包含。过滤后先按
+/// 档位、再按用户选的排序键排，所以输入 `y` 时名称带 y 的进程排在最上面，
+/// 命令行里恰好含 y 的进程只会沉到后面，不会挤到前面冒充命中。
+pub fn match_rank(process: &Process, needle: &str) -> Option<u8> {
+    let needle = needle.trim().to_lowercase();
+    if needle.is_empty() {
+        return Some(0);
+    }
+    let name = process.name.to_lowercase();
+    if name.starts_with(&needle) {
+        return Some(0);
+    }
+    if name.contains(&needle) {
+        return Some(1);
+    }
+    if process.pid.to_string().contains(&needle) {
+        return Some(2);
+    }
+    if process.command.to_lowercase().contains(&needle) {
+        return Some(3);
+    }
+    None
 }
 
 /// 搜索匹配：名称、命令行、PID 任一命中即可。
 pub fn matches(process: &Process, needle: &str) -> bool {
-    let needle = needle.trim().to_lowercase();
-    if needle.is_empty() {
-        return true;
-    }
-    if process.pid.to_string().contains(&needle) {
-        return true;
-    }
-    if process.name.to_lowercase().contains(&needle) {
-        return true;
-    }
-    process.command.to_lowercase().contains(&needle)
+    match_rank(process, needle).is_some()
 }
 
 /// 服务搜索匹配：单元名或描述命中即可。
@@ -1098,6 +1140,10 @@ fn read_processes() -> Vec<Process> {
         let Some(mut process) = parse_stat(&stat) else {
             continue;
         };
+        // 共享页按比例分摊，避免字体、动态库被每个进程重复计数。
+        if let Some(pss) = read_pss(&entry.path()) {
+            process.rss = pss;
+        }
         let cmdline = fs::read(entry.path().join("cmdline"))
             .map(|raw| parse_cmdline(&raw))
             .unwrap_or_default();
@@ -1247,6 +1293,14 @@ cpu1 75 0 50 425 0 0 0 0 0 0
     }
 
     #[test]
+    fn pss_is_parsed_from_rollup() {
+        let text = "Rss:  33488 kB\nPss:  22616 kB\nPss_Anon:  19760 kB\n";
+        assert_eq!(parse_pss(text), Some(22616 * 1024));
+        // 只有 RSS 的文本（旧内核没有 smaps_rollup）不能误当成 Pss。
+        assert_eq!(parse_pss("Rss:  33488 kB\n"), None);
+    }
+
+    #[test]
     fn sort_orders_by_key() {
         let mut list = vec![
             Process {
@@ -1313,6 +1367,16 @@ cpu1 75 0 50 425 0 0 0 0 0 0
         assert!(!matches(&process, "chrome"));
     }
 
+    #[test]
+    fn match_rank_puts_name_hits_before_command_hits() {
+        // 名称前缀命中 > 名称包含 > PID 包含 > 命令行包含，
+        // 命令里恰好含搜索词的进程不会排到名字命中的进程前面。
+        assert_eq!(match_rank(&sample("yazi", 'S'), "y"), Some(0));
+        assert_eq!(match_rank(&sample("systemd", 'S'), "y"), Some(1));
+        assert_eq!(match_rank(&sample("abrt", 'S'), "10"), Some(2));
+        assert_eq!(match_rank(&sample("abrt", 'S'), "usr"), Some(3));
+        assert_eq!(match_rank(&sample("abrt", 'S'), "y"), None);
+    }
 
     #[test]
     fn monitor_first_sample_reports_zero_cpu() {

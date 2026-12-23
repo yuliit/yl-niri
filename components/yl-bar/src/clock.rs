@@ -30,10 +30,12 @@ impl TimeOfDay {
         }
     }
 
-    /// 格式化为 `12月21日 周日`：月日在前、星期在后，和中文习惯一致。
+    /// 格式化为 `12/22`：月 / 日，两位补零。
+    ///
+    /// 用纯数字而不是「12月22日 周X」：月日固定四个数字，比例字体下宽度
+    /// 不再随星期几变化，中岛也不会因为换了一天就重新排版。
     pub fn format_date(self) -> String {
-        let weekday = yl_core::civil::WEEKDAYS[(self.weekday as usize).min(6)];
-        format!("{}月{}日 周{weekday}", self.month, self.day)
+        format!("{:02}/{:02}", self.month, self.day)
     }
 }
 
@@ -126,15 +128,20 @@ mod tests {
     }
 
     #[test]
-    fn format_date_uses_chinese_month_day_and_weekday() {
+    fn format_date_pads_month_and_day() {
         let now = TimeOfDay {
             year: 2026,
             month: 12,
-            day: 21,
-            weekday: 6,
+            day: 22,
             ..TimeOfDay::default()
         };
-        assert_eq!(now.format_date(), "12月21日 周日");
+        assert_eq!(now.format_date(), "12/22");
+        let first = TimeOfDay {
+            month: 1,
+            day: 5,
+            ..TimeOfDay::default()
+        };
+        assert_eq!(first.format_date(), "01/05");
     }
 
     #[test]

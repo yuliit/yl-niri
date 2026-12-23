@@ -1,7 +1,8 @@
 //! 任务管理器组件：窗口生命周期、事件分发与帧提交。
 //!
-//! 结构与 `yl-files` / `yl-settings` 一致：阻塞等事件、按需重绘、尺寸变化才
-//! 重建表面。窗口是普通 `xdg_toplevel`，会被 niri 平铺、能进任务列表。
+//! 窗口外壳（表面、帧节拍、增量上传、指针拖动）由 `yl-app` 统一提供，这里只
+//! 实现 [`yl_app::WindowState`] 的事件回调与绘制。窗口是普通 `xdg_toplevel`，
+//! 会被 niri 平铺、能进任务列表。
 //!
 //! 静止零 CPU 的两条约束都在这里落地：
 //! - 没有事件、没有动画时不画帧，直接阻塞在 `pump`；
@@ -10,17 +11,15 @@
 use std::process::ExitCode;
 use std::time::Instant;
 
+use yl_app::{Spec, WindowState};
 use yl_core::keymap::{self, NamedKey};
-use yl_ipc::transport::Listener;
-use yl_ipc::{Component, ComponentRequest};
+use yl_ipc::Component;
 use yl_ui::pace;
 use yl_ui::{
-    load_config, palette_from, text_engine_for, FeedbackSet, Frame,
-    FrameUpload, MotionSpec, Shape, Slide, TextEngine, Tokens, TypeScale,
+    caret_lit, caret_remaining, load_config, palette_from, Canvas, FeedbackSet,
+    Material, MotionSpec, Shape, Slide, TextEngine, Tokens, TypeScale,
 };
-use yl_wayland::{
-    App, Event, InputEvent, PointerButton, SurfaceId,
-};
+use yl_wayland::PointerButton;
 
 use crate::layout::{self, Layout};
 use crate::paint::{self, Scene};
@@ -56,6 +55,10 @@ struct MonitorApp {
     sort: SortKey,
     filter: String,
     focus_search: bool,
+    /// 输入光标相位锚点：搜索框聚焦时按「距锚点多久」算亮灭，
+    /// 不靠每帧累加，等待被空闲上限截断时光标也不会越走越慢。
+    caret_anchor: Instant,
+    caret_on: bool,
     cursor: usize,
     scroll: f32,
     /// 服务页签自己的光标与滚动量，切页签时不会互相污染。
@@ -99,8 +102,7 @@ struct MonitorApp {
 impl MonitorApp {
     fn new() -> Self {
         let config = load_config();
-        let palette = palette_from(&config);
-        let tokens = Tokens::from_palette(&palette);
+        let tokens = Tokens::from_config(&config);
         let shape =
             Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
         let spec = MotionSpec::from_config(&config.motion);
@@ -117,6 +119,8 @@ impl MonitorApp {
             sort: SortKey::Cpu,
             filter: String::new(),
             focus_search: false,
+            caret_anchor: Instant::now(),
+            caret_on: true,
             cursor: 0,
             scroll: 0.0,
             service_cursor: 0,
@@ -157,8 +161,7 @@ impl MonitorApp {
 
     fn reload(&mut self) {
         let config = load_config();
-        let palette = palette_from(&config);
-        self.tokens = Tokens::from_palette(&palette);
+        self.tokens = Tokens::from_config(&config);
         self.shape =
             Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
         self.scale = TypeScale::from_base(config.bar.font_size);
@@ -226,18 +229,22 @@ impl MonitorApp {
         self.total = self.monitor.snapshot.process_count();
         self.threads = self.monitor.snapshot.thread_count();
         let needle = self.filter.trim().to_lowercase();
-        let mut rows: Vec<Process> = self
+        // 先按命中档位、再按用户选的排序键：搜索词优先决定谁排在最上面，
+        // 名字含搜索词的进程不会被「命令行里恰好含搜索词」的进程挤下去。
+        let mut ranked: Vec<(u8, Process)> = self
             .monitor
             .snapshot
             .processes
             .iter()
-            .filter(|process| {
-                needle.is_empty() || proc::matches(process, &needle)
+            .filter_map(|process| {
+                proc::match_rank(process, &needle)
+                    .map(|rank| (rank, process.clone()))
             })
-            .cloned()
             .collect();
-        proc::sort_processes(&mut rows, self.sort);
-        self.rows = rows;
+        ranked.sort_by(|(ra, a), (rb, b)| {
+            ra.cmp(rb).then_with(|| proc::compare(a, b, self.sort))
+        });
+        self.rows = ranked.into_iter().map(|(_, process)| process).collect();
         self.services = self
             .monitor
             .snapshot
@@ -385,9 +392,12 @@ impl MonitorApp {
             Tab::Processes => SortKey::ALL.len(),
             Tab::Services | Tab::Startups => 0,
         };
-        let sorts =
-            self.sort_fb
-                .sync(sort_count, self.hover_sort, self.press_sort, now);
+        let sorts = self.sort_fb.sync(
+            sort_count,
+            self.hover_sort,
+            self.press_sort,
+            now,
+        );
         let tabs = self.tabs_fb.sync(
             Tab::ALL.len(),
             self.hover_tab,
@@ -473,13 +483,23 @@ impl MonitorApp {
         let layout = self.layout();
         let x = x as f32;
         let y = y as f32;
+        if layout::search_at(&layout, x, y) {
+            self.focus_search = true;
+            self.restart_caret();
+            return true;
+        }
+        // 点到别处就收起输入焦点：过滤词留在状态栏的标签里，继续生效。
+        let was_focused = self.focus_search;
+        if was_focused {
+            self.focus_search = false;
+        }
         if layout::close_at(&layout, x, y) {
             self.quit = true;
             return true;
         }
         if let Some(index) = layout::tab_at(&layout, x, y) {
             if let Some(tab) = Tab::ALL.get(index).copied() {
-                return self.switch_tab(tab);
+                return self.switch_tab(tab) || was_focused;
             }
         }
         if let Some(index) = layout::sort_at(&layout, x, y) {
@@ -497,7 +517,7 @@ impl MonitorApp {
             self.message = None;
             return true;
         }
-        false
+        was_focused
     }
 
     /// 右键动作：进程行直接结束进程，服务行查看详情，启动项行切换启用状态。
@@ -607,6 +627,7 @@ impl MonitorApp {
                     self.service_cursor = 0;
                     self.scroll = 0.0;
                     self.service_scroll = 0.0;
+                    self.restart_caret();
                     self.rebuild();
                     return true;
                 }
@@ -619,6 +640,7 @@ impl MonitorApp {
                         self.filter.clear();
                         self.cursor = 0;
                         self.service_cursor = 0;
+                        self.restart_caret();
                         self.rebuild();
                     }
                     return true;
@@ -627,6 +649,7 @@ impl MonitorApp {
                     self.filter.pop();
                     self.cursor = 0;
                     self.service_cursor = 0;
+                    self.restart_caret();
                     self.rebuild();
                     return true;
                 }
@@ -711,6 +734,7 @@ impl MonitorApp {
                 match ch.to_ascii_lowercase() {
                     '/' => {
                         self.focus_search = true;
+                        self.restart_caret();
                         true
                     }
                     'r' => {
@@ -796,7 +820,7 @@ impl MonitorApp {
 
     /// 采样与确认超时。返回是否有画面变化。
     fn tick(&mut self, now: Instant) -> bool {
-        let mut changed = false;
+        let mut changed = self.sync_caret(now);
         if let Some((_, at)) = self.pending {
             if now.saturating_duration_since(at).as_millis() as u64
                 >= CONFIRM_MS
@@ -818,7 +842,27 @@ impl MonitorApp {
         changed
     }
 
-    /// 静止时的等待时长：只等到下一次采样或确认超时，其余时间完全阻塞。
+    /// 光标相位从「亮」重新计时：聚焦、敲键之后光标要立刻出现。
+    fn restart_caret(&mut self) {
+        self.caret_anchor = Instant::now();
+        self.caret_on = true;
+    }
+
+    /// 聚焦时按时间翻转光标相位，返回是否发生了变化。
+    fn sync_caret(&mut self, now: Instant) -> bool {
+        if !self.focus_search {
+            return false;
+        }
+        let lit = caret_lit(now.duration_since(self.caret_anchor).as_millis());
+        if self.caret_on == lit {
+            return false;
+        }
+        self.caret_on = lit;
+        true
+    }
+
+    /// 静止时的等待时长：只等到下一次采样、确认超时或光标翻转，
+    /// 其余时间完全阻塞。
     fn wait_ms(&self, now: Instant) -> u32 {
         let since_sample =
             now.saturating_duration_since(self.last_sample).as_millis() as u64;
@@ -848,6 +892,13 @@ impl MonitorApp {
         };
         if let Some(wait_list) = wait_list {
             wait = wait.min(wait_list);
+        }
+        // 光标一秒才翻一次：只在翻转点上醒一帧，中间那些帧画出来完全一样。
+        if self.focus_search {
+            let remaining = caret_remaining(
+                now.duration_since(self.caret_anchor).as_millis(),
+            );
+            wait = wait.min(remaining as u64);
         }
         (wait.max(1).min(pace::IDLE_WAIT_MS as u64)) as u32
     }
@@ -888,6 +939,7 @@ impl MonitorApp {
             sort_slide: self.sort_slide.value(),
             close: self.close.get(0),
             focus_search: self.focus_search,
+            caret_on: self.caret_on,
             message: self.message.as_deref(),
             error: self.monitor.error.as_deref(),
         }
@@ -902,197 +954,101 @@ struct Hit {
 }
 
 pub fn run() -> ExitCode {
-    match main_loop() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("yl-monitor: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    yl_app::run(
+        MonitorApp::new(),
+        Spec {
+            component: Component::Monitor,
+            app_id: "yl-monitor",
+            title: "任务管理器",
+            base_size: (WIDTH, HEIGHT),
+        },
+    )
 }
 
-fn main_loop() -> Result<(), String> {
-    let mut state = MonitorApp::new();
-    let mut app = App::connect().map_err(|error| error.to_string())?;
-    let listener = Listener::spawn(Component::Monitor);
-    app.set_wake_fd(listener.wake_fd());
+impl WindowState for MonitorApp {
+    fn font(&self) -> &str {
+        &self.font
+    }
 
-    // 窗口尺寸：上次记住的优先，否则按配置档位缩放基准尺寸。
-    let mut sizing = yl_core::window::WindowSizing::new(
-        "yl-monitor",
-        &load_config(),
-        (WIDTH, HEIGHT),
-    );
+    fn tokens(&self) -> Tokens {
+        self.tokens
+    }
 
-    let mut surface: Option<SurfaceId> = None;
-    let mut frame: Option<Frame> = None;
-    let mut upload = FrameUpload::new();
-    let mut engine: Option<TextEngine> = Some(text_engine_for(&state.font));
-    let mut dirty = true;
-    // 上一帧是否真的提交出了内容：动画节拍靠它判断有没有帧在等上屏。
-    let mut committed = true;
+    fn size(&self) -> (u32, u32) {
+        self.size
+    }
 
-    loop {
-        if surface.is_none() {
-            surface = Some(app.open_app_window("yl-monitor", "任务管理器", sizing.initial())?);
-        }
+    fn set_size(&mut self, width: u32, height: u32) {
+        self.size = (width, height);
+    }
 
-        let feedback_animating = state.sync_feedback(Instant::now());
-        let wait = pace::wait_ms(
-            dirty,
-            feedback_animating,
-            committed,
-            state.wait_ms(Instant::now()),
-            || app.frame_wait(surface, pace::ANIM_WAIT_MS),
-        );
-        let events = app.pump(wait).map_err(|error| error.to_string())?;
+    fn quit(&self) -> bool {
+        self.quit
+    }
 
-        for request in listener.poll() {
-            match request {
-                ComponentRequest::Reload => {
-                    state.reload();
-                    if let Some(frame) = frame.as_mut() {
-                        frame.restyle(state.tokens, &state.font);
-                    }
-                    dirty = true;
-                    eprintln!("[yl-monitor] 配置已重载");
-                }
-                ComponentRequest::Show { .. } => {
-                    state.refresh_now();
-                    state.refresh_list_if_due(Instant::now());
-                    dirty = true;
-                }
-                ComponentRequest::Quit | ComponentRequest::Hide => {
-                    return Ok(());
-                }
-                ComponentRequest::Ping
-                | ComponentRequest::ShowAnchored { .. } => {}
-            }
-        }
+    fn reload(&mut self) {
+        MonitorApp::reload(self);
+        eprintln!("[yl-monitor] 配置已重载");
+    }
 
-        for event in &events {
-            match event {
-                Event::Configured { id, width, height }
-                    if Some(*id) == surface =>
-                {
-                    sizing.on_configured(*width, *height);
-                    state.size = (*width, *height);
-                    frame = Some(yl_ui::reuse_frame(
-                        frame.take(),
-                        *width,
-                        *height,
-                        state.tokens,
-                        || {
-                            engine
-                                .take()
-                                .unwrap_or_else(|| text_engine_for(&state.font))
-                        },
-                    ));
-                    state.ensure_visible();
-                    dirty = true;
-                }
-                Event::Closed { id } if Some(*id) == surface => {
-                    return Ok(());
-                }
-                Event::Input {
-                    id,
-                    event: InputEvent::Key { code, pressed },
-                } if Some(*id) == surface => {
-                    dirty |= state.on_key(*code, *pressed);
-                }
-                Event::Input {
-                    id,
-                    event: InputEvent::PointerMotion { x, y },
-                } if Some(*id) == surface => {
-                    dirty |= state.on_motion(*x, *y);
-                }
-                Event::Input {
-                    id,
-                    event: InputEvent::PointerLeave,
-                } if Some(*id) == surface => {
-                    state.reset_feedback();
-                    dirty = true;
-                }
-                Event::Input {
-                    id,
-                    event:
-                        InputEvent::PointerButton {
-                            button,
-                            pressed,
-                            x,
-                            y,
-                        },
-                } if Some(*id) == surface => {
-                    dirty |= if *pressed {
-                        // 工具栏空白处按下即请求拖动：交给合成器接管之后，
-                        // 这次按下不再当成界面点击处理。
-                        if *button == PointerButton::Left
-                            && app.resize_at(*id, *x, *y, state.size)
-                        {
-                            sizing.begin_resize();
-                            false
-                        } else if *button == PointerButton::Left
-                            && layout::title_at(
-                                &state.layout(),
-                                *x as f32,
-                                *y as f32,
-                            )
-                        {
-                            let _ = app.start_move(*id);
-                            false
-                        } else {
-                            state.on_press(*button, *x, *y);
-                            state.on_click(*button, *x, *y)
-                        }
-                    } else {
-                        state.on_release()
-                    };
-                }
-                Event::Input {
-                    id,
-                    event: InputEvent::PointerAxis { value },
-                } if Some(*id) == surface => {
-                    dirty |= state.on_scroll(*value);
-                }
-                _ => {}
-            }
-        }
+    fn on_show(&mut self, _view: &str) -> bool {
+        // 窗口被叫出来时立即补一次采样，免得先显示一份旧数据。
+        self.refresh_now();
+        self.refresh_list_if_due(Instant::now());
+        true
+    }
 
-        if state.quit {
-            return Ok(());
-        }
+    fn on_configured(&mut self, _resized: bool) -> bool {
+        self.ensure_visible();
+        false
+    }
 
-        dirty |= state.tick(Instant::now());
+    fn on_key(&mut self, code: u32, pressed: bool) -> bool {
+        MonitorApp::on_key(self, code, pressed)
+    }
 
-        if !dirty && !feedback_animating {
-            // 空闲轮次把拖出来的尺寸落一次盘：拖动期间合成器会连发多条
-            // configure，逐条写文件纯属浪费。
-            sizing.flush();
-            continue;
-        }
-        let Some(frame) = frame.as_mut() else {
-            continue;
-        };
-        let scene = state.scene();
-        paint::draw(&mut frame.canvas, &mut frame.text, &scene);
-        let width = frame.canvas.width();
-        let height = frame.canvas.height();
-        let Some(id) = surface else {
-            continue;
-        };
-        // 只把真正变化的那一块转成预乘像素，并且只写脏区覆盖的行。
-        let area = upload.update(&frame.canvas);
-        committed = area.is_some();
-        if let Some(area) = area {
-            app.commit_frame_incremental(
-                id,
-                upload.pixels(),
-                width,
-                height,
-                area.to_area(),
-            )
-            .map_err(|error| error.to_string())?;
-        }
-        dirty = false;
+    fn on_motion(&mut self, x: f64, y: f64) -> bool {
+        MonitorApp::on_motion(self, x, y)
+    }
+
+    fn on_press(&mut self, button: PointerButton, x: f64, y: f64) {
+        MonitorApp::on_press(self, button, x, y);
+    }
+
+    fn on_click(&mut self, button: PointerButton, x: f64, y: f64) -> bool {
+        MonitorApp::on_click(self, button, x, y)
+    }
+
+    fn on_release(&mut self) -> bool {
+        MonitorApp::on_release(self)
+    }
+
+    fn on_scroll(&mut self, value: f64) -> bool {
+        MonitorApp::on_scroll(self, value)
+    }
+
+    fn reset_feedback(&mut self) {
+        MonitorApp::reset_feedback(self);
+    }
+
+    fn title_hit(&self, x: f32, y: f32) -> bool {
+        layout::title_at(&self.layout(), x, y)
+    }
+
+    fn sync_feedback(&mut self, now: Instant) -> bool {
+        MonitorApp::sync_feedback(self, now)
+    }
+
+    fn idle_wait(&mut self, now: Instant) -> u32 {
+        MonitorApp::wait_ms(self, now)
+    }
+
+    fn after_events(&mut self, _window: &mut yl_app::Window) -> bool {
+        self.tick(Instant::now())
+    }
+
+    fn paint(&mut self, canvas: &mut Canvas, text: &mut TextEngine) {
+        let scene = self.scene();
+        paint::draw(canvas, text, &scene);
     }
 }

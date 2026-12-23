@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use super::{spatial_token, MotionSpec, Spring, Speed};
+use super::{spatial_token, MotionSpec, Speed, Spring};
 
 /// 一组控件的悬停进度。
 ///

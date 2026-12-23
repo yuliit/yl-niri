@@ -2,11 +2,13 @@
 //!
 //! 每次改动都走「读文本 → 改一行 → 写回 → 通知 yld 重载」这一条链路，
 //! 因此设置窗口不需要维护自己的配置副本，也不会出现界面与文件不一致。
+//! 窗口外壳由 `yl-app` 提供，这里只实现 [`yl_app::WindowState`] 的回调。
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
 
+use yl_app::{Spec, WindowState};
 use yl_core::config::DockMode;
 use yl_core::desktop::AppEntry;
 use yl_core::keymap::{self, NamedKey};
@@ -14,16 +16,14 @@ use yl_core::paths;
 use yl_core::wallgen;
 use yl_ipc::transport::{self, Listener};
 use yl_ipc::{Component, ComponentRequest, Request, Response};
-use yl_ui::paint::Canvas;
 use yl_ui::pace;
+use yl_ui::paint::Canvas;
 use yl_ui::{
-    caret_lit, caret_remaining, load_config, palette_from, text_engine_for,
-    DrawerTransition, FeedbackSet, Frame, FrameUpload, MotionSpec, Shape,
-    Slide, SpringSet, TextEngine, Tokens, TypeScale,
+    caret_lit, caret_remaining, load_config, palette_from, DrawerTransition,
+    FeedbackSet, Material, MotionSpec, Shape, Slide, SpringSet, TextEngine,
+    Tokens, TypeScale,
 };
-use yl_wayland::{
-    App, Event, InputEvent, PointerButton, SurfaceId,
-};
+use yl_wayland::PointerButton;
 
 use crate::account::Account;
 use crate::layout::{self, Layout};
@@ -184,8 +184,7 @@ struct SettingsApp {
 impl SettingsApp {
     fn new() -> Self {
         let config = load_config();
-        let palette = palette_from(&config);
-        let tokens = Tokens::from_palette(&palette);
+        let tokens = Tokens::from_config(&config);
         let shape =
             Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
         let scale = TypeScale::from_base(config.bar.font_size);
@@ -541,8 +540,7 @@ impl SettingsApp {
 
     fn reload(&mut self) {
         let config = load_config();
-        let palette = palette_from(&config);
-        self.tokens = Tokens::from_palette(&palette);
+        self.tokens = Tokens::from_config(&config);
         self.shape =
             Shape::from_bar(config.bar.island_radius, config.bar.chip_radius);
         self.scale = TypeScale::from_base(config.bar.font_size);
@@ -2003,13 +2001,28 @@ impl SettingsApp {
 }
 
 pub fn run() -> ExitCode {
-    match main_loop() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("yl-settings: {message}");
-            ExitCode::FAILURE
-        }
+    let page = std::env::args().nth(1);
+    let listener = Listener::spawn(Component::Settings);
+    // 标准路径上已经有实例在监听：这次只是「又开了一个窗口」。设置窗口读写
+    // 同一份 `config.toml`，两块窗口同时开着时一边改了另一边不会跟着刷新，
+    // 用户看到的就是「改完没生效」。把这次的页转交过去然后退出，只留一个。
+    if !listener.listening() && forward_to_resident(page.as_deref()) {
+        return ExitCode::SUCCESS;
     }
+    let mut state = SettingsApp::new();
+    if let Some(index) = page.as_deref().and_then(model::page_index) {
+        state.select_page(index);
+    }
+    yl_app::drive(
+        state,
+        Spec {
+            component: Component::Settings,
+            app_id: "yl-settings",
+            title: "系统设置",
+            base_size: (WIDTH, HEIGHT),
+        },
+        listener,
+    )
 }
 
 /// 把这次启动的页转交给已经在跑的实例；返回是否交接成功。
@@ -2030,221 +2043,98 @@ fn forward_to_resident(page: Option<&str>) -> bool {
     }
 }
 
-fn main_loop() -> Result<(), String> {
-    let page = std::env::args().nth(1);
-    let listener = Listener::spawn(Component::Settings);
-    // 标准路径上已经有实例在监听：这次只是「又开了一个窗口」。设置窗口读写
-    // 同一份 `config.toml`，两块窗口同时开着时一边改了另一边不会跟着刷新，
-    // 用户看到的就是「改完没生效」。把这次的页转交过去然后退出，只留一个。
-    if !listener.listening() && forward_to_resident(page.as_deref()) {
-        return Ok(());
+impl WindowState for SettingsApp {
+    fn font(&self) -> &str {
+        &self.font
     }
-    let mut state = SettingsApp::new();
-    if let Some(index) = page.as_deref().and_then(model::page_index) {
-        state.select_page(index);
+
+    fn tokens(&self) -> Tokens {
+        self.tokens
     }
-    let mut app = App::connect().map_err(|error| error.to_string())?;
-    app.set_wake_fd(listener.wake_fd());
 
-    // 窗口尺寸：上次记住的优先，否则按配置档位缩放基准尺寸。
-    let mut sizing = yl_core::window::WindowSizing::new(
-        "yl-settings",
-        &load_config(),
-        (WIDTH, HEIGHT),
-    );
+    fn size(&self) -> (u32, u32) {
+        self.size
+    }
 
-    let mut surface: Option<SurfaceId> = None;
-    let mut frame: Option<Frame> = None;
-    let mut upload = FrameUpload::new();
-    let mut engine: Option<TextEngine> = Some(text_engine_for(&state.font));
-    let mut dirty = true;
-    // 上一帧是否真的提交出了内容：动画节拍靠它判断有没有帧在等上屏。
-    let mut committed = true;
-    // 当前是否已为本窗口挂上快捷键抑制器。
-    let mut inhibited = false;
+    fn set_size(&mut self, width: u32, height: u32) {
+        self.size = (width, height);
+    }
 
-    loop {
-        if surface.is_none() {
-            surface = Some(app.open_app_window("yl-settings", "系统设置", sizing.initial())?);
-        }
+    fn quit(&self) -> bool {
+        self.quit
+    }
 
-        let now = Instant::now();
-        let feedback_animating = state.sync_feedback(now);
-        let wait = pace::wait_ms(
-            dirty,
-            feedback_animating,
-            committed,
-            state.idle_wait(now),
-            || app.frame_wait(surface, pace::ANIM_WAIT_MS),
-        );
-        let events = app.pump(wait).map_err(|error| error.to_string())?;
+    fn reload(&mut self) {
+        SettingsApp::reload(self);
+    }
 
-        for request in listener.poll() {
-            match request {
-                ComponentRequest::Reload => {
-                    state.reload();
-                    if let Some(frame) = frame.as_mut() {
-                        frame.restyle(state.tokens, &state.font);
-                    }
-                    dirty = true;
-                }
-                ComponentRequest::Show { view } => {
-                    if let Some(index) = model::page_index(&view) {
-                        state.select_page(index);
-                        dirty = true;
-                    }
-                }
-                ComponentRequest::Quit | ComponentRequest::Hide => {
-                    return Ok(())
-                }
-                ComponentRequest::Ping
-                | ComponentRequest::ShowAnchored { .. } => {}
+    fn on_show(&mut self, view: &str) -> bool {
+        match model::page_index(view) {
+            Some(index) => {
+                self.select_page(index);
+                true
             }
+            None => false,
         }
+    }
 
-        for event in &events {
-            match event {
-                Event::Configured { id, width, height }
-                    if Some(*id) == surface =>
-                {
-                    sizing.on_configured(*width, *height);
-                    state.size = (*width, *height);
-                    // 窗口尺寸变了，磁贴像素尺寸跟着变，缩略图要重画。
-                    state.ensure_thumbs();
-                    frame = Some(yl_ui::reuse_frame(
-                        frame.take(),
-                        *width,
-                        *height,
-                        state.tokens,
-                        || {
-                            engine
-                                .take()
-                                .unwrap_or_else(|| text_engine_for(&state.font))
-                        },
-                    ));
-                    dirty = true;
-                }
-                Event::Closed { id } if Some(*id) == surface => return Ok(()),
-                Event::Input {
-                    id,
-                    event: InputEvent::Key { code, pressed },
-                } if Some(*id) == surface => {
-                    dirty |= state.on_key(*code, *pressed);
-                }
-                Event::Input {
-                    id,
-                    event: InputEvent::Modifiers { depressed, .. },
-                } if Some(*id) == surface => {
-                    dirty |= state.on_modifiers(*depressed);
-                }
-                Event::Input {
-                    id,
-                    event: InputEvent::PointerMotion { x, y },
-                } if Some(*id) == surface => {
-                    dirty |= state.on_motion(*x, *y);
-                }
-                Event::Input {
-                    id,
-                    event: InputEvent::PointerLeave,
-                } if Some(*id) == surface => {
-                    state.reset_feedback();
-                    dirty = true;
-                }
-                Event::Input {
-                    id,
-                    event:
-                        InputEvent::PointerButton {
-                            button,
-                            pressed,
-                            x,
-                            y,
-                        },
-                } if Some(*id) == surface => {
-                    dirty |= if *pressed {
-                        // 页头空白处按下即请求拖动：交给合成器接管之后，
-                        // 这次按下不再当成界面点击处理。
-                        if *button == PointerButton::Left
-                            && app.resize_at(*id, *x, *y, state.size)
-                        {
-                            sizing.begin_resize();
-                            false
-                        } else if *button == PointerButton::Left
-                            && state.drag_handle(*x, *y)
-                        {
-                            let _ = app.start_move(*id);
-                            false
-                        } else {
-                            state.on_press(*button, *x, *y);
-                            state.on_click(*button, *x, *y)
-                        }
-                    } else {
-                        state.on_release()
-                    };
-                }
-                Event::Input {
-                    id,
-                    event: InputEvent::PointerAxis { value },
-                } if Some(*id) == surface => {
-                    dirty |= state.on_scroll(*value);
-                }
-                _ => {}
-            }
-        }
+    fn on_configured(&mut self, _resized: bool) -> bool {
+        // 窗口尺寸变了，磁贴像素尺寸跟着变，缩略图要重画。
+        self.ensure_thumbs();
+        false
+    }
 
-        if state.quit {
-            return Ok(());
-        }
+    fn on_key(&mut self, code: u32, pressed: bool) -> bool {
+        SettingsApp::on_key(self, code, pressed)
+    }
 
-        // 捕获快捷键期间挂上抑制器，把全局键位临时透传给本窗口。
-        //
-        // 要改的键往往正是「当前已被占用」的那一个：不抑制的话，合成器会先执行
-        // 那个动作，窗口连按键都收不到。合成器不支持该协议时也记为已处理，
-        // 免得每轮都去重试。
-        if let Some(id) = surface {
-            match (state.capture.is_some(), inhibited) {
-                (true, false) => {
-                    let _ = app.inhibit_shortcuts(id);
-                    inhibited = true;
-                }
-                (false, true) => {
-                    app.release_shortcuts(id);
-                    inhibited = false;
-                }
-                _ => {}
-            }
-        }
+    fn on_modifiers(&mut self, depressed: u32) -> bool {
+        SettingsApp::on_modifiers(self, depressed)
+    }
 
-        // 静止时不再唤醒：窗口的淡入淡出交给 niri 自己的动画。
-        if !dirty && !feedback_animating {
-            // 空闲轮次把拖出来的尺寸落一次盘：拖动期间合成器会连发多条
-            // configure，逐条写文件纯属浪费。
-            sizing.flush();
-            continue;
-        }
-        let Some(frame) = frame.as_mut() else {
-            continue;
-        };
-        let scene = state.scene();
-        paint::draw(&mut frame.canvas, &mut frame.text, &scene);
-        let width = frame.canvas.width();
-        let height = frame.canvas.height();
-        let Some(id) = surface else {
-            continue;
-        };
-        // 只把真正变化的那一块转成预乘像素，并且只写脏区覆盖的行。
-        let area = upload.update(&frame.canvas);
-        committed = area.is_some();
-        if let Some(area) = area {
-            app.commit_frame_incremental(
-                id,
-                upload.pixels(),
-                width,
-                height,
-                area.to_area(),
-            )
-            .map_err(|error| error.to_string())?;
-        }
-        dirty = false;
+    fn on_motion(&mut self, x: f64, y: f64) -> bool {
+        SettingsApp::on_motion(self, x, y)
+    }
+
+    fn on_press(&mut self, button: PointerButton, x: f64, y: f64) {
+        SettingsApp::on_press(self, button, x, y);
+    }
+
+    fn on_click(&mut self, button: PointerButton, x: f64, y: f64) -> bool {
+        SettingsApp::on_click(self, button, x, y)
+    }
+
+    fn on_release(&mut self) -> bool {
+        SettingsApp::on_release(self)
+    }
+
+    fn on_scroll(&mut self, value: f64) -> bool {
+        SettingsApp::on_scroll(self, value)
+    }
+
+    fn reset_feedback(&mut self) {
+        SettingsApp::reset_feedback(self);
+    }
+
+    fn drag_handle(&self, x: f32, y: f32) -> bool {
+        SettingsApp::drag_handle(self, x as f64, y as f64)
+    }
+
+    fn capture_active(&self) -> bool {
+        self.capture.is_some()
+    }
+
+    fn sync_feedback(&mut self, now: Instant) -> bool {
+        SettingsApp::sync_feedback(self, now)
+    }
+
+    fn idle_wait(&mut self, now: Instant) -> u32 {
+        SettingsApp::idle_wait(self, now)
+    }
+
+    fn paint(&mut self, canvas: &mut Canvas, text: &mut TextEngine) {
+        let scene = self.scene();
+        paint::draw(canvas, text, &scene);
     }
 }
 
@@ -2424,6 +2314,9 @@ fn sync_dock() -> Option<String> {
 }
 
 /// 让 `yld` 重新渲染派生配置并广播给所有组件。
+///
+/// 守护没在跑时退回到本地渲染：派生文件不更新的话，设置里改了档位，
+/// 状态栏与抽屉读到的还是旧配置，看起来就是「改了没反应」。
 fn notify_daemon() {
     match transport::send_request(&Request::Reload) {
         Ok(Response::Ok { .. }) => {}
@@ -2431,8 +2324,35 @@ fn notify_daemon() {
             eprintln!("[yl-settings] yld 拒绝重载：{message}")
         }
         Ok(_) => {}
-        Err(error) => eprintln!("[yl-settings] 无法连接 yld：{error}"),
+        Err(error) => {
+            eprintln!(
+                "[yl-settings] 无法连接 yld：{error}；改为本地渲染派生配置"
+            );
+            match render_derived() {
+                Ok(()) => yl_ipc::broadcast_reload(),
+                Err(error) => {
+                    eprintln!("[yl-settings] 渲染派生配置失败：{error}")
+                }
+            }
+        }
     }
+}
+
+/// 没有守护时自己重渲染一遍派生文件。
+///
+/// 色板走与组件相同的 [`palette_from`]：它读 `yld` 落下的壁纸采样，
+/// 因此这里算出的颜色和守护在跑时一致，不会切档时跳色。
+fn render_derived() -> std::io::Result<()> {
+    let mut config = load_config();
+    yl_core::render::resolve_key_mode(&mut config);
+    let palette = palette_from(&config);
+    let files = yl_core::render::render_all(&yl_core::render::RenderInput {
+        config: &config,
+        palette: &palette,
+    });
+    yl_core::render::write_all(&files)?;
+    yl_core::render::write_app_entries()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2453,9 +2373,21 @@ mod tests {
     }
 
     #[test]
+    fn window_backdrop_follows_the_global_alpha() {
+        let app = app();
+        let alpha = load_config().bar.bar_alpha;
+        let expected = (alpha * 255.0).round() as u8;
+        // 设置窗口也是一块普通整窗：底色必须带上全局透明度。
+        assert_eq!(app.tokens.window.a, expected);
+        assert!(app.tokens.surface.a <= expected);
+    }
+
+    #[test]
     fn sidebar_renders_plate_search_and_selected_row() {
         let mut app = app();
         app.size = (WIDTH, HEIGHT);
+        // 逐字节比色要一版实心底色：透明底会与窗口混成别的像素值。
+        app.tokens = app.tokens.opaque();
         let mut canvas = yl_ui::paint::Canvas::new(WIDTH, HEIGHT);
         let mut text = TextEngine::new("Inter", "JetBrains Mono");
         let scene = app.scene();
@@ -2515,6 +2447,8 @@ mod tests {
         // 取样，任何一行露出侧栏底色就说明边上鼓出了「耳朵」。
         let mut app = app();
         app.size = (WIDTH, HEIGHT);
+        // 逐字节比色要一版实心底色：透明底会与窗口混成别的像素值。
+        app.tokens = app.tokens.opaque();
         let mut canvas = yl_ui::paint::Canvas::new(WIDTH, HEIGHT);
         let mut text = TextEngine::new("Inter", "JetBrains Mono");
         let scene = app.scene();
@@ -2547,6 +2481,8 @@ mod tests {
     fn hover_paints_the_selection_shape_in_grey() {
         let mut app = app();
         app.size = (WIDTH, HEIGHT);
+        // 逐字节比色要一版实心底色：透明底会与窗口混成别的像素值。
+        app.tokens = app.tokens.opaque();
         let layout = app.layout();
         let geom = layout::nav_geom(&layout, &app.nav, app.nav_scroll);
         // 第 0 行是分组头，第 1 行是当前页；第 3 行才是可悬停的其它页项。
@@ -2585,8 +2521,10 @@ mod tests {
         );
         // 与选中态的主色块必须明显不同：悬停是中性灰，选中是主色容器。
         let slot = app.nav_slot().expect("当前页应可见");
-        let selection = plain
-            .pixel((geom.pages[slot].right() - 6.0) as u32, geom.pages[slot].center_y() as u32);
+        let selection = plain.pixel(
+            (geom.pages[slot].right() - 6.0) as u32,
+            geom.pages[slot].center_y() as u32,
+        );
         assert_eq!(
             [selection[0], selection[1], selection[2]],
             [
@@ -2650,6 +2588,8 @@ mod tests {
         let mut app = app();
         app.size = (WIDTH, HEIGHT);
         app.select_page(model::page_index("layout").unwrap());
+        // 逐字节比色要一版实心底色：透明底会与窗口混成别的像素值。
+        app.tokens = app.tokens.opaque();
         let mut canvas = yl_ui::paint::Canvas::new(WIDTH, HEIGHT);
         let mut text = TextEngine::new("Inter", "JetBrains Mono");
         let scene = app.scene();
@@ -2686,8 +2626,8 @@ mod tests {
                 let gap = canvas
                     .pixel(x, (head.y - layout::ROW_CARD_GAP / 2.0) as u32);
                 assert!(
-                    same(gap, tokens.surface),
-                    "组 {index} 与上一组之间应留出空白"
+                    same(gap, tokens.window),
+                    "组 {index} 与上一组之间应留出整窗底色"
                 );
             }
             // 组内行与行之间压一条细线，既不是卡片表面也不是窗口底色。
@@ -2696,7 +2636,7 @@ mod tests {
                 let line = canvas.pixel(x, rect.y as u32);
                 assert!(
                     !same(line, tokens.surface_high)
-                        && !same(line, tokens.surface),
+                        && !same(line, tokens.window),
                     "组 {index} 的行 {slot} 上方应有分隔线"
                 );
             }

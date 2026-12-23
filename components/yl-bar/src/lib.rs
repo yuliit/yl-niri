@@ -27,5 +27,6 @@ mod power;
 mod state;
 mod status;
 mod tray;
+mod weather;
 
 pub mod app;

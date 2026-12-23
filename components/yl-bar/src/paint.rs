@@ -14,7 +14,7 @@ use yl_ui::widget;
 use yl_ui::Spacing;
 use yl_ui::TypeScale;
 use yl_ui::{
-    radius_all, Canvas, Color, Feedback, Frame, Shape, TextEngine,
+    radius_all, Canvas, Color, Feedback, Frame, Material, Shape, TextEngine,
     Tokens, TypeRole,
 };
 
@@ -27,6 +27,7 @@ use crate::power::Battery;
 use crate::state::BarState;
 use crate::status::TrayKind;
 use crate::tray;
+use crate::weather::{Condition, Report};
 
 /// 状态图标的墨迹高度：一排图标都按这个值统一。
 ///
@@ -57,6 +58,11 @@ const ISLAND_TINT: f64 = 0.10;
 const CLOSE_TINT: f64 = 0.20;
 /// 日期与时间之间的间距。
 const DATE_GAP: f32 = Spacing::standard().xs;
+/// 气温文本预留的最坏情况：两位负数再带度数，够宽又不会被常规气温撑破。
+const WX_TEMP_WORST: i16 = -99;
+/// 夜里用月牙替代太阳的起始 / 结束小时：白天 `6..19`。
+const NIGHT_START: u8 = 6;
+const NIGHT_END: u8 = 19;
 
 /// 各类状态图标在 24 网格里的墨迹外框，与 `yl_ui::icon` 的构图一一对应。
 fn ink_of(kind: TrayKind) -> icon::Ink {
@@ -140,9 +146,18 @@ pub fn draw(frame: &mut Frame, bar: &BarFile, state: &BarState) -> BarLayout {
         true => 0.0,
         false => date_width(text, scale.role(TypeRole::Body)),
     };
+    // 天气同样只横排显示：图标加气温在竖条里挤不下。宽度按最坏情况预留，
+    // 有数据与否都不改变中岛尺寸，第一次拉到天气时也不会突然变宽。
+    let weather_on = bar.weather && matches!(axis, Axis::Horizontal);
+    let weather_icon_w = ink_slot(icon::WEATHER_INK);
+    let temp_w = temp_width(text, scale.role(TypeRole::Body));
+    let weather_w = match weather_on {
+        true => DATE_GAP + weather_icon_w + ICON_GAP + temp_w,
+        false => 0.0,
+    };
     let clock_w = match date_w {
-        0.0 => time_w,
-        _ => date_w + DATE_GAP + time_w,
+        0.0 => time_w + weather_w,
+        _ => date_w + DATE_GAP + time_w + weather_w,
     };
 
     // 工作区胶囊不写序号：选中项一段长胶囊、未选中项一段短胶囊，长短
@@ -219,22 +234,33 @@ pub fn draw(frame: &mut Frame, bar: &BarFile, state: &BarState) -> BarLayout {
     let end_bg = island_rect(layout.end, ISLAND_PAD, axis);
     let clock_bg = island_rect(layout.clock, ISLAND_PAD, axis);
 
+    let material = Material::from_bar(bar);
+    let shadow = material.island_shadow();
+    // 只有被抽屉挂住的那块岛屿收光：抽屉挂在哪儿，就由哪块岛屿与它合成
+    // 一整块，其余岛屿保持原来的材质——整条栏一起变实，会像换了套配色。
+    let fill_of = |rect: Rect| {
+        let attached = match state.attach_at {
+            Some(at) if spans(rect, axis, at) => state.attached,
+            _ => 0.0,
+        };
+        material.island(tokens, attached)
+    };
     match bar.is_islands() {
         true => {
             // 岛屿是浮在壁纸上的，先铺投影再铺表面，才有「浮起」的层次。
             // 时钟单独占中岛：读数在屏幕正中，两端各一组内容。
-            draw_shadow(canvas, tokens, start_bg, shape.large);
-            draw_shadow(canvas, tokens, clock_bg, shape.large);
-            draw_shadow(canvas, tokens, end_bg, shape.large);
-            draw_island(canvas, tokens, start_bg, shape.large);
-            draw_island(canvas, tokens, clock_bg, shape.large);
-            draw_island(canvas, tokens, end_bg, shape.large);
+            draw_shadow(canvas, tokens, start_bg, shape.large, shadow);
+            draw_shadow(canvas, tokens, clock_bg, shape.large, shadow);
+            draw_shadow(canvas, tokens, end_bg, shape.large, shadow);
+            draw_island(canvas, start_bg, shape.large, fill_of(start_bg));
+            draw_island(canvas, clock_bg, shape.large, fill_of(clock_bg));
+            draw_island(canvas, end_bg, shape.large, fill_of(end_bg));
         }
         false => draw_island(
             canvas,
-            tokens,
             surface,
-            widget::RADIUS.min(surface.h * 0.5),
+            widget::radius(surface.w, surface.h),
+            fill_of(surface),
         ),
     }
 
@@ -248,42 +274,63 @@ pub fn draw(frame: &mut Frame, bar: &BarFile, state: &BarState) -> BarLayout {
     );
     icon::panel_tiles(canvas, start_rect, tokens.on_surface);
     // 字号与胶囊一致：状态栏只有一套正文层级，时钟不该单独放大。
-    // 日期用次级色，和时间的正文色拉开层级，宽度却不占额外一行。
-    match date_w {
-        0.0 => text.draw_centered(
+    // 中岛从左到右依次是：日期、时间、天气图标、气温。各段宽度都在上面
+    // 按最坏情况算死，所以内容怎么变都只在各自的矩形里换字，不会推动
+    // 整块布局，左边的工作区胶囊也就不会跟着左右抖。
+    let mut cursor = layout.clock.x;
+    if date_w > 0.0 {
+        let date_rect =
+            Rect::new(cursor, layout.clock.y, date_w, layout.clock.h);
+        // 日期右对齐：时间块的左边缘因此钉死，日期位数变化只往左长。
+        text.draw_right(
             canvas,
-            clock,
-            layout.clock,
+            date,
+            date_rect,
             scale.role(TypeRole::Body),
-            tokens.on_surface,
-        ),
-        _ => {
-            let date_rect = Rect::new(
-                layout.clock.x,
-                layout.clock.y,
-                date_w,
-                layout.clock.h,
+            tokens.on_surface_variant,
+        );
+        cursor += date_w + DATE_GAP;
+    }
+    let time_rect = Rect::new(cursor, layout.clock.y, time_w, layout.clock.h);
+    text.draw_ellipsized(
+        canvas,
+        clock,
+        time_rect,
+        scale.role(TypeRole::Body),
+        tokens.on_surface,
+    );
+    cursor += time_w;
+    // 天气还没拉到时只留出预留宽度、不画内容：中岛尺寸从一开始就固定，
+    // 第一次拿到数据只是把图标和气温填进已经占好的格子。
+    if weather_on {
+        cursor += DATE_GAP;
+        if let Some(report) = state.weather {
+            let icon_rect = ink_box(
+                icon::WEATHER_INK,
+                cursor + weather_icon_w * 0.5,
+                layout.clock.center_y(),
             );
-            let time_rect = Rect::new(
-                layout.clock.x + date_w + DATE_GAP,
-                layout.clock.y,
-                time_w,
-                layout.clock.h,
-            );
-            // 日期右对齐：时间块的左边缘因此钉死，日期位数变化只往左长。
-            text.draw_right(
+            let night = is_night(clock);
+            draw_weather(
                 canvas,
-                date,
-                date_rect,
-                scale.role(TypeRole::Body),
+                icon_rect,
+                report,
+                night,
                 tokens.on_surface_variant,
             );
-            text.draw_ellipsized(
+            let label = format!("{}°", report.temp);
+            let temp_rect = Rect::new(
+                cursor + weather_icon_w + ICON_GAP,
+                layout.clock.y,
+                temp_w,
+                layout.clock.h,
+            );
+            text.draw_centered(
                 canvas,
-                clock,
-                time_rect,
+                &label,
+                temp_rect,
                 scale.role(TypeRole::Body),
-                tokens.on_surface,
+                tokens.on_surface_variant,
             );
         }
     }
@@ -335,7 +382,7 @@ fn draw_feedback(
         widget::hover_tint(
             canvas,
             layout.battery,
-            radius_all(widget::RADIUS),
+            radius_all(widget::radius(layout.battery.w, layout.battery.h)),
             tokens.primary,
             state.feedback_of(Region::Battery),
             ISLAND_TINT,
@@ -368,7 +415,7 @@ fn draw_feedback(
             tokens,
             *cell,
             state.feedback_of(Region::Tray(index)),
-            widget::RADIUS,
+            widget::radius(cell.w, cell.h),
         );
     }
 }
@@ -519,7 +566,7 @@ fn draw_workspaces(
         };
         let radius = radius_all(shape.pill(rect.h.min(rect.w)));
         let fill = match (workspace.active, workspace.urgent) {
-            (true, _) => tokens.primary,
+            (true, _) => tokens.primary_fill,
             (false, true) => tokens.error,
             (false, false) => tokens.outline_variant,
         };
@@ -604,9 +651,9 @@ fn draw_tray(
             TrayKind::TrayMore => {
                 let (dx, dy) =
                     flyout::Slide::from_position(&bar.position).arrow(false);
-                let angle = dy.atan2(dx)
-                    + std::f32::consts::PI * state.tray_flip();
-                icon::chevron_dir(
+                let angle =
+                    dy.atan2(dx) + std::f32::consts::PI * state.tray_flip();
+                icon::chevron_flat(
                     canvas,
                     icon_rect,
                     (angle.cos(), angle.sin()),
@@ -618,8 +665,22 @@ fn draw_tray(
 }
 
 /// 一块表面岛屿：M3 的实心圆角底板。
-fn draw_island(canvas: &mut Canvas, tokens: &Tokens, rect: Rect, radius: f32) {
-    widget::glass(canvas, rect, radius, tokens.surface);
+///
+/// 底色由 [`Material::island`] 给出，这里只管把矩形填上——档位、透明度与
+/// 主题染色都在材质那一层决定，绘制层不再算色。
+fn draw_island(canvas: &mut Canvas, rect: Rect, radius: f32, fill: Color) {
+    widget::glass(canvas, rect, radius, fill);
+}
+
+/// 主轴上的一个坐标是否落在这一段里。
+///
+/// 只看主轴：抽屉的挂点是从锚点换算来的，副轴那个坐标在不同停靠方向、不同
+/// 外边距下都不一定可靠；主轴这一段足够判定是哪块岛屿被挂上了。
+fn spans(rect: Rect, axis: Axis, at: f32) -> bool {
+    match axis {
+        Axis::Vertical => at >= rect.y && at < rect.bottom(),
+        Axis::Horizontal => at >= rect.x && at < rect.right(),
+    }
 }
 
 /// 浮层卡片：岛屿底板上再描一圈 1px 的轮廓。
@@ -627,13 +688,27 @@ fn draw_island(canvas: &mut Canvas, tokens: &Tokens, rect: Rect, radius: f32) {
 /// 浮层落在深色窗口上时，实心底板与窗口底色只差一档，轮廓看不出来，眼睛
 /// 会拿「里面第一行图标」当浮层的上缘，于是状态栏底下那 3px 的距离被看成
 /// 十几像素的空档。描边把卡片上缘画实，浮层离状态栏多远就一眼能量出来。
-fn draw_card(canvas: &mut Canvas, tokens: &Tokens, rect: Rect, radius: f32) {
-    widget::outlined(canvas, rect, radius, tokens, tokens.surface);
+fn draw_card(
+    canvas: &mut Canvas,
+    tokens: &Tokens,
+    rect: Rect,
+    radius: f32,
+    fill: Color,
+) {
+    widget::outlined(canvas, rect, radius, tokens, fill);
 }
 
 /// 岛屿投影：只画在轮廓之外，不会盖住表面本体。
-fn draw_shadow(canvas: &mut Canvas, tokens: &Tokens, rect: Rect, radius: f32) {
-    widget::shadow(canvas, rect, radius, tokens, 2);
+///
+/// `level` 由材质的档位给出：半透明的玻璃底子配轻一档的投影，才不会显得脏。
+fn draw_shadow(
+    canvas: &mut Canvas,
+    tokens: &Tokens,
+    rect: Rect,
+    radius: f32,
+    level: u8,
+) {
+    widget::shadow(canvas, rect, radius, tokens, level);
 }
 
 /// 末端组的电量：电池图标 + 百分比。
@@ -730,23 +805,58 @@ fn percent_label(percent: u8) -> String {
     format!("{percent}%")
 }
 
-/// 日期区域的固定宽度，对应 `12月21日 周日`。
+/// 日期区域的固定宽度，对应 `12/22`。
 ///
-/// 与 [`clock_width`] 同理：数字按最宽字位算，星期取七个字里最宽的一个，
-/// 这样换一天、换一个月时中岛宽度都不会跳。
+/// 与 [`clock_width`] 同理：数字按最宽字位算，斜杠量一次，这样换一天、
+/// 换一个月时中岛宽度都不会跳。
 fn date_width(text: &mut TextEngine, size: f32) -> f32 {
     let mut digit = 0.0_f32;
     for value in 0..=9u8 {
         digit = digit.max(text.measure(&value.to_string(), size));
     }
-    let month = text.measure("月", size);
-    let day = text.measure("日", size);
-    let space = text.measure(" ", size);
-    let weekday = yl_core::civil::WEEKDAYS
-        .iter()
-        .map(|week| text.measure(&format!("周{week}"), size))
-        .fold(0.0_f32, f32::max);
-    digit * 4.0 + month + day + space + weekday
+    let slash = text.measure("/", size);
+    digit * 4.0 + slash
+}
+
+/// 气温文本的固定宽度，按 `-99°` 这个最坏情况预留。
+///
+/// 气温会在零上与零下之间跳，位数也可能从两位掉到一位；按当前数字实测
+/// 宽度的话，中岛会跟着一冷一热地左右抖，所以这里同样算死。
+fn temp_width(text: &mut TextEngine, size: f32) -> f32 {
+    text.measure(&format!("{WX_TEMP_WORST}°"), size)
+}
+
+/// 当前时刻算不算夜里：晴与多云据此在太阳和月牙之间换图标。
+///
+/// 直接用中岛已经显示的时钟串取小时，不再单独读一次系统时间：这样图标
+/// 与时间永远对得上，也不会让绘制多一次系统调用。解析失败时按白天处理。
+fn is_night(clock: &str) -> bool {
+    let hour = clock
+        .split_once(':')
+        .and_then(|(hour, _)| hour.parse::<u8>().ok())
+        .unwrap_or(12);
+    !(NIGHT_START..NIGHT_END).contains(&hour)
+}
+
+/// 按天气状况挑图标；晴与多云再按昼夜换月牙。
+fn draw_weather(
+    canvas: &mut Canvas,
+    rect: Rect,
+    report: Report,
+    night: bool,
+    color: Color,
+) {
+    match report.condition {
+        Condition::Clear => icon::weather_clear(canvas, rect, night, color),
+        Condition::PartlyCloudy => {
+            icon::weather_partly(canvas, rect, night, color)
+        }
+        Condition::Cloudy => icon::weather_cloudy(canvas, rect, color),
+        Condition::Rain => icon::weather_rain(canvas, rect, color),
+        Condition::Snow => icon::weather_snow(canvas, rect, color),
+        Condition::Thunder => icon::weather_thunder(canvas, rect, color),
+        Condition::Fog => icon::weather_fog(canvas, rect, color),
+    }
 }
 
 /// 画一帧应用托盘浮层：一块表面岛屿，里面按格子摆第三方图标。
@@ -790,7 +900,13 @@ fn draw_menu_content(
 
     let scale = TypeScale::from_base(bar.font_size);
     let surface = canvas.bounds();
-    draw_card(canvas, tokens, surface, widget::RADIUS);
+    draw_card(
+        canvas,
+        tokens,
+        surface,
+        widget::radius(surface.w, surface.h),
+        Material::from_bar(bar).drawer(tokens),
+    );
 
     if let Some(header) = flyout.header {
         text.draw_ellipsized(
@@ -809,7 +925,7 @@ fn draw_menu_content(
     widget::hover_tint(
         canvas,
         *row,
-        radius_all(widget::RADIUS),
+        radius_all(widget::radius_rect(*row)),
         tokens.error,
         flyout.feedback(0),
         CLOSE_TINT,
@@ -851,7 +967,13 @@ fn draw_flyout_content(
     canvas.clear(Color::TRANSPARENT);
 
     let surface = canvas.bounds();
-    draw_card(canvas, tokens, surface, widget::RADIUS);
+    draw_card(
+        canvas,
+        tokens,
+        surface,
+        widget::radius(surface.w, surface.h),
+        Material::from_bar(bar).drawer(tokens),
+    );
 
     // 还没有应用注册时画一句话：空表面框看起来像画错了。
     if flyout.visible.is_empty() {
@@ -870,7 +992,7 @@ fn draw_flyout_content(
         widget::feedback_overlay(
             canvas,
             *cell,
-            radius_all(widget::RADIUS),
+            radius_all(widget::radius(cell.w, cell.h)),
             tokens,
             flyout.feedback(index),
         );
@@ -947,6 +1069,105 @@ mod tests {
     }
 
     #[test]
+    fn glass_follows_the_global_alpha() {
+        let mut bar = load_bar();
+        // 显式指定档位与透明度，免得测试跟着用户配置一起漂。
+        bar.surface = String::from("glass");
+        bar.bar_alpha = 0.2;
+        let tokens = Tokens::from_bar(&bar.colors);
+        let fill = Material::from_bar(&bar).island(&tokens, 0.0);
+        // 半透明：壁纸得能从岛屿底下透上来，否则又变回一块黑板。
+        assert!(fill.a < 255, "玻璃底色不应当是不透明的");
+        // 透明度完全由旋钮给出：0.2 就画成 0.2，没有额外的下限或折扣。
+        assert_eq!(fill.a, (0.2_f64 * 255.0).round() as u8);
+        // 掺过主色：和裸的容器色必须不是同一个颜色，否则看不出跟了主题。
+        assert_ne!(fill, tokens.surface_container.with_alpha(0.2));
+    }
+
+    #[test]
+    fn glass_drawer_is_a_thicker_layer_of_the_same_stock() {
+        // 同料不同厚：抽屉与栏的 RGB 完全一致，只是抽屉再厚一档。
+        let mut bar = load_bar();
+        bar.surface = String::from("glass");
+        bar.bar_alpha = 0.2;
+        let tokens = Tokens::from_bar(&bar.colors);
+        let material = Material::from_bar(&bar);
+        let island = material.island(&tokens, 0.0);
+        let drawer = material.drawer(&tokens);
+        assert!(drawer.a > island.a, "抽屉必须比栏厚一档");
+        assert!(drawer.a < 255, "旋钮没到顶时抽屉也不该实心");
+        assert_eq!(
+            (island.r, island.g, island.b),
+            (drawer.r, drawer.g, drawer.b),
+            "抽屉与栏必须同色系，否则层级会读成两套 UI"
+        );
+    }
+
+    #[test]
+    fn attached_drawer_merges_the_island_into_the_drawer() {
+        // 抽屉完全附着时，栏要收成与抽屉一模一样：两块合成一整块，
+        // 抽屉像是从栏里长出来的，而不是浮在它下面的一张卡。
+        let mut bar = load_bar();
+        bar.surface = String::from("glass");
+        let tokens = Tokens::from_bar(&bar.colors);
+        let material = Material::from_bar(&bar);
+        assert_eq!(material.island(&tokens, 1.0), material.drawer(&tokens));
+    }
+
+    #[test]
+    fn only_the_island_under_the_drawer_thickens() {
+        // 抽屉只挂在一端：收光的只能是那一块，另一块还得是玻璃。整条栏一起
+        // 变实，看上去就像换了套配色，而不是抽屉从栏里长出来。
+        let mut bar = load_bar();
+        bar.surface = String::from("glass");
+        bar.bar_alpha = 0.2;
+        let mut frame = frame();
+        let mut state = BarState::new(MotionSpec::still());
+        state.clock = String::from("12:00");
+        let layout = draw(&mut frame, &bar, &state);
+        state.attach_at = Some(layout.end.center_x());
+        state.attached = 1.0;
+        draw(&mut frame, &bar, &state);
+        // 右端岛屿厚一档，左端仍按旋钮画成 0.2。
+        assert!(frame.canvas.pixel(397, 16)[3] > frame.canvas.pixel(2, 16)[3]);
+        assert!(frame.canvas.pixel(397, 16)[3] < 255);
+    }
+
+    #[test]
+    fn tonal_raises_the_drawer_one_tone() {
+        // 色调档的层级靠 tone 递进：抽屉升一档，透明度仍由旋钮给出。
+        let mut bar = load_bar();
+        bar.surface = String::from("tonal");
+        bar.bar_alpha = 0.5;
+        let tokens = Tokens::from_bar(&bar.colors);
+        let material = Material::from_bar(&bar);
+        let island = material.island(&tokens, 0.0);
+        let drawer = material.drawer(&tokens);
+        assert_eq!(island.a, (0.5_f64 * 255.0).round() as u8);
+        assert!(drawer.a > island.a, "抽屉必须比栏厚一档");
+        assert_ne!(island, drawer, "色调档的抽屉必须比栏高一档");
+    }
+
+    #[test]
+    fn solid_keeps_the_plain_surface() {
+        // 实心档不染色：栏与抽屉都用 M3 的 surface 原色，只有厚度不同。
+        let mut bar = load_bar();
+        bar.surface = String::from("solid");
+        bar.bar_alpha = 0.3;
+        let tokens = Tokens::from_bar(&bar.colors);
+        let material = Material::from_bar(&bar);
+        let island = material.island(&tokens, 0.0);
+        assert_eq!(
+            (island.r, island.g, island.b),
+            (tokens.surface.r, tokens.surface.g, tokens.surface.b),
+            "实心档不掺主题色"
+        );
+        assert_eq!(island.a, (0.3_f64 * 255.0).round() as u8);
+        let drawer = material.drawer(&tokens);
+        assert!(drawer.a > island.a);
+    }
+
+    #[test]
     fn date_widens_the_clock_block_inside_the_island() {
         let bar = load_bar();
         let mut state = BarState::new(MotionSpec::still());
@@ -955,7 +1176,7 @@ mod tests {
         let mut plain = frame();
         let narrow = draw(&mut plain, &bar, &state).clock.w;
 
-        state.date = String::from("12月21日 周日");
+        state.date = String::from("12/21");
         let mut dated = frame();
         let layout = draw(&mut dated, &bar, &state);
         // 日期与时间共用一行，时钟块至少宽出一个间距。
@@ -963,6 +1184,37 @@ mod tests {
         // 时钟居中：加宽只会向两侧对称长出去，不会挪进两端岛屿。
         assert_eq!(layout.clock.center_x(), 200.0);
         assert!(layout.clock.right() < layout.end.x);
+    }
+
+    #[test]
+    fn weather_reserves_a_fixed_slot_before_data_arrives() {
+        let bar = load_bar();
+        let mut state = BarState::new(MotionSpec::still());
+        state.clock = String::from("12:00");
+
+        let mut empty = frame();
+        let without = draw(&mut empty, &bar, &state).clock.w;
+
+        state.set_weather(Some(Report {
+            condition: Condition::Rain,
+            temp: WX_TEMP_WORST,
+        }));
+        let mut filled = frame();
+        let with = draw(&mut filled, &bar, &state).clock.w;
+
+        // 天气到达前后中岛宽度必须一模一样：宽度在布局阶段就按最坏情况
+        // 预留好了，图标与气温只是填进已经占住的格子。
+        assert_eq!(without, with);
+    }
+
+    #[test]
+    fn night_is_derived_from_the_clock_string() {
+        assert!(is_night("23:00:00"));
+        assert!(is_night("05:30"));
+        assert!(!is_night("12:00:00"));
+        assert!(!is_night("18:59"));
+        // 解析失败时按白天处理，不至于因为空串画出月牙。
+        assert!(!is_night(""));
     }
 
     #[test]

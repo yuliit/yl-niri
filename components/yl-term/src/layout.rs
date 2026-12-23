@@ -452,6 +452,60 @@ pub fn neighbor(rects: &[(u64, Rect)], target: u64, dir: Dir) -> Option<u64> {
     best.map(|(_, _, id)| id)
 }
 
+/// 右键菜单的宽度、每一项的高度、卡片四周的内边距。
+///
+/// 菜单项是「复制 / 粘贴 / 全选 / 清屏」这类短词，比文件管理器那套窄一档，
+/// 贴着指针弹出来不会挡住太多正文。
+pub const MENU_W: f32 = 128.0;
+pub const MENU_ITEM_H: f32 = 32.0;
+pub const MENU_PAD: f32 = 6.0;
+/// 菜单与窗口边缘至少留出的距离，靠近边缘时向内收。
+pub const MENU_MARGIN: f32 = 8.0;
+
+/// 右键菜单的几何：卡片 + 每一项的矩形。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Menu {
+    pub card: Rect,
+    pub items: Vec<Rect>,
+}
+
+/// 在指针落点摆一个 `count` 项的菜单。
+///
+/// 指针靠右时菜单往左收、靠下时往上翻，保证整块都留在窗口里——否则最后
+/// 一项会落到窗口外，看得见却点不到。
+pub fn menu(bounds: Rect, anchor: (f32, f32), count: usize) -> Menu {
+    let w = MENU_W.min((bounds.w - MENU_MARGIN * 2.0).max(0.0));
+    let h = MENU_PAD * 2.0 + MENU_ITEM_H * count as f32;
+    let max_x = (bounds.right() - w - MENU_MARGIN).max(bounds.x + MENU_MARGIN);
+    let x = anchor.0.min(max_x).max(bounds.x + MENU_MARGIN);
+    // 纵向同理：先试指针下方，放不下就翻到上方；两边都放不下（窗口太矮）
+    // 时按窗口底边收，宁可盖住指针也不让菜单跑到窗口外。
+    let min_y = bounds.y + MENU_MARGIN;
+    let max_y = (bounds.bottom() - MENU_MARGIN - h).max(min_y);
+    let y = if anchor.1 + h <= max_y {
+        anchor.1
+    } else {
+        anchor.1 - h
+    };
+    let y = y.min(max_y).max(min_y);
+    let card = Rect::new(x, y, w, h);
+    let mut items = Vec::with_capacity(count);
+    for index in 0..count {
+        items.push(Rect::new(
+            card.x + MENU_PAD,
+            card.y + MENU_PAD + index as f32 * MENU_ITEM_H,
+            (w - MENU_PAD * 2.0).max(0.0),
+            MENU_ITEM_H,
+        ));
+    }
+    Menu { card, items }
+}
+
+/// 命中菜单里的第几项。
+pub fn menu_at(menu: &Menu, x: f32, y: f32) -> Option<usize> {
+    menu.items.iter().position(|rect| rect.contains(x, y))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -663,5 +717,44 @@ mod tests {
         assert_eq!(neighbor(&rects, 1, Dir::Right), Some(2));
         assert_eq!(neighbor(&rects, 3, Dir::Left), Some(1));
         assert_eq!(neighbor(&rects, 3, Dir::Up), Some(2));
+    }
+
+    #[test]
+    fn menu_opens_at_the_pointer_and_stays_inside() {
+        let bounds = Rect::new(0.0, 0.0, 900.0, 560.0);
+        let opened = menu(bounds, (200.0, 100.0), 4);
+        assert_eq!(opened.card.x, 200.0);
+        assert_eq!(opened.card.y, 100.0);
+        assert_eq!(opened.items.len(), 4);
+        assert_eq!(
+            opened.card.h,
+            MENU_PAD * 2.0 + MENU_ITEM_H * 4.0,
+            "卡片高度要容下四项"
+        );
+        // 贴着右下角弹出来时向内收，最后一项不会掉到窗口外。
+        let corner = menu(bounds, (899.0, 559.0), 4);
+        assert!(corner.card.right() <= bounds.right() - MENU_MARGIN);
+        assert!(corner.card.bottom() <= bounds.bottom() - MENU_MARGIN);
+        assert!(corner.card.y >= bounds.y + MENU_MARGIN);
+        // 每一项都落在卡片里，且自上而下排开。
+        for (index, item) in corner.items.iter().enumerate() {
+            assert!(corner.card.contains(item.center_x(), item.center_y()));
+            if index > 0 {
+                assert!(item.y > corner.items[index - 1].y);
+            }
+        }
+    }
+
+    #[test]
+    fn menu_hit_testing_picks_the_item_under_the_pointer() {
+        let opened = menu(Rect::new(0.0, 0.0, 900.0, 560.0), (40.0, 40.0), 4);
+        for (index, item) in opened.items.iter().enumerate() {
+            assert_eq!(
+                menu_at(&opened, item.center_x(), item.center_y()),
+                Some(index)
+            );
+        }
+        assert_eq!(menu_at(&opened, opened.card.right() + 20.0, 40.0), None);
+        assert_eq!(menu_at(&opened, 40.0, opened.card.bottom() + 20.0), None);
     }
 }

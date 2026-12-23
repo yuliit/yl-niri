@@ -4,8 +4,9 @@
 //! 色板不直接提供」的东西：层级叠加（elevation overlay）、状态层（state
 //! layer）与高亮色。
 
+use crate::material::Material;
 use crate::paint::Color;
-use yl_core::config::MotionDurations;
+use yl_core::config::{Config, MotionDurations};
 use yl_core::generated::{BarColors, NotifyColors, TermColors};
 use yl_core::palette::Palette;
 
@@ -20,6 +21,11 @@ pub struct Tokens {
     pub on_surface: Color,
     pub on_surface_variant: Color,
     pub primary: Color,
+    /// 主色的「填充版」：RGB 与 [`Self::primary`] 相同，只有 alpha 跟随
+    /// 全局透明体系。文字、图标、描边继续用 `primary`（保持原样），
+    /// 铺整块底色的地方改用它，主色实心块才不会在透明界面上成为唯一
+    /// 透不出壁纸的元素。
+    pub primary_fill: Color,
     pub on_primary: Color,
     pub primary_container: Color,
     pub on_primary_container: Color,
@@ -32,13 +38,17 @@ pub struct Tokens {
     pub error: Color,
     pub on_error: Color,
     pub glass_highlight: Color,
+    /// 整窗底色的不透明度：`0` 全透（只剩内容）、`1` 不透明。
+    pub window_alpha: f64,
+    /// 整窗底色的实际颜色：表面色染色后带上 [`Self::window_alpha`]。
+    pub window: Color,
 }
 
 impl Tokens {
     /// 由状态栏派生配置构造。
     ///
-    /// M3 的表面层一律不透明，因此不再接受透明度参数：层级只靠
-    /// `surface_container_*` 的色调差与 [`Self::elevated`] 的叠加表达。
+    /// 整窗底色默认不透明；要让窗口透出壁纸，构造完再调一次
+    /// [`Self::with_material`]。
     pub fn from_bar(colors: &BarColors) -> Self {
         let surface = Color::hex(&colors.surface);
         let container = Color::hex(&colors.surface_container);
@@ -51,6 +61,7 @@ impl Tokens {
             on_surface: Color::hex(&colors.on_surface),
             on_surface_variant: Color::hex(&colors.on_surface_variant),
             primary: Color::hex(&colors.primary),
+            primary_fill: Color::hex(&colors.primary),
             on_primary: Color::hex(&colors.on_primary),
             primary_container: Color::hex(&colors.primary_container),
             on_primary_container: Color::hex(&colors.on_primary_container),
@@ -63,6 +74,8 @@ impl Tokens {
             error: Color::hex(&colors.error),
             on_error: Color::hex(&colors.on_error),
             glass_highlight: Color::hex(&colors.glass_highlight),
+            window_alpha: 1.0,
+            window: surface,
         }
     }
 
@@ -79,6 +92,7 @@ impl Tokens {
             on_surface: Color::hex(&colors.on_surface),
             on_surface_variant: Color::hex(&colors.on_surface_variant),
             primary: Color::hex(&colors.primary),
+            primary_fill: Color::hex(&colors.primary),
             on_primary: Color::hex(&colors.on_primary),
             primary_container: Color::hex(&colors.primary),
             on_primary_container: Color::hex(&colors.on_primary),
@@ -91,6 +105,8 @@ impl Tokens {
             error: Color::hex(&colors.error),
             on_error: Color::hex(&colors.on_error),
             glass_highlight: Color::hex(&colors.glass_highlight),
+            window_alpha: 1.0,
+            window: surface,
         }
     }
 
@@ -116,6 +132,7 @@ impl Tokens {
             on_surface: foreground,
             on_surface_variant: foreground.with_alpha(0.72),
             primary,
+            primary_fill: primary,
             on_primary,
             primary_container: container,
             on_primary_container: on_container,
@@ -128,14 +145,17 @@ impl Tokens {
             error,
             on_error: Color::hex(&colors.background),
             glass_highlight: foreground.with_alpha(0.06),
+            window_alpha: 1.0,
+            window: background,
         }
     }
 
     /// 由内存色板构造（用于预览、自检与没有派生文件的兜底场景）。
     pub fn from_palette(palette: &Palette) -> Self {
         let color = |rgb: yl_core::Rgb| Color::from_rgb(rgb);
+        let surface = color(palette.surface);
         Self {
-            surface: color(palette.surface),
+            surface,
             surface_low: color(palette.surface_container_low),
             surface_container: color(palette.surface_container),
             surface_high: color(palette.surface_container_high),
@@ -143,6 +163,7 @@ impl Tokens {
             on_surface: color(palette.on_surface),
             on_surface_variant: color(palette.on_surface_variant),
             primary: color(palette.primary),
+            primary_fill: color(palette.primary),
             on_primary: color(palette.on_primary),
             primary_container: color(palette.primary_container),
             on_primary_container: color(palette.on_primary_container),
@@ -155,6 +176,102 @@ impl Tokens {
             error: color(palette.error),
             on_error: color(palette.on_error),
             glass_highlight: color(palette.glass_highlight),
+            window_alpha: 1.0,
+            window: surface,
+        }
+    }
+
+    /// 套用材质：整窗底色变成「染色 + 配置里的透明度」，表面色阶也跟着透。
+    ///
+    /// 所有整窗组件构造完 [`Tokens`] 都调一次。除了 `window` 本身，整条
+    /// `surface_*` 色阶也按同一透明度分档收光：越靠前的层越厚，于是页头、
+    /// 侧栏、卡片在透明窗口上仍有清晰的层次，而不是整片糊成一块。
+    pub fn with_material(self, material: &Material) -> Self {
+        let alpha = material.alpha();
+        let window = material.window(&self);
+        self.with_alpha_family(alpha, window)
+    }
+
+    /// 由配置一次生成整套令牌：色板展开 → 材质投影。
+    ///
+    /// 组件初始化与配置重载都要这一份，顺序固定在库里，省得十来处各写一遍、
+    /// 将来调整链路时漏改其中几处。
+    pub fn from_config(config: &Config) -> Self {
+        let palette = crate::config::palette_from(config);
+        Self::from_palette(&palette)
+            .with_material(&Material::from_config(config))
+    }
+
+    /// 单独给整窗底色一个不透明度：终端有自己的旋钮，不走材质。
+    pub fn with_window_alpha(self, alpha: f64) -> Self {
+        let alpha = alpha.clamp(0.0, 1.0);
+        let window = self.window.with_alpha(alpha);
+        self.with_alpha_family(alpha, window)
+    }
+
+    /// 把整条表面色阶还原成不透明。
+    ///
+    /// 透明底色画出来的像素是「色阶 × 窗口」的混合结果，无法再和令牌
+    /// 逐字节比色；需要精确比色的预览与测试先用它回到实心一版。
+    pub fn opaque(self) -> Self {
+        let solid = |color: Color| color.with_alpha(1.0);
+        Self {
+            surface: solid(self.surface),
+            surface_low: solid(self.surface_low),
+            surface_container: solid(self.surface_container),
+            surface_high: solid(self.surface_high),
+            surface_highest: solid(self.surface_highest),
+            primary_fill: solid(self.primary_fill),
+            primary_container: solid(self.primary_container),
+            window_alpha: 1.0,
+            window: solid(self.window),
+            ..self
+        }
+    }
+
+    /// 表面色阶每层比下面那层多补多少「合成不透明度」。
+    ///
+    /// 数字是**叠完以后这一层看起来**的不透明度，不是这一层要画的 alpha。
+    /// 窗口、薄板、卡片是一层压一层画在同一片像素上的：如果每层都直接按
+    /// 配置值画，三层叠完就是 `1-(1-a)³`，`a=0.4` 也会到 0.78，看起来
+    /// 就跟不透明一样。按合成目标反推每层的 alpha，最深的一层也只到
+    /// `a + 0.60*(1-a)`，透明旋钮说什么就还是什么。
+    const SURFACE_LIFTS: [f64; 4] = [0.15, 0.30, 0.45, 0.60];
+
+    /// 把同一个透明度铺到整条表面色阶上：越靠前的层越厚。
+    fn with_alpha_family(self, alpha: f64, window: Color) -> Self {
+        // 这一层压在窗口之上时「看起来」的不透明度。
+        let target = |step: f64| alpha + (1.0 - alpha) * step;
+        // 反推真正要画的 alpha：压在一个已经到 `from` 的合成层上，叠完
+        // 正好到 `to`。`from` 已经不透明时直接给满，避免 0/0。
+        let layer = |from: f64, to: f64| {
+            if 1.0 - from <= 0.0 {
+                1.0
+            } else {
+                (to - from) / (1.0 - from)
+            }
+        };
+        let lifts = Self::SURFACE_LIFTS;
+        let t0 = target(0.0);
+        let t1 = target(lifts[0]);
+        let t2 = target(lifts[1]);
+        let t3 = target(lifts[2]);
+        let t4 = target(lifts[3]);
+        Self {
+            surface: self.surface.with_alpha(alpha),
+            surface_low: self.surface_low.with_alpha(layer(t0, t1)),
+            surface_container: self.surface_container.with_alpha(layer(t1, t2)),
+            surface_high: self.surface_high.with_alpha(layer(t2, t3)),
+            surface_highest: self.surface_highest.with_alpha(layer(t3, t4)),
+            // 选中态胶囊、色调按钮这类主色容器是压在卡片上的填充，跟卡片
+            // 同一档厚度，否则它会是整块界面里唯一一个不透明的色块。
+            primary_container: self.primary_container.with_alpha(layer(t2, t3)),
+            // 主色填充（工作区胶囊、启用磁贴、开关轨道、进度填充）与卡片
+            // 同档厚度：它是压在卡片上的一块颜色，不该比卡片还实。
+            primary_fill: self.primary_fill.with_alpha(layer(t2, t3)),
+            window_alpha: f64::from(window.a) / 255.0,
+            window,
+            ..self
         }
     }
 
@@ -232,7 +349,7 @@ impl Tokens {
     /// 选中态的条目改用主色实心，与列表选中态保持同一套语义。
     pub fn avatar_colors(&self, seed: usize, selected: bool) -> (Color, Color) {
         if selected {
-            return (self.primary, self.on_primary);
+            return (self.primary_fill, self.on_primary);
         }
         let tint = match seed % 3 {
             0 => self.primary,
@@ -663,6 +780,74 @@ mod tests {
             tokens.state_overlay(InteractionState::Rest),
             Color::TRANSPARENT
         );
+    }
+
+    #[test]
+    fn stacked_layers_stay_translucent() {
+        let tokens = Tokens::from_palette(&palette()).with_window_alpha(0.4);
+        let alpha_of = |color: Color| f64::from(color.a) / 255.0;
+        // 把一层压到下面的合成层上：越叠越厚，但厚度按「合成目标」收敛。
+        let over = |top: Color, below: f64| {
+            let top = alpha_of(top);
+            top + below * (1.0 - top)
+        };
+        let mut seen = alpha_of(tokens.window);
+        assert!((seen - 0.4).abs() < 0.01, "窗口应停在配置的透明度");
+        // 窗口 → 薄板 → 卡片 → 选中胶囊，一路叠下来。
+        for layer in [
+            tokens.surface_low,
+            tokens.surface_high,
+            tokens.primary_container,
+        ] {
+            let next = over(layer, seen);
+            assert!(next > seen, "越靠前的层应更厚");
+            assert!(next - seen <= 0.16, "单层最多只补 16% 的厚度");
+            seen = next;
+        }
+        // 最深的一层仍是半透明，壁纸还看得见。
+        assert!(seen <= 0.7, "叠到最深也应透光，实际 {seen}");
+    }
+
+    #[test]
+    fn opaque_material_keeps_every_layer_solid() {
+        let tokens = Tokens::from_palette(&palette()).with_window_alpha(1.0);
+        assert_eq!(tokens.window.a, 255);
+        assert_eq!(tokens.surface_low.a, 255);
+        assert_eq!(tokens.surface_high.a, 255);
+        assert_eq!(tokens.primary_container.a, 255);
+    }
+
+    #[test]
+    fn opaque_restores_translucent_layers() {
+        let tokens = Tokens::from_palette(&palette()).with_window_alpha(0.4);
+        let solid = tokens.opaque();
+        assert_eq!(solid.window.a, 255);
+        assert_eq!(solid.surface_low.a, 255);
+        assert_eq!(solid.surface_high.a, 255);
+        assert_eq!(solid.primary_container.a, 255);
+        assert_eq!(solid.window_alpha, 1.0);
+    }
+
+    #[test]
+    fn primary_fill_tracks_alpha_while_primary_stays_solid() {
+        let tokens = Tokens::from_palette(&palette()).with_window_alpha(0.4);
+        // 文字 / 图标用的主色保持满不透明，只有铺底色的填充版跟着变薄。
+        assert_eq!(tokens.primary.a, 255, "主色前景不能被透明体系改淡");
+        assert!(tokens.primary_fill.a < 255, "主色填充应跟着透明度变薄");
+        assert_eq!(
+            [
+                tokens.primary_fill.r,
+                tokens.primary_fill.g,
+                tokens.primary_fill.b
+            ],
+            [tokens.primary.r, tokens.primary.g, tokens.primary.b],
+            "填充版只改透明度，不改色相"
+        );
+        assert_eq!(
+            tokens.primary_fill.a, tokens.primary_container.a,
+            "主色填充与卡片同档厚度"
+        );
+        assert_eq!(tokens.opaque().primary_fill.a, 255);
     }
 
     #[test]

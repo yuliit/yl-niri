@@ -81,7 +81,27 @@ pub struct FileEntry {
     pub ext: String,
 }
 
+/// 列表上显示的名字：`show_ext` 关掉时去掉扩展名，只留主干。
+///
+/// 目录名里常带点（`yl-niri`、`foo.bar`），它们不是扩展名，一律原样显示。
+/// 以点开头的隐藏文件（`.bashrc`）整名都是名字，去掉扩展名会只剩一个空串，
+/// 因此同样原样保留。
+pub fn display_name(name: &str, is_dir: bool, show_ext: bool) -> &str {
+    if show_ext || is_dir {
+        return name;
+    }
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => stem,
+        _ => name,
+    }
+}
+
 impl FileEntry {
+    /// 列表上显示的名字：按 [`display_name`] 的规则收起扩展名。
+    pub fn shown_name(&self, show_ext: bool) -> &str {
+        display_name(&self.name, self.kind.is_dir(), show_ext)
+    }
+
     /// 列表行右侧的完整说明，如 `1.2 MB · 3 天前`。
     pub fn detail(&self, now: SystemTime) -> String {
         if self.kind.is_dir() {
@@ -164,7 +184,11 @@ pub fn sort_entries(
         }
         let primary = match sort {
             FileSort::Name => Ordering::Equal,
+            FileSort::NameDesc => {
+                b.name.to_lowercase().cmp(&a.name.to_lowercase())
+            }
             FileSort::Modified => b.modified.cmp(&a.modified),
+            FileSort::ModifiedAsc => a.modified.cmp(&b.modified),
             FileSort::Size => b.size.cmp(&a.size),
             FileSort::Kind => a.kind.cmp(&b.kind),
         };

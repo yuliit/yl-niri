@@ -143,8 +143,7 @@ impl Face {
             match cache.get(path) {
                 Some(font) => font.clone(),
                 None => {
-                    let bytes = std::fs::read(path).ok()?;
-                    let font = FontArc::try_from_vec(bytes).ok();
+                    let font = map_font(path);
                     cache.insert(path.to_path_buf(), font.clone());
                     font
                 }
@@ -160,6 +159,48 @@ impl Face {
     fn has_glyph(&self, ch: char) -> bool {
         self.font.glyph_id(ch) != GlyphId(0)
     }
+}
+
+/// 把字体文件映射进地址空间并解析。
+///
+/// 字体文件动辄 8 MB（思源黑体），`fs::read` 会整份读成私有匿名页，十个组件
+/// 各留一份、谁也不能回收；`mmap` 之后只有真正被解析到的表与字形页会进内存，
+/// 而且是可回收的 file-backed 页——内存紧张时内核直接丢掉，下次缺页再读回来。
+fn map_font(path: &Path) -> Option<FontArc> {
+    let bytes = match mapped_bytes(path) {
+        Some(bytes) => bytes,
+        // mmap 不可用（受限环境、文件被截断等）时退回整份读盘，行为与旧版一致。
+        None => Box::leak(std::fs::read(path).ok()?.into_boxed_slice()),
+    };
+    FontArc::try_from_slice(bytes).ok()
+}
+
+/// 只读映射字体文件，返回与进程同寿的字节切片。
+///
+/// `FontArc::try_from_slice` 要求 `&'static [u8]`，而字体本来就活到进程退出，
+/// 所以这里让映射跟着泄漏：内核在进程结束时统一回收，不需要谁去 munmap。
+fn mapped_bytes(path: &Path) -> Option<&'static [u8]> {
+    use std::os::fd::AsRawFd;
+
+    let file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len() as usize;
+    if len == 0 {
+        return None;
+    }
+    let ptr = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ,
+            libc::MAP_PRIVATE,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    if ptr == libc::MAP_FAILED {
+        return None;
+    }
+    Some(unsafe { std::slice::from_raw_parts(ptr as *const u8, len) })
 }
 
 /// 文本渲染器，带字形缓存与排版缓存。
@@ -994,6 +1035,26 @@ mod tests {
             "jetbrainsmononerdfont"
         );
         assert_eq!(normalize("Noto Sans CJK SC"), "notosanscjksc");
+    }
+
+    #[test]
+    fn mapped_bytes_reads_a_file_and_rejects_missing_ones() {
+        // 映射出来的内容必须与磁盘逐字节一致，否则字体解析会拿到半份表。
+        let path = std::env::temp_dir().join("yl-ui-mapped-bytes.bin");
+        std::fs::write(&path, b"hello font").expect("写临时文件");
+        let bytes = mapped_bytes(&path).expect("普通文件应能映射");
+        assert_eq!(bytes, b"hello font");
+        let _ = std::fs::remove_file(&path);
+        assert!(mapped_bytes(&path).is_none(), "缺失文件应返回 None");
+    }
+
+    #[test]
+    fn empty_file_has_no_mapping() {
+        // 零长映射在 mmap 上是 EINVAL，提前挡住，免得退回读盘路径。
+        let path = std::env::temp_dir().join("yl-ui-empty-font.bin");
+        std::fs::write(&path, b"").expect("写空文件");
+        assert!(mapped_bytes(&path).is_none());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

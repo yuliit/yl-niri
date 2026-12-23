@@ -108,12 +108,57 @@ impl Canvas {
         }
     }
 
+    /// 按新尺寸换掉像素缓冲，尽量复用已分配的内存。
+    ///
+    /// 窗口被反复平铺、动画逐帧改高度时，每次 configure 都会走到这里。若照
+    /// `Canvas::new` 那样重新分配一整帧，旧块释放后 glibc 会抬高动态 mmap
+    /// 阈值，后续同样大小的分配转走 brk 堆、再也不还给系统：十几个窗口各自
+    /// 攒下十几 MB 堆碎片。这里对同一个 `Vec` 调 `resize`，容量够就零分配。
+    ///
+    /// 旧内容与新尺寸对不上，整块清零并标记全脏，交给调用方重画。
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.width = width;
+        self.height = height;
+        self.data.resize((width as usize * height as usize) * 4, 0);
+        self.data.fill(0);
+        self.clip = None;
+        self.opacity = 1.0;
+        self.damage = Some(self.bounds());
+    }
+
     pub fn width(&self) -> u32 {
         self.width
     }
 
     pub fn height(&self) -> u32 {
         self.height
+    }
+
+    /// 释放像素缓冲，只保留尺寸。
+    ///
+    /// 屏幕上已经显示着与这块画布等价的内容时（锁屏的抽屉层本身就盖满
+    /// 屏幕，屏幕上那份和它一模一样），再常驻一份整屏缓冲纯属重复。释放
+    /// 之后 `width`/`height` 仍然可用，要画之前先用 [`Canvas::ensure`]
+    /// 把缓冲分配回来。代价是下次分配时整块清零，只发生一次。
+    pub fn release(&mut self) {
+        self.data = Vec::new();
+        self.damage = None;
+    }
+
+    /// 像素缓冲是否还在（没被 [`Canvas::release`] 放掉）。
+    pub fn is_allocated(&self) -> bool {
+        self.data.len() == (self.width as usize * self.height as usize) * 4
+    }
+
+    /// 确保像素缓冲已分配：被释放过就重新分配并清空，标记整屏脏。
+    pub fn ensure(&mut self) {
+        if self.is_allocated() {
+            return;
+        }
+        self.data
+            .resize((self.width as usize * self.height as usize) * 4, 0);
+        self.data.fill(0);
+        self.damage = Some(self.bounds());
     }
 
     /// 整块画布对应的矩形。
@@ -444,15 +489,13 @@ impl Canvas {
                 self.fill_span(y, mid0, mid1, color, src);
             }
             for x in x0..mid0 {
-                let coverage =
-                    span_coverage(x as f32 + 0.5, lx, rx) * cover_v;
+                let coverage = span_coverage(x as f32 + 0.5, lx, rx) * cover_v;
                 if coverage > 0.0 {
                     self.paint_px(x, y, color, coverage);
                 }
             }
             for x in mid1..x1 {
-                let coverage =
-                    span_coverage(x as f32 + 0.5, lx, rx) * cover_v;
+                let coverage = span_coverage(x as f32 + 0.5, lx, rx) * cover_v;
                 if coverage > 0.0 {
                     self.paint_px(x, y, color, coverage);
                 }
@@ -985,40 +1028,43 @@ impl Canvas {
         }
     }
 
-    /// 只把 `rect` 覆盖的区域转成预乘 ARGB8888 写进外部缓冲。
+    /// 只把 `rect` 覆盖的区域转成预乘 ARGB8888 写进 `dst`。
+    ///
+    /// `dst` 是共享内存里那一格的整帧映射，`stride` 是它的行距（正常就是
+    /// `宽×4`）。写进去的是共享页，合成器立刻能看见，不需要再搬一次。
     ///
     /// 锁屏静止时每帧只有一张卡片在变，整屏转换（300 万像素逐像素换序 +
-    /// 预乘）纯属白烧 CPU。这里按行只处理脏区，其余字节保留上一帧的内容，
-    /// 因此 `out` 始终是一份完整的整屏镜像，可以直接交给共享内存做增量写入。
-    ///
-    /// `out` 长度不对（首次提交或表面尺寸变了）时退回整屏转换：新缓冲里
-    /// 没有任何可用的旧内容，局部写只会留下一片黑。
-    pub fn to_argb8888_premultiplied_rect_into(
+    /// 预乘）纯属白烧 CPU。这里按行只处理脏区，其余字节保持上一次写入的内容。
+    pub fn to_argb8888_premultiplied_rows_into(
         &self,
-        out: &mut Vec<u8>,
+        dst: &mut [u8],
+        stride: usize,
         rect: Rect,
     ) {
-        let len = self.data.len();
-        if out.len() != len {
-            out.resize(len, 0);
-            self.to_argb8888_premultiplied_into(out);
-            return;
-        }
         let area = rect.intersect(self.bounds());
-        if area.w <= 0.0 || area.h <= 0.0 {
+        if area.w <= 0.0 || area.h <= 0.0 || stride < 4 {
             return;
         }
-        let x0 = area.x.floor().max(0.0) as usize;
-        let y0 = area.y.floor().max(0.0) as usize;
-        let x1 = area.right().ceil().min(self.width as f32) as usize;
-        let y1 = area.bottom().ceil().min(self.height as f32) as usize;
         let width = self.width as usize;
+        let cols = (stride / 4).min(width);
+        let x0 = (area.x.floor().max(0.0) as usize).min(cols);
+        let y0 = area.y.floor().max(0.0) as usize;
+        let x1 = (area.right().ceil().max(0.0) as usize).min(cols);
+        let y1 =
+            (area.bottom().ceil().max(0.0) as usize).min(self.height as usize);
+        // 映射比声明的尺寸短时按行截断，宁可少画也不要越界写。
+        let rows = dst.len() / stride;
+        let y1 = y1.min(rows);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
         for y in y0..y1 {
-            let row = y * width;
+            let src_row = y * width * 4;
+            let dst_row = y * stride;
             for x in x0..x1 {
-                let o = (row + x) * 4;
+                let o = src_row + x * 4;
                 let a = self.data[o + 3] as u32;
-                let dst = &mut out[o..o + 4];
+                let dst = &mut dst[dst_row + x * 4..dst_row + x * 4 + 4];
                 if a == 255 {
                     dst[0] = self.data[o + 2];
                     dst[1] = self.data[o + 1];
@@ -1086,6 +1132,69 @@ impl Canvas {
             }
         }
         self.add_damage(dst);
+    }
+
+    pub fn scaled_rect_from(
+        &mut self,
+        source: &Canvas,
+        src: Rect,
+        dst: Rect,
+        shade: f32,
+    ) {
+        let dst = dst.to_pixels(self.bounds());
+        let src = src.to_pixels(source.bounds());
+        if dst.w <= 0.0 || dst.h <= 0.0 || src.w <= 0.0 || src.h <= 0.0 {
+            return;
+        }
+        let (dx, dy) = (dst.x as usize, dst.y as usize);
+        let (dw, dh) = (dst.w as usize, dst.h as usize);
+        let (sx, sy) = (src.x as usize, src.y as usize);
+        let (sw, sh) = (src.w as usize, src.h as usize);
+        let dst_stride = self.width as usize * 4;
+        let src_stride = source.width as usize * 4;
+        let last_x = (sx + sw - 1).min(source.width as usize - 1);
+        let last_y = (sy + sh - 1).min(source.height as usize - 1);
+        let shade = (shade.clamp(0.0, 1.0) * 256.0).round() as u32;
+        let mut taps = Vec::with_capacity(dw);
+        for col in 0..dw {
+            let u =
+                sx as f32 + (col as f32 + 0.5) * sw as f32 / dw as f32 - 0.5;
+            let u = u.clamp(sx as f32, last_x as f32);
+            let u0 = u.floor() as usize;
+            let w1 = ((u - u0 as f32) * 256.0).round() as u32;
+            taps.push((u0 * 4, (u0 + 1).min(last_x) * 4, 256 - w1, w1));
+        }
+        for row in 0..dh {
+            let v =
+                sy as f32 + (row as f32 + 0.5) * sh as f32 / dh as f32 - 0.5;
+            let v = v.clamp(sy as f32, last_y as f32);
+            let v0 = v.floor() as usize;
+            let wb = ((v - v0 as f32) * 256.0).round() as u32;
+            let wa = 256 - wb;
+            let base0 = v0 * src_stride;
+            let base1 = (v0 + 1).min(last_y) * src_stride;
+            let out = (dy + row) * dst_stride + dx * 4;
+            for (col, &(u0, u1, wu0, wu1)) in taps.iter().enumerate() {
+                let at = out + col * 4;
+                for c in 0..4 {
+                    let p00 = source.data[base0 + u0 + c] as u32;
+                    let p10 = source.data[base0 + u1 + c] as u32;
+                    let p01 = source.data[base1 + u0 + c] as u32;
+                    let p11 = source.data[base1 + u1 + c] as u32;
+                    let top = p00 * wu0 + p10 * wu1;
+                    let bottom = p01 * wu0 + p11 * wu1;
+                    let mixed = (top * wa + bottom * wb + 32768) >> 16;
+                    let value = if c == 3 {
+                        mixed
+                    } else {
+                        (mixed * shade + 128) >> 8
+                    };
+                    self.data[at + c] = value.min(255) as u8;
+                }
+            }
+        }
+        let area = Rect::new(dx as f32, dy as f32, dw as f32, dh as f32);
+        self.add_damage(area);
     }
 
     /// 用另一块同尺寸画布整块覆盖本画布（替换，不是叠加）。
@@ -1202,94 +1311,55 @@ impl Canvas {
     }
 }
 
-/// 两张同尺寸 RGBA8888 画布之间真正变化的区域。
+/// 一行的像素指纹：把行内像素按「偶数位 / 奇数位」两组 64 位字分别累加。
 ///
-/// 返回 `None` 表示没法比较（缓冲比声明的尺寸短），调用方按整帧处理；
-/// 返回空矩形表示逐字节一致，这一帧什么都不用提交。
-///
-/// 先整行比较：没变的行直接跳过，静止画面（只有一两个控件在动）几乎不花
-/// 时间。有差异的行再从两端向中间找第一个不同的像素，并按 4 像素一档粗扫，
-/// 宽窗口左侧那一大片没动的区域不会被逐像素走一遍。
-pub fn changed_rect(
-    previous: &[u8],
-    current: &[u8],
-    width: u32,
-    height: u32,
-) -> Option<Rect> {
-    let stride = width as usize * 4;
-    let cols = width as usize;
-    let len = stride * height as usize;
-    if len == 0 || previous.len() < len || current.len() < len {
-        return None;
-    }
-    let mut first_row: Option<usize> = None;
-    let mut last_row = 0usize;
-    let mut min_x = cols;
-    let mut max_x = 0usize;
-    for row in 0..height as usize {
-        let start = row * stride;
-        let old = &previous[start..start + stride];
-        let new = &current[start..start + stride];
-        if old == new {
-            continue;
-        }
-        if first_row.is_none() {
-            first_row = Some(row);
-        }
-        last_row = row;
-        let (lo, hi) = row_diff_bounds(old, new, cols);
-        min_x = min_x.min(lo);
-        max_x = max_x.max(hi);
-    }
-    let Some(first_row) = first_row else {
-        return Some(Rect::new(0.0, 0.0, 0.0, 0.0));
-    };
-    if max_x <= min_x {
-        return Some(Rect::new(0.0, 0.0, 0.0, 0.0));
-    }
-    Some(Rect::new(
-        min_x as f32,
-        first_row as f32,
-        (max_x - min_x) as f32,
-        (last_row - first_row + 1) as f32,
-    ))
+/// 两组累加互相独立，编译器能把它们并成向量归约，比逐字节比对快得多；相邻
+/// 像素互换会让两组同时错开，比单一求和更难撞车。代价是每行 16 字节，1285
+/// 行也不过 20 KB，换来的是不必常驻一份整帧快照（每窗口 6 MB）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct RowSig {
+    even: u64,
+    odd: u64,
 }
 
-/// 一行内第一个与最后一个不同的像素列（左闭右开）。
-///
-/// 先按 4 像素一档粗扫，再从两端逐像素收紧：宽行里没动的那一大片每 16
-/// 字节只比一次，不必逐像素走一遍。
-fn row_diff_bounds(old: &[u8], new: &[u8], cols: usize) -> (usize, usize) {
-    let mut lo = 0usize;
-    while lo + 4 <= cols && old[lo * 4..lo * 4 + 16] == new[lo * 4..lo * 4 + 16]
-    {
-        lo += 4;
+fn row_signature(row: &[u8]) -> RowSig {
+    let mut sig = RowSig::default();
+    let mut chunks = row.chunks_exact(8);
+    for (i, chunk) in chunks.by_ref().enumerate() {
+        let word = u64::from_le_bytes(chunk.try_into().unwrap_or([0; 8]));
+        match i % 2 {
+            0 => sig.even = sig.even.wrapping_add(word),
+            _ => sig.odd = sig.odd.wrapping_add(word),
+        }
     }
-    while lo < cols && old[lo * 4..lo * 4 + 4] == new[lo * 4..lo * 4 + 4] {
-        lo += 1;
+    let rest = chunks.remainder();
+    if !rest.is_empty() {
+        let mut tail = 0u64;
+        for (i, byte) in rest.iter().enumerate() {
+            tail |= (*byte as u64) << (i * 8);
+        }
+        sig.odd = sig.odd.wrapping_add(tail);
     }
-    let mut hi = cols;
-    while hi >= lo + 4 && old[(hi - 4) * 4..hi * 4] == new[(hi - 4) * 4..hi * 4]
-    {
-        hi -= 4;
-    }
-    while hi > lo && old[(hi - 1) * 4..hi * 4] == new[(hi - 1) * 4..hi * 4] {
-        hi -= 1;
-    }
-    (lo, hi)
+    sig
 }
 
-/// 逐帧增量上传缓冲。
+/// 逐帧增量上传。
 ///
 /// 组件每帧都把整块画布重画一遍，真正变化的往往只有一小块（时钟跳字、悬停
-/// 高亮、进度条走一格）。这里长期持有上一帧的画布快照与整帧预乘镜像：先比对
-/// 快照找出变化区域，只把这一块转成预乘 ARGB8888 写进镜像，其余字节沿用
-/// 上一帧。于是整屏逐像素换序与预乘只剩脏区那几行，共享内存那边也只写脏区
-/// 覆盖的行。
+/// 高亮、进度条走一格）。这里长期持有每行一个指纹：先按指纹找出这一帧变了
+/// 的行，只把这几行转成预乘 ARGB8888，直接写进共享内存那一格的映射里，其余
+/// 字节沿用上一帧。于是整屏逐像素换序与预乘只剩脏区那几行，共享内存那边也
+/// 只写脏区覆盖的行。
+///
+/// 与「先转成整帧镜像再交给共享内存」相比，这里不常驻任何整帧缓冲：每窗口
+/// 省下一份 `宽×高×4`（1256×1285 就是 6.45 MB），也省掉每帧一次 `lseek`
+/// 加 `write` 的搬运。
+///
+/// 脏区精确到整行而不是整像素：宽窗口里一行只动一两个像素时多写几行，
+/// 比常驻一份整帧快照划算得多。
 #[derive(Default)]
 pub struct FrameUpload {
-    pixels: Vec<u8>,
-    previous: Vec<u8>,
+    rows: Vec<RowSig>,
     size: (u32, u32),
 }
 
@@ -1298,58 +1368,89 @@ impl FrameUpload {
         Self::default()
     }
 
-    /// 刷新镜像，返回需要提交的区域；`None` 表示这一帧与上一帧完全一致。
+    /// 找出这一帧变了的行，返回需要提交的区域；`None` 表示这一帧与上一帧
+    /// 完全一致，调用方可以直接跳过提交。
     ///
-    /// 尺寸变了（首次提交或表面重建）时退回整帧转换：新缓冲里没有可用的旧
-    /// 内容，局部写只会在脏区之外留下一片黑。
-    pub fn update(&mut self, canvas: &Canvas) -> Option<Rect> {
-        let size = (canvas.width(), canvas.height());
-        let len = canvas.data().len();
-        let fresh = self.size != size || self.pixels.len() != len;
-        let full = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
-        let area = match fresh {
-            true => full,
-            false => match changed_rect(
-                &self.previous,
-                canvas.data(),
-                size.0,
-                size.1,
-            ) {
-                Some(area) => area,
-                None => full,
-            },
-        };
-        if area.w <= 0.0 || area.h <= 0.0 {
+    /// 尺寸变了（首次提交或表面重建）时整帧都算脏：画布的旧内容与这一帧
+    /// 没有任何可比性。
+    pub fn dirty(&mut self, canvas: &Canvas) -> Option<Rect> {
+        let width = canvas.width();
+        let height = canvas.height();
+        let data = canvas.data();
+        let stride = width as usize * 4;
+        if stride == 0 || data.len() < stride * height as usize {
             return None;
         }
-        canvas.to_argb8888_premultiplied_rect_into(&mut self.pixels, area);
-        if fresh {
-            self.previous.clear();
-            self.previous.extend_from_slice(canvas.data());
+        let size = (width, height);
+        if self.size != size {
             self.size = size;
-        } else {
-            copy_rows(&mut self.previous, canvas.data(), area, size.0);
+            self.rehash(data, stride);
+            return Some(Rect::new(0.0, 0.0, width as f32, height as f32));
         }
-        Some(area)
+        let (first, last) = self.dirty_rows(data, stride)?;
+        Some(Rect::new(
+            0.0,
+            first as f32,
+            width as f32,
+            (last - first + 1) as f32,
+        ))
     }
 
-    /// 整帧预乘 ARGB8888 镜像，交给 `commit_frame_incremental`。
-    pub fn pixels(&self) -> &[u8] {
-        &self.pixels
+    /// 把 `area` 覆盖的行（`full` 为真时整帧）转成预乘 ARGB8888 写进 `dst`。
+    ///
+    /// `dst` 是共享内存里那一格的整帧映射，`stride` 是它的行距。`full` 由
+    /// 共享内存那一侧给出：新建的槽或刚换过尺寸时，另一格还是空的，整帧都
+    /// 得重画，否则脏区之外会透出桌面。
+    pub fn paint(
+        &self,
+        canvas: &Canvas,
+        dst: &mut [u8],
+        stride: usize,
+        area: Rect,
+        full: bool,
+    ) {
+        let rect = match full {
+            true => Rect::new(
+                0.0,
+                0.0,
+                canvas.width() as f32,
+                canvas.height() as f32,
+            ),
+            false => area,
+        };
+        canvas.to_argb8888_premultiplied_rows_into(dst, stride, rect);
     }
-}
 
-/// 把 `area` 覆盖的像素从 `src` 抄进 `dst`：脏区之外的内容本来就一样，
-/// 只同步这几行就够，不必整屏拷贝。
-fn copy_rows(dst: &mut [u8], src: &[u8], area: Rect, width: u32) {
-    let stride = width as usize * 4;
-    let x0 = area.x as usize * 4;
-    let span = area.w as usize * 4;
-    let y0 = area.y as usize;
-    let y1 = y0 + area.h as usize;
-    for y in y0..y1 {
-        let start = y * stride + x0;
-        dst[start..start + span].copy_from_slice(&src[start..start + span]);
+    /// 重建全部行指纹：尺寸变了，整帧都算脏。
+    fn rehash(&mut self, data: &[u8], stride: usize) {
+        let rows = data.len() / stride;
+        self.rows.clear();
+        self.rows.resize(rows, RowSig::default());
+        for (y, sig) in self.rows.iter_mut().enumerate() {
+            *sig = row_signature(&data[y * stride..(y + 1) * stride]);
+        }
+    }
+
+    /// 找出这一帧变了的行，顺手把指纹更新到当前内容。
+    fn dirty_rows(
+        &mut self,
+        data: &[u8],
+        stride: usize,
+    ) -> Option<(usize, usize)> {
+        let mut first: Option<usize> = None;
+        let mut last = 0usize;
+        for (y, sig) in self.rows.iter_mut().enumerate() {
+            let now = row_signature(&data[y * stride..(y + 1) * stride]);
+            if now == *sig {
+                continue;
+            }
+            *sig = now;
+            if first.is_none() {
+                first = Some(y);
+            }
+            last = y;
+        }
+        first.map(|first| (first, last))
     }
 }
 
@@ -1763,6 +1864,51 @@ mod tests {
     }
 
     #[test]
+    fn scaled_rect_from_matches_copy_at_same_size() {
+        let mut source = Canvas::new(8, 8);
+        for y in 0..8 {
+            for x in 0..8 {
+                source.fill_rect(
+                    Rect::new(x as f32, y as f32, 1.0, 1.0),
+                    Color::rgb((x * 20) as u8, (y * 20) as u8, 40),
+                );
+            }
+        }
+        let mut canvas = Canvas::new(8, 8);
+        let dst = canvas.bounds();
+        canvas.scaled_rect_from(&source, source.bounds(), dst, 1.0);
+        for y in 0..8 {
+            for x in 0..8 {
+                assert_eq!(canvas.pixel(x, y), source.pixel(x, y), "{x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn scaled_rect_from_keeps_a_flat_colour_flat() {
+        let mut source = Canvas::new(4, 4);
+        source.clear(Color::rgb(90, 140, 200));
+        let mut canvas = Canvas::new(9, 9);
+        let dst = canvas.bounds();
+        canvas.scaled_rect_from(&source, source.bounds(), dst, 1.0);
+        for y in 0..9 {
+            for x in 0..9 {
+                assert_eq!(canvas.pixel(x, y), [90, 140, 200, 255], "{x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn scaled_rect_from_shades_rgb_only() {
+        let mut source = Canvas::new(4, 4);
+        source.clear(Color::rgba(200, 100, 40, 255));
+        let mut canvas = Canvas::new(2, 2);
+        let dst = canvas.bounds();
+        canvas.scaled_rect_from(&source, source.bounds(), dst, 0.5);
+        assert_eq!(canvas.pixel(1, 1), [100, 50, 20, 255]);
+    }
+
+    #[test]
     fn clipped_drawing_keeps_full_intent_damage() {
         let mut canvas = Canvas::new(32, 32);
         canvas.set_clip(Some(Rect::new(0.0, 0.0, 8.0, 8.0)));
@@ -1879,25 +2025,36 @@ mod tests {
     }
 
     #[test]
-    fn changed_rect_bounds_the_changed_pixels() {
-        let previous = vec![0u8; 8 * 6 * 4];
-        let mut current = previous.clone();
-        for y in 1..4 {
-            for x in 2..6 {
-                let offset = (y * 8 + x) * 4;
-                current[offset..offset + 4].copy_from_slice(&[1, 2, 3, 4]);
-            }
-        }
+    fn row_signature_sees_moved_pixels() {
+        let mut row = vec![0u8; 8 * 4];
+        row[..4].copy_from_slice(&[1, 2, 3, 4]);
+        let before = row_signature(&row);
+        // 同一行内两个像素互换：字节总量不变，指纹必须变。
+        row[..4].copy_from_slice(&[4, 3, 2, 1]);
+        assert_ne!(row_signature(&row), before);
+        // 行宽不是 8 的整数倍（1 像素 = 4 字节）时尾部也要参与指纹。
+        assert_ne!(row_signature(&[1, 2, 3, 4]), row_signature(&[5, 6, 7, 8]));
+        assert_eq!(row_signature(&[1, 2, 3, 4]), row_signature(&[1, 2, 3, 4]));
+    }
+
+    #[test]
+    fn canvas_resize_clears_and_marks_the_whole_frame() {
+        let mut canvas = Canvas::new(16, 9);
+        canvas.fill_rect(Rect::new(0.0, 0.0, 16.0, 9.0), Color::rgb(1, 2, 3));
+        canvas.take_damage();
+        // 同尺寸重建也要清掉旧内容，否则新一帧没画到的像素会留着上一帧。
+        canvas.resize(16, 9);
+        assert_eq!(canvas.pixel(0, 0)[3], 0, "换尺寸后旧内容必须清掉");
         assert_eq!(
-            changed_rect(&previous, &current, 8, 6),
-            Some(Rect::new(2.0, 1.0, 4.0, 3.0))
+            canvas.take_damage(),
+            Some(Rect::new(0.0, 0.0, 16.0, 9.0)),
+            "换尺寸后必须整帧重交"
         );
-        assert_eq!(
-            changed_rect(&previous, &previous, 8, 6),
-            Some(Rect::new(0.0, 0.0, 0.0, 0.0))
-        );
-        // 缓冲比声明的尺寸短：没法比较，交给调用方整帧处理。
-        assert_eq!(changed_rect(&previous, &current, 8, 7), None);
+        // 缩了再长回来，长度跟着尺寸走（缓冲原地复用，不重新分配）。
+        canvas.resize(4, 3);
+        assert_eq!(canvas.data().len(), 4 * 3 * 4);
+        canvas.resize(16, 9);
+        assert_eq!(canvas.data().len(), 16 * 9 * 4);
     }
 
     #[test]
@@ -1905,38 +2062,35 @@ mod tests {
         let mut canvas = Canvas::new(8, 6);
         canvas.fill_rect(Rect::new(0.0, 0.0, 8.0, 6.0), Color::rgb(10, 20, 30));
         let mut upload = FrameUpload::new();
-        let first = upload.update(&canvas).expect("首帧应整块提交");
+        let first = upload.dirty(&canvas).expect("首帧应整块提交");
         assert_eq!(first, Rect::new(0.0, 0.0, 8.0, 6.0));
-        assert_eq!(upload.pixels().len(), 8 * 6 * 4);
         // 一模一样的一帧：什么都不用提交。
-        assert!(upload.update(&canvas).is_none());
+        assert!(upload.dirty(&canvas).is_none());
         // 只改一行：只报这一行。
         canvas.fill_rect(Rect::new(0.0, 2.0, 8.0, 1.0), Color::rgb(200, 0, 0));
-        let second = upload.update(&canvas).expect("变化行应提交");
+        let second = upload.dirty(&canvas).expect("变化行应提交");
         assert_eq!(second, Rect::new(0.0, 2.0, 8.0, 1.0));
     }
 
     #[test]
-    fn changed_rect_narrows_to_the_columns_that_moved() {
+    fn upload_widens_dirty_rows_to_the_whole_row() {
         let width = 32u32;
         let height = 4u32;
-        let previous = vec![0u8; (width * height * 4) as usize];
-        let mut current = previous.clone();
-        // 只在第 1 行的 20..24 列落笔：横向范围应正好收在这 4 列。
-        for x in 20..24 {
-            let offset = ((width + x) * 4) as usize;
-            current[offset..offset + 4].copy_from_slice(&[9, 9, 9, 9]);
-        }
-        assert_eq!(
-            changed_rect(&previous, &current, width, height),
-            Some(Rect::new(20.0, 1.0, 4.0, 1.0))
-        );
+        let mut canvas = Canvas::new(width, height);
+        let mut upload = FrameUpload::new();
+        assert!(upload.dirty(&canvas).is_some(), "首帧必须整块提交");
+        // 只在第 1 行的 20..24 列落笔：脏区按行放宽到整行，列方向不再收窄。
+        canvas.fill_rect(Rect::new(20.0, 1.0, 4.0, 1.0), Color::rgb(9, 9, 9));
+        assert_eq!(upload.dirty(&canvas), Some(Rect::new(0.0, 1.0, 32.0, 1.0)));
     }
 
     #[test]
-    fn incremental_mirror_matches_full_conversion() {
+    fn direct_paint_matches_full_conversion() {
         let mut canvas = Canvas::new(12, 9);
         let mut upload = FrameUpload::new();
+        let stride = 12 * 4;
+        // 模拟共享内存那一格的整帧映射，两格各自独立。
+        let mut dst = vec![0u8; stride * 9];
         let mut seed = 0x1234_5678u32;
         for step in 0..24 {
             // 每一步换一处落笔，覆盖同一行反复变、跨行变、以及整帧没变的情况。
@@ -1950,16 +2104,31 @@ mod tests {
                 ((seed >> 12) & 0xff) as u8,
             );
             canvas.fill_rect(Rect::new(x, y, 3.0, 2.0), color);
-            let area = upload.update(&canvas);
+            let Some(area) = upload.dirty(&canvas) else {
+                continue;
+            };
             if step == 0 {
-                assert!(area.is_some(), "首帧必须整块提交");
+                assert_eq!(area, Rect::new(0.0, 0.0, 12.0, 9.0));
             }
-            // 增量镜像必须始终等于整帧转换，否则共享内存里会留下旧像素。
+            upload.paint(&canvas, &mut dst, stride, area, false);
+            // 共享内存里的内容必须始终等于整帧转换，否则会留下旧像素。
             assert_eq!(
-                upload.pixels(),
+                dst.as_slice(),
                 canvas.to_argb8888_premultiplied().as_slice(),
-                "第 {step} 步增量镜像与整帧转换不一致"
+                "第 {step} 步直接写映射与整帧转换不一致"
             );
         }
+        // 整帧重画（新建槽那一帧）同样要和整帧转换一致。
+        upload.paint(
+            &canvas,
+            &mut dst,
+            stride,
+            Rect::new(0.0, 0.0, 0.0, 0.0),
+            true,
+        );
+        assert_eq!(
+            dst.as_slice(),
+            canvas.to_argb8888_premultiplied().as_slice()
+        );
     }
 }

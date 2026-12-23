@@ -499,7 +499,12 @@ pub fn start_body_rect() -> Rect {
 /// 开始菜单底栏：左边用户名，右边电源按钮。
 pub fn start_footer_rect() -> Rect {
     let h = start_height();
-    Rect::new(ORIGIN_X, ORIGIN_Y + h - START_FOOTER_H, INNER, START_FOOTER_H)
+    Rect::new(
+        ORIGIN_X,
+        ORIGIN_Y + h - START_FOOTER_H,
+        INNER,
+        START_FOOTER_H,
+    )
 }
 
 /// 底栏左侧的头像。
@@ -724,7 +729,12 @@ pub fn cal_weekdays() -> Vec<(Rect, &'static str)> {
         .enumerate()
         .map(|(index, name)| {
             (
-                Rect::new(ORIGIN_X + index as f32 * cell, top, cell, CAL_WEEK_H),
+                Rect::new(
+                    ORIGIN_X + index as f32 * cell,
+                    top,
+                    cell,
+                    CAL_WEEK_H,
+                ),
                 *name,
             )
         })

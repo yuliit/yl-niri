@@ -17,7 +17,7 @@ use crate::color::Rgb;
 use crate::png::Image;
 
 use aurora::aurora;
-use deep_sea::deep_sea;
+use beach::beach;
 use dune::dune;
 use dusk::dusk;
 use mist_forest::mist_forest;
@@ -48,8 +48,10 @@ pub enum Style {
     Dune,
     /// 雾林：夜色里几重松影一层层隐进雾中，最安静的一张。
     Mist,
-    /// 深海：光柱从水面斜插下来，鲨鱼横着游过，鱼群穿过光柱，水底压着岩层。
-    DeepSea,
+    /// 沙滩：俯瞰一条斜穿画面的海岸线，深水、浪线与泡沫一层层推上沙岸。
+    /// 旧配置里的 `deepsea` 仍然解析到这里。
+    #[serde(alias = "deepsea")]
+    Beach,
     /// 月河：月亮挂在远山之上，一条河横着蜿蜒穿过山谷，水面浮着月光。
     RiverNight,
 }
@@ -60,7 +62,7 @@ impl Style {
         Style::Dusk,
         Style::Dune,
         Style::Mist,
-        Style::DeepSea,
+        Style::Beach,
         Style::RiverNight,
     ];
 
@@ -71,7 +73,7 @@ impl Style {
             Style::Dusk => "dusk",
             Style::Dune => "dune",
             Style::Mist => "mist",
-            Style::DeepSea => "deepsea",
+            Style::Beach => "beach",
             Style::RiverNight => "rivernight",
         }
     }
@@ -83,7 +85,7 @@ impl Style {
             Style::Dusk => "暮色",
             Style::Dune => "沙丘",
             Style::Mist => "雾林",
-            Style::DeepSea => "深海",
+            Style::Beach => "沙滩",
             Style::RiverNight => "月河",
         }
     }
@@ -91,6 +93,9 @@ impl Style {
     /// 解析字面量，大小写不敏感。
     pub fn parse(text: &str) -> Option<Self> {
         let lower = text.trim().to_ascii_lowercase();
+        if lower == "deepsea" {
+            return Some(Style::Beach);
+        }
         Style::ALL.into_iter().find(|style| style.name() == lower)
     }
 }
@@ -122,14 +127,14 @@ pub fn generate(
         Style::Dusk => dusk(&mut image, hue, seed),
         Style::Dune => dune(&mut image, hue, seed),
         Style::Mist => mist_forest(&mut image, hue, seed),
-        Style::DeepSea => deep_sea(&mut image, hue, seed),
+        Style::Beach => beach(&mut image, hue, seed),
         Style::RiverNight => river_night(&mut image, hue, seed),
     }
     image
 }
 
 mod aurora;
-mod deep_sea;
+mod beach;
 mod dune;
 mod dusk;
 mod mist_forest;

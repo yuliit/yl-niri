@@ -192,8 +192,8 @@ pub const HEADER_TITLE: &str = "设置";
 /// 这样外壳画出来的关闭按钮与命中测试用的 `layout.close` 完全重合。
 pub fn chrome_for(layout: &crate::layout::Layout, scale: &TypeScale) -> Chrome {
     let header = layout.header;
-    let mut spec = ChromeSpec::new(&Spacing::standard(), scale)
-        .with_height(header.h);
+    let mut spec =
+        ChromeSpec::new(&Spacing::standard(), scale).with_height(header.h);
     spec.pad = crate::layout::PAD;
     spec.close_size = crate::layout::CLOSE_SIZE;
     // 页头不再画分割线：它与侧栏、内容区各自是一张卡片，靠留白分开。
@@ -212,7 +212,7 @@ fn draw_sidebar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     // 与内容区分界。
     let previous_clip = canvas.clip();
     canvas.set_clip(Some(previous_clip.intersect(layout.sidebar)));
-    let radii = radius_all(widget::RADIUS);
+    let radii = radius_all(widget::radius(layout.sidebar.w, layout.sidebar.h));
     canvas.fill_rounded_rect(layout.sidebar, radii, t.surface_low);
     canvas.stroke_rounded_rect(
         layout.sidebar,
@@ -247,7 +247,7 @@ fn draw_sidebar_profile(
     if row.w <= 0.0 {
         return;
     }
-    let radii = radius_all(widget::RADIUS);
+    let radii = radius_all(widget::radius(row.w, row.h));
     widget::feedback_overlay(canvas, row, radii, t, scene.head.get(0));
     draw_sidebar_avatar(canvas, text, scene, layout.avatar);
     let (name, detail) = layout::profile_text(layout);
@@ -322,8 +322,8 @@ fn draw_sidebar_search(
     if field.w <= 0.0 {
         return;
     }
-    // 侧栏的搜索框与全桌面其它输入框同一档：固定 16dp 圆角，由控件层统一定义。
-    let radii = radius_all(widget::FIELD_RADIUS);
+    // 侧栏的搜索框与全桌面其它输入框同一档：圆角由控件层统一定义。
+    let radii = radius_all(widget::radius(field.w, field.h));
     let content = widget::search_field(canvas, field, t, scene.search_focus);
     widget::feedback_overlay(canvas, field, radii, t, scene.head.get(1));
     let icon_rect = Rect::new(content.x, field.center_y() - 8.0, 16.0, 16.0);
@@ -353,8 +353,9 @@ fn draw_sidebar_search(
         );
     }
     if scene.search_focus && scene.caret_on {
-        let caret_x =
-            text_rect.x + text.measure(scene.search, scene.scale.role(TypeRole::Body)) + 1.0;
+        let caret_x = text_rect.x
+            + text.measure(scene.search, scene.scale.role(TypeRole::Body))
+            + 1.0;
         canvas.fill_rect(
             Rect::new(caret_x, text_rect.y + 10.0, 1.5, text_rect.h - 20.0),
             t.primary,
@@ -436,7 +437,6 @@ fn draw_sidebar_nav(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     canvas.set_clip(Some(previous_clip.intersect(layout::nav_view(layout))));
     // 每组只画一张卡片：四角同一半径，左右两条边是笔直的。逐行画圆角会在
     // 行与行的交界处留下一串小缺口，整条边看起来像花瓣。
-    let card_radius = radius_all(widget::RADIUS);
     for (start, end) in nav_ranges(scene.nav) {
         let visible: Vec<Rect> = (start..end)
             .filter(|row| layout::nav_row_visible(&scene.nav[*row]))
@@ -451,6 +451,7 @@ fn draw_sidebar_nav(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             head.w,
             (tail.bottom() - head.y).max(0.0),
         );
+        let card_radius = radius_all(widget::radius(card.w, card.h));
         canvas.fill_rounded_rect(card, card_radius, t.surface_high);
         canvas.stroke_rounded_rect(
             card,
@@ -475,7 +476,7 @@ fn draw_sidebar_nav(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         widget::hover_tint(
             canvas,
             pill,
-            radius_all(widget::ROW_RADIUS),
+            radius_all(widget::radius(pill.w, pill.h)),
             t.on_surface,
             scene.pages.get(row),
             NAV_HOVER_TINT,
@@ -491,7 +492,7 @@ fn draw_sidebar_nav(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             {
                 canvas.fill_rounded_rect(
                     pill,
-                    radius_all(widget::ROW_RADIUS),
+                    radius_all(widget::radius(pill.w, pill.h)),
                     t.primary_container.fade(f64::from(alpha)),
                 );
             }
@@ -593,11 +594,15 @@ fn draw_group_header(
     );
 
     // 一级与二级菜单同一档字号：两级之间只靠缩进与箭头区分层级，不靠字号。
-    let line_h = scene.scale.line_height(scene.scale.role(TypeRole::Body), false);
+    let line_h = scene
+        .scale
+        .line_height(scene.scale.role(TypeRole::Body), false);
     let text_x = icon_rect.right() + 8.0;
     let room =
         (chevron_rect.x - crate::layout::NAV_CHEVRON_GAP - text_x).max(0.0);
-    let title_w = text.measure(group.title, scene.scale.role(TypeRole::Body)).min(room);
+    let title_w = text
+        .measure(group.title, scene.scale.role(TypeRole::Body))
+        .min(room);
     text.draw_ellipsized(
         canvas,
         group.title,
@@ -646,8 +651,12 @@ fn draw_page_item(
     let color = t.on_surface_variant.lerp(t.on_primary_container, emphasis);
     draw_page_icon(canvas, page.icon, icon_rect, color);
     // 标题 + 说明两行：说明用弱色，扫一眼就知道这一页管什么。
-    let title_h = scene.scale.line_height(scene.scale.role(TypeRole::Body), true);
-    let hint_h = scene.scale.line_height(scene.scale.role(TypeRole::BodySmall), false);
+    let title_h = scene
+        .scale
+        .line_height(scene.scale.role(TypeRole::Body), true);
+    let hint_h = scene
+        .scale
+        .line_height(scene.scale.role(TypeRole::BodySmall), false);
     let text_x = bubble.right() + crate::layout::NAV_TEXT_GAP;
     let width =
         (rect.right() - text_x - crate::layout::NAV_TEXT_INSET).max(0.0);
@@ -720,7 +729,7 @@ fn draw_rows(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     canvas.set_clip(Some(previous_clip.intersect(layout.content)));
     // 同一个 `section` 的行拼成一张连续卡片：四角同一半径，行与行之间压一条
     // 细线当分隔。
-    let edge = widget::RADIUS;
+    let edge = widget::radius(layout.sidebar.w, layout.sidebar.h);
     for (start, end) in ranges.iter().copied() {
         let head = layout::row_rect(layout, start, scene.scroll);
         let tail = layout::row_rect(layout, end - 1, scene.scroll);
@@ -867,7 +876,7 @@ fn draw_apps(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             continue;
         }
         let card = group_card(rect, rect);
-        let radii = radius_all(widget::RADIUS);
+        let radii = radius_all(widget::radius(card.w, card.h));
         canvas.fill_rounded_rect(card, radii, t.surface_high);
         canvas.stroke_rounded_rect(
             card,
@@ -988,11 +997,11 @@ fn draw_gallery(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         );
         text.draw_right(canvas, &hint, hint_rect, small, t.on_surface_variant);
     }
-    let radii = radius_all(layout::TILE_RADIUS);
     for index in 0..gallery.tiles {
         let Some(rect) = layout::tile_rect(&scene.layout, index) else {
             continue;
         };
+        let radii = radius_all(widget::radius_rect(rect));
         if let Some(thumb) = scene.thumbs.get(index) {
             canvas.draw_layer(
                 thumb,
@@ -1014,7 +1023,11 @@ fn draw_gallery(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             STYLE_LABELS.get(index),
             layout::tile_caption_rect(&scene.layout, index),
         ) {
-            let color = if active { t.primary } else { t.on_surface_variant };
+            let color = if active {
+                t.primary
+            } else {
+                t.on_surface_variant
+            };
             text.draw_centered(canvas, name, caption, small, color);
         }
         if active {
@@ -1129,7 +1142,13 @@ fn draw_picker(
         scene.shape,
         widget::ButtonVariant::Outlined,
     );
-    text.draw_centered(canvas, "取消", content, scene.scale.role(TypeRole::Body), t.primary);
+    text.draw_centered(
+        canvas,
+        "取消",
+        content,
+        scene.scale.role(TypeRole::Body),
+        t.primary,
+    );
 
     let up = widget::button_feedback(
         canvas,
@@ -1139,7 +1158,13 @@ fn draw_picker(
         widget::ButtonVariant::Outlined,
         picker.up,
     );
-    text.draw_centered(canvas, "上级目录", up, scene.scale.role(TypeRole::Body), t.primary);
+    text.draw_centered(
+        canvas,
+        "上级目录",
+        up,
+        scene.scale.role(TypeRole::Body),
+        t.primary,
+    );
 
     let hint = Rect::new(
         geom.up.right() + 12.0,
@@ -1344,7 +1369,8 @@ fn draw_password(
             true,
         );
         // 浮起标签压在描边上，先擦掉缺口再写字，描边才不会从字里穿过去。
-        let label_w = text.measure(field.label, scene.scale.role(TypeRole::BodySmall));
+        let label_w =
+            text.measure(field.label, scene.scale.role(TypeRole::BodySmall));
         widget::text_field_notch(canvas, &laid, label_w, t.surface_container);
         let label_color = if field.focused {
             t.primary
@@ -1404,7 +1430,13 @@ fn draw_password(
         widget::ButtonVariant::Outlined,
         view.actions.get(0),
     );
-    text.draw_centered(canvas, "取消", cancel, scene.scale.role(TypeRole::Body), t.primary);
+    text.draw_centered(
+        canvas,
+        "取消",
+        cancel,
+        scene.scale.role(TypeRole::Body),
+        t.primary,
+    );
 
     let submit_state = if view.busy {
         WidgetState::Disabled
@@ -1518,8 +1550,7 @@ fn draw_menu(
 ) {
     let t = scene.tokens;
     let layout = &scene.layout;
-    let geom =
-        menu_geom(layout, menu.row, scene.scroll, menu.entries.len());
+    let geom = menu_geom(layout, menu.row, scene.scroll, menu.entries.len());
     let progress = menu.progress.clamp(0.0, 1.0);
     let shift = menu_shift(layout, &geom, menu.row, scene.scroll, progress);
     let previous_clip = canvas.clip();
@@ -1588,8 +1619,7 @@ fn menu_shift(
     scroll: f32,
     progress: f32,
 ) -> f32 {
-    let anchor =
-        layout::control_rect(layout::row_rect(layout, row, scroll));
+    let anchor = layout::control_rect(layout::row_rect(layout, row, scroll));
     let travel = geom.panel.h.max(0.0);
     let sign = if geom.panel.y >= anchor.y { -1.0 } else { 1.0 };
     sign * (1.0 - progress) * travel
@@ -1683,12 +1713,12 @@ fn draw_control(
             icon::chevron(canvas, chevron, direction, chevron_color);
         }
         (Kind::Key, _) => {
-            // 键位框和侧栏搜索框是同一档输入框：满控件高、圆角固定取
-            // [`widget::FIELD_RADIUS`]。高度贴着控件区（40）而不是自缩到 32，
-            // 曲率才会和 44 高的搜索框看起来一致，而不是读成一颗胶囊。
+            // 键位框和侧栏搜索框是同一档输入框：满控件高，圆角同样由
+            // [`widget::radius`] 按控件自身宽高算出。高度贴着控件区（40）而不是
+            // 自缩到 32，曲率才会和 44 高的搜索框看起来一致，而不是读成一颗胶囊。
             let chip_rect =
                 Rect::new(rect.x, rect.center_y() - 20.0, rect.w, 40.0);
-            let radii = radius_all(widget::FIELD_RADIUS);
+            let radii = radius_all(widget::radius(chip_rect.w, chip_rect.h));
             let capturing = scene.capture == Some(index);
             let content = if capturing {
                 canvas.fill_rounded_rect(chip_rect, radii, t.primary_container);
@@ -1739,7 +1769,8 @@ fn draw_control(
                 scene.shape,
                 widget::ButtonVariant::Tonal,
             );
-            let radii = radius_all(button_rect.h * 0.5);
+            let radii =
+                radius_all(widget::radius(button_rect.w, button_rect.h));
             widget::feedback_overlay(canvas, button_rect, radii, t, feedback);
             let icon_rect =
                 Rect::new(content.x, content.center_y() - 8.0, 16.0, 16.0);

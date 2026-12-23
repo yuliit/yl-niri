@@ -18,6 +18,7 @@ pub mod geom;
 pub mod hit;
 pub mod icon;
 pub mod layer;
+pub mod material;
 pub mod motion;
 pub mod pace;
 pub mod paint;
@@ -29,6 +30,7 @@ pub use chrome::{Chrome, ChromeScene, ChromeSpec};
 pub use config::{load_bar, load_config, load_notify, load_term, palette_from};
 pub use geom::{radius_all, radius_pill, Align, Insets, Radii, Rect};
 pub use layer::{Layer, LayerCache};
+pub use material::{Material, SurfaceStyle};
 pub use motion::{
     caret_lit, caret_remaining, enter_progress, slide_rect, spatial_token,
     DrawerTransition, Easing, Feedback, FeedbackSet, FrameDriver, HoverSet,
@@ -161,9 +163,9 @@ impl Frame {
         self.driver.request();
     }
 
-    /// 尺寸变化：重建画布并请求重绘。
+    /// 尺寸变化：原地调整画布（复用已分配的像素缓冲）并请求重绘。
     pub fn resize(&mut self, width: u32, height: u32) {
-        self.canvas = Canvas::new(width, height);
+        self.canvas.resize(width, height);
         self.scratch = None;
         self.driver.request();
     }
@@ -212,19 +214,6 @@ impl Frame {
     /// 上传用的 ARGB8888 预乘缓冲。
     pub fn to_argb8888(&self) -> Vec<u8> {
         self.canvas.to_argb8888_premultiplied()
-    }
-
-    /// 取走本帧脏区，只把这一块转成预乘 ARGB8888 写进 `out`，返回可以
-    /// 直接交给 `App::commit_frame_incremental` 的区域。
-    ///
-    /// `out` 由调用方长期持有，是一份完整的整帧镜像：每帧只刷新脏区覆盖
-    /// 的像素，其余字节沿用上一帧。于是整屏逐像素换序与预乘只剩下脏区那
-    /// 几行，每帧也不必再重新分配一块整屏缓冲。返回 `None` 表示这一帧什
-    /// 么都没画，调用方可以直接跳过提交。
-    pub fn damage_argb(&mut self, out: &mut Vec<u8>) -> Option<Rect> {
-        let damage = self.canvas.take_damage()?;
-        self.canvas.to_argb8888_premultiplied_rect_into(out, damage);
-        Some(damage)
     }
 }
 

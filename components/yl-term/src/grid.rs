@@ -291,6 +291,14 @@ impl Grid {
         self.scrollback.len() + self.rows
     }
 
+    /// 丢掉全部回滚历史，屏幕内容原样保留。
+    ///
+    /// 屏幕上的行不搬进历史：清历史的意图是「把这些旧输出扔掉」，把当前
+    /// 可见的几行又塞进历史，等于清完还剩一屏。
+    pub fn clear_scrollback(&mut self) {
+        self.scrollback.clear();
+    }
+
     /// 取绝对行：`0..scrollback_len` 是历史，之后是屏幕。
     pub fn line_at(&self, index: usize) -> Option<&[Cell]> {
         match index.checked_sub(self.scrollback.len()) {

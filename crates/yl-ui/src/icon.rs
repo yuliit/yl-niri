@@ -507,10 +507,17 @@ fn fill_triangle(
 /// 折叠箭头墨迹：两条等长笔画组成的窄三角。
 pub const CHEVRON_INK: Ink = Ink::new(12.0, 12.0);
 
-pub fn chevron_dir(
+/// V 形箭头的骨架：尖端朝 `dir`。
+///
+/// `reach` 是中点到尖端、也是中点到两条腿端点的距离，`arm` 是两腿的横向
+/// 张开半径。`reach` 与 `arm` 相等时每腿与轴成 45°，整撇深浅与宽度相当；
+/// `reach` 小于 `arm` 就是一撇更宽更浅的箭头。
+fn chevron_span(
     canvas: &mut Canvas,
     rect: Rect,
     dir: (f32, f32),
+    reach: f32,
+    arm: f32,
     color: Color,
 ) {
     let g = Grid::new(rect);
@@ -521,8 +528,8 @@ pub fn chevron_dir(
         (dir.0 / length, dir.1 / length)
     };
     let (cx, cy) = g.at(12.0, 12.0);
-    let reach = g.len(4.5);
-    let arm = g.len(5.0);
+    let reach = g.len(reach);
+    let arm = g.len(arm);
     let tip = (cx + dir.0 * reach, cy + dir.1 * reach);
     let base = (cx - dir.0 * reach, cy - dir.1 * reach);
     let across = (-dir.1 * arm, dir.0 * arm);
@@ -540,6 +547,29 @@ pub fn chevron_dir(
     );
 }
 
+pub fn chevron_dir(
+    canvas: &mut Canvas,
+    rect: Rect,
+    dir: (f32, f32),
+    color: Color,
+) {
+    chevron_span(canvas, rect, dir, 4.5, 5.0, color);
+}
+
+/// 宽扁的折叠箭头：状态栏托盘入口专用。
+///
+/// 与 [`chevron_dir`] 是同一套骨架，但两腿只往后收一半。托盘箭头画在
+/// 16px 图标格里，按小箭头的比例铺开会占掉整格高度、看起来像两条长腿；
+/// 收成 Win11 那种宽扁的一撇，一眼才读得出「往下展开」。
+pub fn chevron_flat(
+    canvas: &mut Canvas,
+    rect: Rect,
+    dir: (f32, f32),
+    color: Color,
+) {
+    chevron_span(canvas, rect, dir, 2.25, 5.0, color);
+}
+
 pub fn chevron(canvas: &mut Canvas, rect: Rect, direction: f32, color: Color) {
     chevron_dir(canvas, rect, (direction.cos(), direction.sin()), color);
 }
@@ -552,11 +582,33 @@ pub fn search(canvas: &mut Canvas, rect: Rect, color: Color) {
     canvas.stroke_line(g.at(15.2, 15.2), g.at(20.5, 20.5), w, color);
 }
 
+/// 加号：笔画跨度与 [`close`] 的叉号一致（6..18）。
+///
+/// 两者都是标题栏里并排的小图标，跨度不一致时加号会显得比叉号大一圈；
+/// 收成同一档之后，同一行图标的光学大小才齐。
 pub fn plus(canvas: &mut Canvas, rect: Rect, color: Color) {
     let g = Grid::new(rect);
     let w = g.w();
-    canvas.stroke_line(g.at(12.0, 3.5), g.at(12.0, 20.5), w, color);
-    canvas.stroke_line(g.at(3.5, 12.0), g.at(20.5, 12.0), w, color);
+    canvas.stroke_line(g.at(12.0, 6.0), g.at(12.0, 18.0), w, color);
+    canvas.stroke_line(g.at(6.0, 12.0), g.at(18.0, 12.0), w, color);
+}
+
+pub fn minus(canvas: &mut Canvas, rect: Rect, color: Color) {
+    let g = Grid::new(rect);
+    canvas.stroke_line(g.at(6.0, 12.0), g.at(18.0, 12.0), g.w(), color);
+}
+
+/// 竖排三点：搜索框右端的选项入口。
+///
+/// 纵向从 6 铺到 18，与 [`plus`]、[`close`] 的笔画同高；圆点比笔画略轻，
+/// 三颗排开后的墨量才和一条竖笔相当，整条标题栏的图标看起来一样重。
+pub fn more_vertical(canvas: &mut Canvas, rect: Rect, color: Color) {
+    let g = Grid::new(rect);
+    let r = g.len(1.9);
+    for y in [6.0, 12.0, 18.0] {
+        let (cx, cy) = g.at(12.0, y);
+        canvas.fill_circle(cx, cy, r, color);
+    }
 }
 
 pub fn close(canvas: &mut Canvas, rect: Rect, color: Color) {
@@ -997,6 +1049,154 @@ pub fn record(canvas: &mut Canvas, rect: Rect, color: Color) {
     canvas.fill_circle(cx, cy, g.len(3.6), color);
 }
 
+/// 天气图标墨迹：整组共用一个方形外框。
+///
+/// 天气会换、气温会跳，但每一格都必须占同样的宽高，否则中岛会跟着左右
+/// 抖动。这组图标因此全部画在 `2..22` 的同一个方框里，互相替换时轮廓
+/// 不越界。
+pub const WEATHER_INK: Ink = Ink::new(20.0, 20.0);
+
+/// 太阳：实心圆 + 八道短线。
+///
+/// 16px 下空心圆环只剩一圈灰边，实心圆加放射线才读得出「晴」。
+fn sun_disc(
+    canvas: &mut Canvas,
+    g: &Grid,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    color: Color,
+) {
+    let (x, y) = g.at(cx, cy);
+    canvas.fill_circle(x, y, g.len(radius), color);
+    for index in 0..8 {
+        let angle = index as f32 * std::f32::consts::FRAC_PI_4;
+        let (sin, cos) = angle.sin_cos();
+        canvas.stroke_line(
+            (x + cos * g.len(radius + 1.4), y + sin * g.len(radius + 1.4)),
+            (x + cos * g.len(radius + 3.0), y + sin * g.len(radius + 3.0)),
+            g.thin(),
+            color,
+        );
+    }
+}
+
+/// 月牙：两道同心弧错开，合起来是一弯月亮。
+fn crescent(
+    canvas: &mut Canvas,
+    g: &Grid,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    color: Color,
+) {
+    let (x, y) = g.at(cx, cy);
+    canvas.stroke_arc(x, y, g.len(radius), g.w(), 63.5, 233.0, color);
+    let (ix, iy) = g.at(cx + radius * 0.31, cy);
+    canvas.stroke_arc(ix, iy, g.len(radius * 0.9), g.w(), 84.0, 192.0, color);
+}
+
+/// 云：三个实心圆叠一条圆角底边，底边压平才不会像个雪人。
+fn cloud(canvas: &mut Canvas, g: &Grid, dy: f32, color: Color) {
+    canvas.fill_rounded_rect(
+        g.rect(3.5, 12.5 + dy, 17.0, 5.5),
+        radius_all(g.len(2.6)),
+        color,
+    );
+    let (lx, ly) = g.at(8.0, 12.5 + dy);
+    canvas.fill_circle(lx, ly, g.len(3.2), color);
+    let (mx, my) = g.at(13.5, 10.5 + dy);
+    canvas.fill_circle(mx, my, g.len(4.4), color);
+    let (rx, ry) = g.at(17.5, 12.5 + dy);
+    canvas.fill_circle(rx, ry, g.len(2.8), color);
+}
+
+/// 晴：白天一颗太阳，夜里一弯月牙。
+pub fn weather_clear(
+    canvas: &mut Canvas,
+    rect: Rect,
+    night: bool,
+    color: Color,
+) {
+    let g = Grid::new(rect);
+    match night {
+        true => crescent(canvas, &g, 13.0, 12.0, 8.0, color),
+        false => sun_disc(canvas, &g, 12.0, 12.0, 5.0, color),
+    }
+}
+
+/// 多云：一角太阳（或月牙）加一朵云，云压在右下。
+pub fn weather_partly(
+    canvas: &mut Canvas,
+    rect: Rect,
+    night: bool,
+    color: Color,
+) {
+    let g = Grid::new(rect);
+    match night {
+        true => crescent(canvas, &g, 8.0, 8.0, 4.6, color),
+        false => sun_disc(canvas, &g, 7.6, 7.8, 3.2, color),
+    }
+    cloud(canvas, &g, 0.0, color);
+}
+
+/// 阴：只有一朵云。
+pub fn weather_cloudy(canvas: &mut Canvas, rect: Rect, color: Color) {
+    let g = Grid::new(rect);
+    cloud(canvas, &g, 0.5, color);
+}
+
+/// 雨：云往下掉三道斜雨。
+pub fn weather_rain(canvas: &mut Canvas, rect: Rect, color: Color) {
+    let g = Grid::new(rect);
+    cloud(canvas, &g, -1.5, color);
+    for x in [8.0_f32, 12.0, 16.0] {
+        canvas.stroke_line(g.at(x, 17.5), g.at(x - 1.0, 21.0), g.thin(), color);
+    }
+}
+
+/// 雪：云下三颗小圆点。
+///
+/// 16px 下雪花的六角星只剩一团灰，圆点反而更清楚是「落下来的东西」；
+/// 与雨的斜线一比，雪和雨立刻能分开。
+pub fn weather_snow(canvas: &mut Canvas, rect: Rect, color: Color) {
+    let g = Grid::new(rect);
+    cloud(canvas, &g, -1.5, color);
+    for (x, y) in [(8.0_f32, 19.4_f32), (12.0, 21.0), (16.0, 19.4)] {
+        let (dx, dy) = g.at(x, y);
+        canvas.fill_circle(dx, dy, g.len(1.3), color);
+    }
+}
+
+/// 雷雨：云下压一道折线闪电。
+pub fn weather_thunder(canvas: &mut Canvas, rect: Rect, color: Color) {
+    let g = Grid::new(rect);
+    cloud(canvas, &g, -2.0, color);
+    polyline(
+        canvas,
+        &g,
+        &[(13.6, 15.0), (9.4, 19.2), (12.2, 19.2), (10.2, 22.0)],
+        g.w() * 1.2,
+        color,
+    );
+}
+
+/// 雾：三条长短不一的横杠，中间那条错开一点。
+pub fn weather_fog(canvas: &mut Canvas, rect: Rect, color: Color) {
+    let g = Grid::new(rect);
+    for (x, y, w) in [
+        (3.0_f32, 7.0_f32, 17.5_f32),
+        (5.0, 12.0, 15.5),
+        (3.0, 17.0, 17.5),
+    ] {
+        canvas.fill_rounded_rect(
+            g.rect(x, y, w, 2.4),
+            radius_all(g.len(1.2)),
+            color,
+        );
+    }
+}
+
 /// 套件组件的内置图标：按名字画一个，返回是否命中。
 ///
 /// 名字由 [`yl_core::icons::builtin`] 给出，与图标主题无关。状态栏窗口胶囊和
@@ -1136,6 +1336,30 @@ mod tests {
         // 用户会以为是同一个东西。这条测试钉住两者的轮廓差异。
         let diff = glyph_diff(quick_toggle, panel_tiles);
         assert!(diff > 64, "两个图标只差 {diff} 个像素，远看会认错");
+    }
+
+    #[test]
+    fn flat_chevron_is_wider_than_it_is_deep() {
+        // 托盘箭头是宽扁的一撇：高度明显小于宽度，和小箭头那种接近方形的
+        // 折叠箭头区分开。
+        let (x0, y0, x1, y1) =
+            painted_box(|c, r, col| chevron_flat(c, r, (0.0, 1.0), col));
+        let (w, h) = (x1 - x0, y1 - y0);
+        assert!(w > h * 1.4, "宽 {w}、高 {h}，不像宽扁箭头");
+    }
+
+    #[test]
+    fn flat_chevron_is_shallower_than_the_standard_one() {
+        // 同一个矩形里，扁平版的两条腿只往后收一半，深度要明显更浅。
+        let (_, sy0, _, sy1) =
+            painted_box(|c, r, col| chevron_dir(c, r, (0.0, 1.0), col));
+        let (_, fy0, _, fy1) =
+            painted_box(|c, r, col| chevron_flat(c, r, (0.0, 1.0), col));
+        let (standard, flat) = (sy1 - sy0, fy1 - fy0);
+        assert!(
+            flat < standard * 0.8,
+            "扁平版高 {flat}、标准版高 {standard}，没看出收窄"
+        );
     }
 
     #[test]

@@ -20,13 +20,11 @@ use yl_ipc::{Component, ComponentRequest};
 use yl_ui::pace;
 use yl_ui::{
     chrome, icon, load_config, load_term, radius_all, text_engine_for, widget,
-    Canvas, Chrome, ChromeScene, ChromeSpec, Color, FeedbackSet, Frame,
-    FrameUpload, Insets, MotionSpec, Rect, Shape, Spacing, TextEngine, Tokens,
-    TypeRole, TypeScale,
+    Canvas, Chrome, ChromeScene, ChromeSpec, Color, Feedback, FeedbackSet,
+    Frame, FrameUpload, Insets, MotionSpec, Rect, Shape, Spacing, TextEngine,
+    Tokens, TypeRole, TypeScale,
 };
-use yl_wayland::{
-    App, Event, InputEvent, PointerButton, SurfaceId,
-};
+use yl_wayland::{App, Event, InputEvent, PointerButton, SurfaceId};
 
 use crate::clipboard;
 use crate::input::{self, Modifiers};
@@ -47,6 +45,30 @@ const WHEEL_LINES: usize = 3;
 const STRIP_H: f32 = layout::TAB_H + 8.0;
 /// 标签条右侧距窗口边缘的留白。
 const STRIP_END_PAD: f32 = 12.0;
+
+/// 右键菜单里的动作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuAction {
+    Copy,
+    Paste,
+    SelectAll,
+    Clear,
+}
+
+/// 菜单项：文案与动作一一对应，顺序就是显示顺序。
+const MENU_ITEMS: [(&str, MenuAction); 4] = [
+    ("复制", MenuAction::Copy),
+    ("粘贴", MenuAction::Paste),
+    ("全选", MenuAction::SelectAll),
+    ("清屏", MenuAction::Clear),
+];
+
+/// 打开中的右键菜单：几何 + 指针停在哪一项。
+struct MenuState {
+    geom: layout::Menu,
+    /// 指针停在第几项上；`None` 表示指针不在任何一项上。
+    hover: Option<usize>,
+}
 
 /// 一个窗格：一个 PTY 子进程 + 它自己的屏幕模型与视图。
 ///
@@ -207,6 +229,8 @@ struct Term {
     strip: Strip,
     /// 指针最后停留的位置，用于判断滚轮作用于哪个窗格。
     pointer: Option<(f32, f32)>,
+    /// 打开中的右键菜单；`None` 表示没开。
+    menu: Option<MenuState>,
     /// 布局需要重算（标签或窗格数量变化时置位）。
     relayout_needed: bool,
     quit: bool,
@@ -225,8 +249,11 @@ impl Term {
         args: Vec<String>,
     ) -> Result<Self, String> {
         let palette = Palette::from(&file.colors, file.opacity);
-        let tokens = Tokens::from_term(&file.colors);
         let config = load_config();
+        // 终端有自己的「不透明度」旋钮，整窗底色就照它来：壁纸从窗口底下
+        // 透出来，与全局透明度各管各的，不互相打架。
+        let tokens =
+            Tokens::from_term(&file.colors).with_window_alpha(file.opacity);
         // 外壳（标题栏、标签条、关闭按钮）跟随全桌面字号基准；终端网格自己
         // 的字号只影响终端内容，不参与 UI 字号阶梯。
         let scale = TypeScale::from_base(config.bar.font_size);
@@ -258,6 +285,7 @@ impl Term {
             rects: Vec::new(),
             strip: Strip::default(),
             pointer: None,
+            menu: None,
             relayout_needed: true,
             quit: false,
             next_id: 2,
@@ -268,10 +296,12 @@ impl Term {
     }
 
     fn reload(&mut self) {
+        let config = load_config();
         self.file = load_term();
         self.palette = Palette::from(&self.file.colors, self.file.opacity);
-        self.tokens = Tokens::from_term(&self.file.colors);
-        self.scale = TypeScale::from_base(load_config().bar.font_size);
+        self.tokens = Tokens::from_term(&self.file.colors)
+            .with_window_alpha(self.file.opacity);
+        self.scale = TypeScale::from_base(config.bar.font_size);
         self.relayout_needed = true;
     }
 
@@ -633,6 +663,13 @@ impl Term {
         if !pressed {
             return false;
         }
+        // 菜单开着时按键先收菜单：Esc 只用来收起（不送进 shell），其它键收完
+        // 照常处理，免得「已经开始打字了、菜单还挂在屏幕上」。
+        if self.menu.take().is_some()
+            && keymap::named(code) == Some(NamedKey::Escape)
+        {
+            return true;
+        }
         if self.mods.ctrl && keymap::named(code) == Some(NamedKey::Tab) {
             let delta = if self.mods.shift { -1 } else { 1 };
             return self.switch_tab(delta);
@@ -698,6 +735,66 @@ impl Term {
         }
     }
 
+    /// 菜单项此刻是否可点：没有选区时「复制」点了也没内容，画成灰的更诚实。
+    fn menu_enabled(&self, action: MenuAction) -> bool {
+        match action {
+            MenuAction::Copy => self
+                .focused_pane()
+                .map(|pane| pane.view.selection.is_some())
+                .unwrap_or(false),
+            _ => true,
+        }
+    }
+
+    fn run_menu(&mut self, action: MenuAction) {
+        if !self.menu_enabled(action) {
+            return;
+        }
+        match action {
+            MenuAction::Copy => self.copy_selection(),
+            MenuAction::Paste => self.paste(),
+            MenuAction::SelectAll => self.select_all(),
+            MenuAction::Clear => self.clear_screen(),
+        }
+    }
+
+    /// 全选：从最早一行选到最后一行的末尾。
+    ///
+    /// 选区用绝对行号，所以历史区也一并选中；真按 `Ctrl+C` 时会得到整屏文本，
+    /// 与在别的终端里「三击」的效果一致。
+    fn select_all(&mut self) {
+        let Some(pane) = self.focused_pane_mut() else {
+            return;
+        };
+        let lines = pane.parser.grid().absolute_len();
+        if lines == 0 {
+            return;
+        }
+        let cols = pane.parser.grid().cols();
+        pane.view.selection = Some(Selection::new(
+            Point::new(0, 0),
+            Point::new(lines - 1, cols),
+        ));
+    }
+
+    /// 清屏：丢掉滚动历史，再让 shell 自己把屏幕擦干净。
+    ///
+    /// 只清本地历史的话，屏幕上已经显示的内容不会动——用户点「清屏」看到的
+    /// 画面一模一样，自然觉得没反应。所以清完历史还要往 PTY 写一个 FF（即
+    /// `Ctrl+L`）：zsh/bash 的 zle 收到它会清屏并重绘提示符，`vim`、`less`
+    /// 这类全屏程序收到它会重绘，和真实终端的「清屏」是同一套做法。
+    fn clear_screen(&mut self) {
+        let Some(pane) = self.focused_pane_mut() else {
+            return;
+        };
+        pane.parser.grid_mut().clear_scrollback();
+        pane.view.scroll = 0;
+        // 选区是按绝对行号记的，历史一清行号就全变了，留着会选到乱七八糟的
+        // 内容，顺手一起收掉。
+        pane.view.selection = None;
+        pane.pty.write(b"\x0c");
+    }
+
     /// 像素坐标落在哪个窗格里。
     fn pane_at(&self, x: f32, y: f32) -> Option<u64> {
         self.rects
@@ -735,7 +832,7 @@ impl Term {
         self.chrome(bounds).hits_drag(x, y)
     }
 
-    /// 指针按下：先看关闭按钮与标签条，落空才进正文开始选区。
+    /// 指针按下：先看右键菜单，再看关闭按钮与标签条，落空才进正文开始选区。
     fn on_press(
         &mut self,
         button: PointerButton,
@@ -744,10 +841,31 @@ impl Term {
         bounds: Rect,
         renderer: &Renderer,
     ) -> bool {
+        self.pointer = Some((x, y));
+        if button == PointerButton::Right {
+            // 右键先把焦点落到指针下的窗格，随后的复制 / 粘贴才作用在它上面。
+            if let Some(id) = self.pane_at(x, y) {
+                self.focus_pane(id);
+            }
+            self.menu = Some(MenuState {
+                geom: layout::menu(bounds, (x, y), MENU_ITEMS.len()),
+                hover: None,
+            });
+            return true;
+        }
         if button != PointerButton::Left {
             return false;
         }
-        self.pointer = Some((x, y));
+        // 菜单开着时，左键先归菜单：点中某项就执行，点在别处只收起。
+        // 收起之后不再往下传，避免「关掉菜单顺手把正文的选区也清了」。
+        if let Some(open) = self.menu.take() {
+            if let Some(index) = layout::menu_at(&open.geom, x, y) {
+                if let Some((_, action)) = MENU_ITEMS.get(index) {
+                    self.run_menu(*action);
+                }
+            }
+            return true;
+        }
         if self.chrome(bounds).hits_close(x, y) {
             self.press_close = true;
             self.quit = true;
@@ -805,6 +923,16 @@ impl Term {
     ) -> bool {
         self.pointer = Some((x, y));
         let mut dirty = false;
+        // 菜单开着时，指针只用来高亮菜单项；底下的标签条与选区都不参与，
+        // 否则从菜单上划过会在正文里拉出一条选区。
+        if let Some(open) = self.menu.as_mut() {
+            let hover = layout::menu_at(&open.geom, x, y);
+            if hover != open.hover {
+                open.hover = hover;
+                dirty = true;
+            }
+            return dirty;
+        }
         let close = self.chrome(bounds).hits_close(x, y);
         if close != self.hover_close {
             self.hover_close = close;
@@ -884,6 +1012,8 @@ impl Term {
     }
 
     /// 指针离开窗口：所有悬停态立刻归零，避免留下一个「一直亮着」的按钮。
+    ///
+    /// 右键菜单也一并收起：指针已经不在窗口里，菜单既点不到也看不该继续占位。
     fn reset_feedback(&mut self) {
         self.hover = None;
         self.press = None;
@@ -891,6 +1021,7 @@ impl Term {
         self.press_close = false;
         self.anchor = None;
         self.pointer = None;
+        self.menu = None;
     }
 
     /// 画一整帧：铺底 → 各窗格内容 → 窗格边框 → 标签条 → 标题栏。
@@ -928,8 +1059,8 @@ impl Term {
         }
         canvas.set_clip(None);
 
-        let radii = radius_all(yl_ui::widget::RADIUS);
         for (id, rect) in &rects {
+            let radii = radius_all(yl_ui::widget::radius(rect.w, rect.h));
             let color = if focus == Some(*id) {
                 self.tokens.primary.with_alpha(0.55)
             } else {
@@ -955,6 +1086,53 @@ impl Term {
                 scale: &self.scale,
             },
         );
+
+        self.draw_menu(canvas, text);
+    }
+
+    /// 右键菜单：投影 + 卡片 + 一列菜单项，悬停项叠一层状态色。
+    fn draw_menu(&self, canvas: &mut Canvas, text: &mut TextEngine) {
+        let Some(open) = self.menu.as_ref() else {
+            return;
+        };
+        let card = open.geom.card;
+        // 菜单项都落在卡片内，高亮用圆角矩形，不会漏到正文上；这里不裁卡片，
+        // 让 menu_surface 的投影能正常铺到卡片外，浮层才有层次。
+        widget::menu_surface(canvas, card, &self.tokens, &self.shape);
+        for (index, (label, action)) in MENU_ITEMS.iter().enumerate() {
+            let Some(rect) = open.geom.items.get(index).copied() else {
+                continue;
+            };
+            let enabled = self.menu_enabled(*action);
+            if enabled && open.hover == Some(index) {
+                let radii = radius_all(widget::radius(rect.w, rect.h));
+                widget::feedback_overlay(
+                    canvas,
+                    rect,
+                    radii,
+                    &self.tokens,
+                    Feedback::HOVER,
+                );
+            }
+            let color = if enabled {
+                self.tokens.on_surface
+            } else {
+                self.tokens.on_surface.fade(0.38)
+            };
+            let label_rect = Rect::new(
+                rect.x + 12.0,
+                rect.y,
+                (rect.w - 24.0).max(0.0),
+                rect.h,
+            );
+            text.draw_ellipsized(
+                canvas,
+                label,
+                label_rect,
+                self.scale.role(TypeRole::Body),
+                color,
+            );
+        }
     }
 
     /// 标签条：每个标签一块胶囊，右侧一排图标按钮。
@@ -983,9 +1161,7 @@ impl Term {
             }
             let close = strip.closes.get(index).copied().unwrap_or_default();
             let active = index == self.active;
-            let radii = radius_all(
-                (rect.h * 0.5).clamp(4.0, yl_ui::widget::RADIUS),
-            );
+            let radii = radius_all(yl_ui::widget::radius(rect.w, rect.h));
             if active {
                 canvas.fill_rounded_rect(
                     rect,
@@ -1160,7 +1336,11 @@ fn main_loop() -> Result<(), String> {
 
     loop {
         if surface.is_none() {
-            surface = Some(app.open_app_window("yl-term", "终端", sizing.initial())?);
+            surface = Some(app.open_app_window(
+                "yl-term",
+                "终端",
+                sizing.initial(),
+            )?);
         }
 
         let now = Instant::now();
@@ -1209,6 +1389,7 @@ fn main_loop() -> Result<(), String> {
                 }
                 ComponentRequest::Show { .. }
                 | ComponentRequest::ShowAnchored { .. }
+                | ComponentRequest::Attach { .. }
                 | ComponentRequest::Ping => {}
             }
         }
@@ -1352,16 +1533,18 @@ fn main_loop() -> Result<(), String> {
         let Some(id) = surface else {
             continue;
         };
-        // 只把真正变化的那一块转成预乘像素，并且只写脏区覆盖的行。
-        let area = upload.update(&frame.canvas);
+        // 只把真正变化的那几行转成预乘像素，直接写进共享内存。
+        let area = upload.dirty(&frame.canvas);
         committed = area.is_some();
         if let Some(area) = area {
-            app.commit_frame_incremental(
+            app.commit_frame_direct(
                 id,
-                upload.pixels(),
                 width,
                 height,
                 area.to_area(),
+                |dst, stride, full| {
+                    upload.paint(&frame.canvas, dst, stride, area, full);
+                },
             )
             .map_err(|error| error.to_string())?;
         }
@@ -1396,6 +1579,15 @@ mod tests {
         assert_eq!(state.active, 0);
         assert_eq!(state.tabs[0].panes.len(), 1);
         assert_eq!(state.tabs[0].focus, state.tabs[0].panes[0].id);
+    }
+
+    #[test]
+    fn window_backdrop_follows_the_terminal_opacity() {
+        let state = term();
+        let expected = (state.file.opacity * 255.0).round() as u8;
+        // 整窗底色必须带上终端自己的透明度，否则壁纸透不过来。
+        assert_eq!(state.tokens.window.a, expected);
+        assert_eq!(state.tokens.window_alpha, f64::from(expected) / 255.0);
     }
 
     #[test]
@@ -1677,5 +1869,83 @@ mod tests {
             assert!(!seen.contains(&index));
             seen.push(index);
         }
+    }
+
+    #[test]
+    fn right_click_opens_a_menu_and_select_all_fills_the_selection() {
+        let mut state = term();
+        let (_, renderer) = lay_out(&mut state);
+        let bounds = window();
+        let pane = state.rects[0].1;
+        let (x, y) = (pane.center_x(), pane.center_y());
+        assert!(state.on_press(PointerButton::Right, x, y, bounds, &renderer));
+        let open = state.menu.as_ref().expect("右键应弹出菜单");
+        assert_eq!(open.geom.items.len(), MENU_ITEMS.len());
+        // 没有选区时「复制」是灰的，其余项都能点。
+        assert!(!state.menu_enabled(MenuAction::Copy));
+        assert!(state.menu_enabled(MenuAction::Paste));
+        // 指针移到「全选」那一项上会高亮它。
+        let item = open.geom.items[2];
+        let (ix, iy) = (item.center_x(), item.center_y());
+        assert!(state.on_motion(ix, iy, bounds, &renderer));
+        assert_eq!(state.menu.as_ref().unwrap().hover, Some(2));
+        // 左键点下去：菜单收起，整屏被选中，复制随之变可用。
+        assert!(state.on_press(PointerButton::Left, ix, iy, bounds, &renderer));
+        assert!(state.menu.is_none());
+        let pane = state.focused_pane().expect("窗格丢了");
+        let selection = pane.view.selection.expect("全选应有选区");
+        let (start, _) = selection.ordered();
+        assert_eq!(start, Point::new(0, 0));
+        assert!(state.menu_enabled(MenuAction::Copy));
+    }
+
+    #[test]
+    fn clicking_outside_the_menu_only_closes_it() {
+        let mut state = term();
+        let (_, renderer) = lay_out(&mut state);
+        let bounds = window();
+        let pane = state.rects[0].1;
+        let (x, y) = (pane.center_x(), pane.center_y());
+        state.on_press(PointerButton::Right, x, y, bounds, &renderer);
+        let card = state.menu.as_ref().unwrap().geom.card;
+        // 卡片外侧的空白处点一下：只收菜单，不再落到正文上。
+        let outside = (card.x - 4.0, card.y - 4.0);
+        assert!(state.on_press(
+            PointerButton::Left,
+            outside.0,
+            outside.1,
+            bounds,
+            &renderer
+        ));
+        assert!(state.menu.is_none());
+        assert!(state.anchor.is_none(), "收起菜单不该顺带开始选区");
+    }
+
+    #[test]
+    fn clearing_the_screen_drops_the_history_and_the_selection() {
+        let mut state = term();
+        let _ = lay_out(&mut state);
+        let id = state.tabs[0].panes[0].id;
+        {
+            let pane = state.tabs[0].pane_mut(id).expect("窗格丢了");
+            let text: String =
+                (0..80).map(|i| format!("line {i}\r\n")).collect();
+            assert!(pane.feed(text.as_bytes()));
+            pane.view.scroll = 2;
+        }
+        assert!(
+            state.tabs[0].panes[0].parser.grid().scrollback_len() > 0,
+            "先得把内容推进历史，才谈得上清"
+        );
+        state.select_all();
+        assert!(state.menu_enabled(MenuAction::Copy));
+
+        state.clear_screen();
+
+        let pane = &state.tabs[0].panes[0];
+        assert_eq!(pane.parser.grid().scrollback_len(), 0);
+        assert_eq!(pane.view.scroll, 0, "清屏后视图应回到底部");
+        assert!(pane.view.selection.is_none(), "历史清掉后选区行号失效");
+        assert!(!state.menu_enabled(MenuAction::Copy));
     }
 }

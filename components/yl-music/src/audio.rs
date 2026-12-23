@@ -40,31 +40,7 @@ impl Output {
     /// 参数按交错 f32 约定，`rate` 与 `channels` 来自 [`crate::wav::Pcm`]。
     pub fn start(&mut self, rate: u32, channels: u16) -> Result<(), String> {
         self.stop();
-        let rate = rate.max(1).to_string();
-        let channels = channels.max(1).to_string();
-
-        let attempts: [(&str, Vec<String>); 2] = [
-            (
-                "pw-cat",
-                vec![
-                    String::from("--playback"),
-                    String::from("--raw"),
-                    String::from("--format=f32"),
-                    format!("--rate={rate}"),
-                    format!("--channels={channels}"),
-                    String::from("-"),
-                ],
-            ),
-            (
-                "paplay",
-                vec![
-                    String::from("--raw"),
-                    String::from("--format=float32le"),
-                    format!("--rate={rate}"),
-                    format!("--channels={channels}"),
-                ],
-            ),
-        ];
+        let attempts = yl_core::audio::raw_pcm_players(rate, channels);
 
         let mut last_error = String::from("没有可用的音频输出程序");
         for (program, args) in attempts {
@@ -171,8 +147,6 @@ fn pcm_bytes(samples: &[f32]) -> Vec<u8> {
     }
     bytes
 }
-
-/// 起播失败的诊断信息；`run` 的报错路径用它统一措辞。
 
 #[cfg(test)]
 mod tests {

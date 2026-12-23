@@ -247,12 +247,7 @@ pub fn slider_rects(layout: &Layout) -> Vec<(Slider, Rect)> {
 /// 交给统一滑杆原语的矩形是 32px 高的控件区，原语在里面居中画 16px 轨道、
 /// 上下各探出 6px 的竖条滑块，点哪滑到哪的换算也按同一个矩形算。
 pub fn slider_track(row: Rect) -> Rect {
-    Rect::new(
-        row.x,
-        row.bottom() - SLIDER_TRACK_H,
-        row.w,
-        SLIDER_TRACK_H,
-    )
+    Rect::new(row.x, row.bottom() - SLIDER_TRACK_H, row.w, SLIDER_TRACK_H)
 }
 
 /// 某个滑块自己的轨道矩形，拖动时按它换算横向位置。
@@ -268,8 +263,7 @@ pub fn toggle_rects(layout: &Layout) -> Vec<(Button, Rect)> {
     let mut out = Vec::with_capacity(Button::TOGGLES.len());
     let gap = 8.0;
     let width = ((layout.panel.w - PANEL_PAD * 2.0 - gap) / 2.0).max(0.0);
-    let y =
-        sliders_top(layout) + SLIDER_ROW_H * SLIDERS.len() as f32 + 8.0;
+    let y = sliders_top(layout) + SLIDER_ROW_H * SLIDERS.len() as f32 + 8.0;
     let mut x = layout.panel.x + PANEL_PAD;
     for button in Button::TOGGLES {
         out.push((button, Rect::new(x, y, width, TOGGLE_H)));
@@ -296,7 +290,10 @@ pub fn slider_at(layout: &Layout, x: f32, y: f32) -> Option<(Slider, f32)> {
         .into_iter()
         .find(|(_, row)| row.contains(x, y))
         .map(|(slider, row)| {
-            (slider, ratio_to_value(hit::hit_slider_value(slider_track(row), x)))
+            (
+                slider,
+                ratio_to_value(hit::hit_slider_value(slider_track(row), x)),
+            )
         })
 }
 

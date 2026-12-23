@@ -27,6 +27,7 @@ niri-ipc = "=26.4.0"
 yl-core = { path = "crates/yl-core" }
 yl-ipc = { path = "crates/yl-ipc" }
 yl-ui = { path = "crates/yl-ui" }
+yl-app = { path = "crates/yl-app" }
 yl-wayland = { path = "crates/yl-wayland" }
 yl-dbus = { path = "crates/yl-dbus" }
 

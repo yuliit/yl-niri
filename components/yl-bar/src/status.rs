@@ -302,5 +302,4 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].kind, TrayKind::Audio);
     }
-
 }

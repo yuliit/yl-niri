@@ -43,6 +43,16 @@ pub const CHIP_H: f32 = 28.0;
 pub const CLOSE_SIZE: f32 = yl_ui::chrome::CLOSE_SIZE;
 /// 标题至少要留出的宽度。
 pub const TITLE_MIN_W: f32 = 110.0;
+/// 标题栏搜索框高度：取文件管理器搜索框与确认框输入行的同一档。
+///
+/// 圆角是全桌面共用的那一档，框越矮曲率看起来越圆：同样的半径放在更矮的
+/// 框里会明显「圆一圈」。高度对齐之后，任务管理器、文件管理器、设置页的
+/// 输入框拐角在视觉上才完全重合。
+pub const SEARCH_H: f32 = 40.0;
+/// 搜索框期望宽度。
+pub const SEARCH_W: f32 = 200.0;
+/// 搜索框最窄宽度：再窄就读不出自己输了什么，不如整块让给标题。
+pub const SEARCH_MIN_W: f32 = 96.0;
 /// 各列固定宽度；名称列吃掉剩余空间。
 pub const COL_STATE_W: f32 = 52.0;
 pub const COL_MEM_W: f32 = 88.0;
@@ -82,6 +92,8 @@ pub struct ServiceColumns {
 pub struct Layout {
     pub toolbar: Rect,
     pub title: Rect,
+    /// 标题栏里的搜索框；窗口太窄时宽度为 0，整块让给标题。
+    pub search: Rect,
     /// 排序分段控件的轨道。
     pub sort_ctrl: Rect,
     /// 排序分段控件的四段，从左到右。
@@ -116,15 +128,18 @@ pub fn compute(width: f32, height: f32, chip_count: usize) -> Layout {
     );
 
     let (sort_ctrl, sort_items) = sort_control(close, chip_count);
-    let title_right = if chip_count == 0 {
+    // 搜索框贴住排序控件左侧，标题让出它的位置：三者从左到右是
+    // 「标题 · 搜索框 · 排序分段控件 · 关闭键」。
+    let search_right = if chip_count == 0 {
         close.x - GAP
     } else {
         sort_ctrl.x - GAP
     };
+    let search = search_rect(search_right);
     let title = Rect::new(
         CHROME_PAD,
         0.0,
-        (title_right - CHROME_PAD).max(0.0),
+        (search.x - GAP - CHROME_PAD).max(0.0),
         TOOLBAR_H,
     );
 
@@ -147,6 +162,7 @@ pub fn compute(width: f32, height: f32, chip_count: usize) -> Layout {
     Layout {
         toolbar,
         title,
+        search,
         sort_ctrl,
         sort_items,
         close,
@@ -182,6 +198,30 @@ fn metric_cards(band: Rect) -> Vec<Rect> {
             )
         })
         .collect()
+}
+
+/// 搜索框矩形：右边缘贴住排序控件，宽度按可用空间收缩。
+///
+/// 可用空间要先扣掉标题的最小宽度：标题是窗口身份，不能被搜索框挤没。
+/// 挤到 [`SEARCH_MIN_W`] 以下时整块让给标题，宁可不显示搜索框，
+/// 也不留一条读不出内容的窄缝。
+fn search_rect(right: f32) -> Rect {
+    let available = (right - CHROME_PAD - TITLE_MIN_W - GAP).max(0.0);
+    let w = available.min(SEARCH_W);
+    if w < SEARCH_MIN_W {
+        return Rect::new(
+            right,
+            (TOOLBAR_H - SEARCH_H).max(0.0) * 0.5,
+            0.0,
+            0.0,
+        );
+    }
+    Rect::new(
+        right - w,
+        (TOOLBAR_H - SEARCH_H).max(0.0) * 0.5,
+        w,
+        SEARCH_H.min(TOOLBAR_H),
+    )
 }
 
 /// 分段控件外框与两段矩形；命中测试与绘制共用。
@@ -227,8 +267,7 @@ fn chip_width(close: Rect, chip_count: usize) -> f32 {
         return CHIP_W;
     }
     // 段之间不留缝，宽度只扣掉「贴关闭键」与「贴标题」两道 GAP。
-    let available =
-        (close.x - GAP * 2.0 - PAD - TITLE_MIN_W).max(0.0);
+    let available = (close.x - GAP * 2.0 - PAD - TITLE_MIN_W).max(0.0);
     (available / chip_count as f32)
         .clamp(CHIP_MIN_W, CHIP_W)
         .min(CHIP_W)
@@ -308,17 +347,28 @@ pub fn close_at(layout: &Layout, x: f32, y: f32) -> bool {
     chrome::hits_close(layout.close, x, y)
 }
 
-/// 命中排序分段控件。
-pub fn sort_at(layout: &Layout, x: f32, y: f32) -> Option<usize> {
-    layout.sort_items.iter().position(|rect| rect.contains(x, y))
+/// 命中标题栏的搜索框；窗口太窄、搜索框被让给标题时恒为 `false`。
+pub fn search_at(layout: &Layout, x: f32, y: f32) -> bool {
+    layout.search.w > 0.0 && layout.search.contains(x, y)
 }
 
-/// 工具栏空白处是否是拖动把手：工具栏内，且不在关闭按钮与排序控件上。
+/// 命中排序分段控件。
+pub fn sort_at(layout: &Layout, x: f32, y: f32) -> Option<usize> {
+    layout
+        .sort_items
+        .iter()
+        .position(|rect| rect.contains(x, y))
+}
+
+/// 工具栏空白处是否是拖动把手：工具栏内，且不在关闭按钮、搜索框与排序
+/// 控件上。
 ///
-/// 标题与指标数字只是文字，不响应点击，因此页头大部分都能拖动。
+/// 标题与指标数字只是文字，不响应点击，因此页头大部分都能拖动；搜索框要
+/// 接受点击聚焦，落在它上面不能变成拖窗口。
 pub fn title_at(layout: &Layout, x: f32, y: f32) -> bool {
     layout.toolbar.contains(x, y)
         && !close_at(layout, x, y)
+        && !search_at(layout, x, y)
         && sort_at(layout, x, y).is_none()
 }
 
@@ -499,10 +549,35 @@ mod tests {
     }
 
     #[test]
-    fn no_sort_segments_leaves_title_full_width() {
+    fn no_sort_segments_leaves_room_for_title_and_search() {
         let layout = compute(1000.0, 640.0, 0);
         assert!(layout.sort_items.is_empty());
-        assert_eq!(layout.title.right(), layout.close.x - GAP);
+        // 没有排序分段时，搜索框直接贴住关闭键，标题让出搜索框的位置。
+        assert_eq!(layout.search.right(), layout.close.x - GAP);
+        assert_eq!(layout.title.right(), layout.search.x - GAP);
+        assert_eq!(layout.search.w, SEARCH_W);
+    }
+
+    #[test]
+    fn search_box_shares_the_toolbar_with_title_and_chips() {
+        let layout = compute(1000.0, 640.0, 4);
+        // 从左到右：标题、搜索框、排序分段、关闭键，四块互不重叠。
+        assert!(layout.title.right() <= layout.search.x);
+        assert!(layout.search.right() <= layout.sort_ctrl.x);
+        assert!(layout.search.w >= SEARCH_MIN_W);
+        // 搜索框上按下是聚焦输入，不能当成拖窗口。
+        let (sx, sy) = layout.search.center();
+        assert!(search_at(&layout, sx, sy));
+        assert!(!title_at(&layout, sx, sy));
+    }
+
+    #[test]
+    fn narrow_window_drops_search_before_squeezing_the_title() {
+        // 窗口窄到放不下「标题 + 搜索框」时，搜索框整块让给标题。
+        let layout = compute(420.0, 480.0, 4);
+        assert_eq!(layout.search.w, 0.0);
+        assert!(layout.title.w > 0.0);
+        assert!(layout.title.right() <= layout.sort_ctrl.x);
     }
 
     #[test]
