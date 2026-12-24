@@ -26,6 +26,8 @@ use crate::weather::{Condition, Report};
 
 /// 状态图标的墨迹高度：一排图标都按这个值统一。
 const GLYPH_HEIGHT: f32 = 13.0;
+/// 输入法指示的字号：汉字墨迹高度约等于字号，取图标墨迹高度即可与一排图标同高。
+const IME_LABEL: f32 = GLYPH_HEIGHT;
 /// 窗口胶囊里应用图标的边长；胶囊横截尺寸不够时再等比收一点。
 pub const WINDOW_ICON: f32 = 18.0;
 /// 电池图标与百分比之间的间距。
@@ -624,7 +626,7 @@ fn draw_tray(
                     canvas,
                     label,
                     *rect,
-                    GLYPH_HEIGHT * 0.9,
+                    IME_LABEL,
                     ink_color,
                 );
             }
@@ -1329,6 +1331,50 @@ mod tests {
         draw(&mut hovered, &bar, &state);
         let after = hovered.canvas.pixel(probe.0 as u32, probe.1 as u32);
         assert_ne!(before, after, "悬停托盘图标必须画出高亮方块");
+    }
+
+    /// 中英文字与图标同高：汉字墨迹高度约等于字号，取图标墨迹高度正好对齐。
+    #[test]
+    fn ime_label_matches_icon_ink_height() {
+        let bar = load_bar();
+        let tokens = Tokens::from_bar(&bar.colors);
+        let mut frame = Frame::new(64, 64, tokens, TextEngine::new("mono", "mono"));
+        let mut text = yl_ui::text_engine_for(&bar.font);
+        // 没有真实字体时占位字体的墨迹与汉字无关，测不出结论。
+        if !text.has_font() {
+            return;
+        }
+        draw_bold_centered(
+            &mut text,
+            &mut frame.canvas,
+            "中",
+            Rect::new(20.0, 20.0, 24.0, 24.0),
+            IME_LABEL,
+            Color::rgb(255, 255, 255),
+        );
+        let (mut top, mut bottom) = (u32::MAX, 0u32);
+        let (mut left, mut right) = (u32::MAX, 0u32);
+        for y in 0..64 {
+            for x in 0..64 {
+                if frame.canvas.pixel(x, y)[3] > 0 {
+                    top = top.min(y);
+                    bottom = bottom.max(y);
+                    left = left.min(x);
+                    right = right.max(x);
+                }
+            }
+        }
+        let ink_h = bottom - top + 1;
+        assert!(
+            (ink_h as f32 - GLYPH_HEIGHT).abs() <= 1.0,
+            "中英文字墨迹 {ink_h}px，与图标 {GLYPH_HEIGHT}px 不同高"
+        );
+        // 墨迹宽度不能超过排布给它的格子，否则会压到相邻图标。
+        let ink_w = right - left + 1;
+        assert!(
+            (ink_w as f32) <= ink_slot(icon::KEYBOARD_INK),
+            "中英文字墨迹 {ink_w}px 超出格子"
+        );
     }
 
     #[test]

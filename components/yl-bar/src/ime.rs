@@ -179,8 +179,12 @@ pub fn toggle() -> bool {
 }
 
 /// 让输入法在图标旁弹出外观设置浮层。
-pub fn menu(x: i32, y: i32, edge: Edge) -> bool {
-    send(&format!("menu {x} {y} {}\n", edge.as_str()))
+///
+/// `inset` 是浮层贴边时与屏幕边缘的留白，取栏自己的侧边距，浮层贴右缘时
+/// 才和快捷设置面板落在同一条竖线上。`reserve` 是栏在贴靠边让出的独占区厚度，
+/// 输入法用它把屏幕坐标换算成 layer 边距，浮层才和面板上缘齐平。
+pub fn menu(x: i32, y: i32, edge: Edge, inset: i32, reserve: i32) -> bool {
+    send(&format!("menu {x} {y} {} {inset} {reserve}\n", edge.as_str()))
 }
 
 #[cfg(test)]
@@ -215,8 +219,15 @@ mod tests {
     fn command_lines_match_the_ime_protocol() {
         // 只验拼出来的文本，不真的连 socket。
         assert_eq!(
-            format!("menu {} {} {}\n", 12, 34, Edge::Bottom.as_str()),
-            "menu 12 34 bottom\n"
+            format!(
+                "menu {} {} {} {} {}\n",
+                12,
+                34,
+                Edge::Bottom.as_str(),
+                12,
+                34
+            ),
+            "menu 12 34 bottom 12 34\n"
         );
     }
 }

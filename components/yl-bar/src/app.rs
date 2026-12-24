@@ -575,8 +575,14 @@ fn on_input(
                         if let Some(icon) = layout
                             .and_then(|layout| layout.icons.get(index).copied())
                         {
-                            let (menu_x, menu_y, edge) = ime_anchor(bar, icon);
-                            acted |= ime::menu(menu_x, menu_y, edge);
+                            let anchor = ime_anchor(bar, icon);
+                            acted |= ime::menu(
+                                anchor.x,
+                                anchor.y,
+                                anchor.edge,
+                                anchor.inset,
+                                anchor.reserve,
+                            );
                         }
                     }
                 }
@@ -783,13 +789,25 @@ fn panel_anchor(
 }
 
 /// 输入法浮层的贴靠点：把图标在屏幕上的位置换算成「贴哪条边、距边多远」。
-fn ime_anchor(bar: &BarFile, icon: Rect) -> (i32, i32, ime::Edge) {
+struct ImeAnchor {
+    x: i32,
+    y: i32,
+    edge: ime::Edge,
+    /// 浮层贴边时与屏幕边缘的留白。
+    inset: i32,
+    /// 栏在贴靠边让出的独占区厚度。
+    reserve: i32,
+}
+
+fn ime_anchor(bar: &BarFile, icon: Rect) -> ImeAnchor {
     let side = bar.margin_side as i32;
     // 浮层与栏之间留一档和窗口一样的间距，看起来才像同一套排版。
     let gap = bar.window_gap.round() as i32;
     // 栏到屏幕边缘的距离 + 栏本身厚度：从这条边量到栏的另一侧。
     let across = bar.layer_margin() + bar.surface_thickness() as i32 + gap;
-    match bar.position.as_str() {
+    // 与快捷设置面板用的是同一个数：面板把自己那圈独占区扣掉才落在栏下方。
+    let reserve = bar.usable_inset();
+    let (x, y, edge) = match bar.position.as_str() {
         "bottom" => (
             icon.center_x().round() as i32 + side,
             across,
@@ -810,6 +828,13 @@ fn ime_anchor(bar: &BarFile, icon: Rect) -> (i32, i32, ime::Edge) {
             bar.panel_top(),
             ime::Edge::Top,
         ),
+    };
+    ImeAnchor {
+        x,
+        y,
+        edge,
+        inset: side,
+        reserve,
     }
 }
 
