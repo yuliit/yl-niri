@@ -1,7 +1,7 @@
 //! 渲染 niri 的 KDL 片段。
 //!
 //! 产物被 `~/.config/niri/config.kdl` 末尾的 `include` 引入，因此这里只写
-//! 由 yl-niri 托管的段落：布局、外观、输入、键位、会话启动。
+//! 由 yl-niri-shell 托管的段落：布局、外观、输入、键位、会话启动。
 
 use std::fmt::Write as _;
 
@@ -125,7 +125,8 @@ fn render_environment(out: &mut String, input: &RenderInput<'_>) {
     // GTK/Qt 会按旧值去找 fcitx 的输入模块，顺带经 D-Bus 把 fcitx 拉起来，
     // 由它抢占输入法位置——yl-ime 随后被合成器告知「不可用」只能退出。
     // niri 的 environment 块设的是会话自身的环境，所有子进程继承，覆盖面最大。
-    let _ = writeln!(out, "// 输入法走 Wayland 的 text-input 协议，交给 yl-ime。");
+    let _ =
+        writeln!(out, "// 输入法走 Wayland 的 text-input 协议，交给 yl-ime。");
     let _ = writeln!(out, "environment {{");
     let _ = writeln!(out, "    GTK_IM_MODULE \"wayland\"");
     let _ = writeln!(out, "    QT_IM_MODULE \"wayland\"");
@@ -391,11 +392,11 @@ fn render_startup(out: &mut String, input: &RenderInput<'_>) {
     if cfg.notify.backend == NotifyBackend::YlNotify {
         binaries.push("yl-notify");
     }
-    // stderr 落到 `~/.local/state/yl-niri/logs/`：组件的诊断输出必须活过
+    // stderr 落到 `~/.local/state/yl-niri-shell/logs/`：组件的诊断输出必须活过
     // 重启，否则一重启就丢掉现场，只剩「又闪了一下」这种无法定位的描述。
     // 由状态栏拉起的子进程继承同一份 stderr，因此面板的日志也汇到同一个
     // 文件里。
-    let log_dir = "$HOME/.local/state/yl-niri/logs";
+    let log_dir = "$HOME/.local/state/yl-niri-shell/logs";
     for name in binaries {
         // 输入法要常驻：候选窗、中英切换全在它进程里，退了就没法打字，所以外面
         // 套一层重启循环，无论因何退出都自己回来。别的组件退出通常就是真该退出

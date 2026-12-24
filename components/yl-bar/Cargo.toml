@@ -1,6 +1,6 @@
 [package]
 name = "yl-bar"
-description = "yl-niri 的 Material 3 三段式状态栏"
+description = "yl-niri-shell 的 Material 3 三段式状态栏"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

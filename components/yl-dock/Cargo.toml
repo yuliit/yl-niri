@@ -1,6 +1,6 @@
 [package]
 name = "yl-dock"
-description = "yl-niri 的底部应用启动栏"
+description = "yl-niri-shell 的底部应用启动栏"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,4 +1,4 @@
-//! yl-niri 普通窗口组件的公共外壳。
+//! yl-niri-shell 普通窗口组件的公共外壳。
 //!
 //! `yl-note` / `yl-pic` / `yl-settings` / `yl-files` / `yl-monitor` / `yl-music`
 //! / `yl-video` / `yl-record` 八个组件的 `main_loop` 曾是同一段代码的八份拷贝：

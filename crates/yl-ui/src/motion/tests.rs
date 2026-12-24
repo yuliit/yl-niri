@@ -1,3 +1,8 @@
+//! 动画原语的单元测试：缓动曲线、弹簧、帧驱动与光标相位。
+//!
+//! 这一层全是纯数学，测试只断言「端点必达、单调、收敛后不再请求新帧」这几条
+//! 不变量，不比对具体曲线形状——形状属于视觉调参，改样式不该让测试红。
+
 use std::time::{Duration, Instant};
 
 use yl_core::config::{Motion as MotionConfig, MotionScheme};

@@ -83,7 +83,7 @@ pub struct FileEntry {
 
 /// 列表上显示的名字：`show_ext` 关掉时去掉扩展名，只留主干。
 ///
-/// 目录名里常带点（`yl-niri`、`foo.bar`），它们不是扩展名，一律原样显示。
+/// 目录名里常带点（`yl-niri-shell`、`foo.bar`），它们不是扩展名，一律原样显示。
 /// 以点开头的隐藏文件（`.bashrc`）整名都是名字，去掉扩展名会只剩一个空串，
 /// 因此同样原样保留。
 pub fn display_name(name: &str, is_dir: bool, show_ext: bool) -> &str {

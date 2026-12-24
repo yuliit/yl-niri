@@ -1,4 +1,8 @@
 //! 弹簧与定长补间。
+//!
+//! 积分按固定子步长推进：同一段时长不论被拆成几帧，轨迹都一致，帧率高低不
+//! 改变观感。收敛判据是位置与速度同时落进阈值，之后 `is_settled` 为真，组件
+//! 据此停止请求新帧。
 
 use super::{
     Easing, Interpolate, MAX_STEP, SETTLE_POSITION, SETTLE_VELOCITY, SUBSTEP,

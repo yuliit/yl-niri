@@ -1,3 +1,9 @@
+//! 内置图标的肉眼检查工具：把 16×16 的覆盖度打成 ASCII 图。
+//!
+//! 图标是代码画的，形状对不对没法用断言表达，所以这里只负责「画出来给人看」。
+//! 运行时加 `--nocapture` 才看得到输出：`cargo test -p yl-ui --test icon_probe
+//! -- --nocapture`。字符按覆盖率分档：`.` 全透、`-` 淡、`+` 中、`#` 实。
+
 use yl_ui::geom::Rect;
 use yl_ui::{icon, Canvas, Color};
 

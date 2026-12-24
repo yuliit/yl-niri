@@ -1,4 +1,9 @@
 //! `init` / `render` / `theme` / `doctor` 四个命令的实现。
+//!
+//! 四个命令都围绕同一份真相源：读 `config.toml`，算出要落盘的内容，再交给
+//! `yl_core::render::write_all` 与 `yl_core::paths::atomic_write` 写下去。
+//! 这里不自己拼路径、也不逐文件写——派生目录的布局与「原子覆盖 + 生成物头」
+//! 的约定全在 `yl-core` 里，命令行只负责决定内容。
 
 use std::process::Command;
 
@@ -15,7 +20,7 @@ use yl_ipc::{transport, Request};
 use crate::support;
 
 /// 带注释的默认配置。`init` 直接落盘这份内容。
-pub const TEMPLATE: &str = r#"# yl-niri 唯一配置真相源。
+pub const TEMPLATE: &str = r#"# yl-niri-shell 唯一配置真相源。
 # 改完执行 `yl render` 即可让状态栏、终端、通知、niri 全部热更新。
 
 version = 1
@@ -848,7 +853,7 @@ pub fn doctor() -> anyhow::Result<()> {
         checks.push(font_check(config));
     }
 
-    println!("yl-niri 自检");
+    println!("yl-niri-shell 自检");
     let mut failed = 0;
     let mut warned = 0;
     for check in &checks {

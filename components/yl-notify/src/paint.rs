@@ -1,4 +1,7 @@
 //! 通知卡片绘制：把 [`crate::card::Card`] 的矩形涂成实心表面卡片。
+//!
+//! 颜色、圆角与阴影全部取自 `Tokens` 与 `Elevation`，绘制层只负责摆放与裁剪；
+//! 滑入距离被钳在投影预留的透明边距以内，保证动画过程中不会画出表面之外。
 
 use yl_core::generated::NotifyFile;
 use yl_ui::widget;
@@ -174,7 +177,7 @@ mod tests {
     fn sample() -> Notification {
         Notification {
             id: 1,
-            app: "yl-niri".into(),
+            app: "yl-niri-shell".into(),
             title: "配置已重载".into(),
             body: "新的主题色已经应用到全部组件。".into(),
             created: Instant::now(),

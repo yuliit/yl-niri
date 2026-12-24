@@ -1,6 +1,6 @@
 [package]
 name = "yl-files"
-description = "yl-niri 的自研文件管理器：目录模型 + 导航状态 + 软件渲染"
+description = "yl-niri-shell 的自研文件管理器：目录模型 + 导航状态 + 软件渲染"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

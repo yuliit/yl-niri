@@ -1,6 +1,6 @@
 [package]
 name = "yl-wayland"
-description = "yl-niri 的 Wayland 基础层：连接、共享内存画布、layer-shell 窗口、输入事件"
+description = "yl-niri-shell 的 Wayland 基础层：连接、共享内存画布、layer-shell 窗口、输入事件"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

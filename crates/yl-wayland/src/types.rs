@@ -672,9 +672,12 @@ pub enum Event {
     Frame { id: SurfaceId },
     /// 输入法（`zwp_text_input_v3`）对这个表面下发的文本结果。
     ///
-    /// 只有调用过 [`App::enable_text_input`] 的表面才会收到，且一律来自
+    /// 只有调用过 [`crate::App::enable_text_input`] 的表面才会收到，且一律来自
     /// 输入法本身；没有输入法时这条事件永远不会出现。
-    TextInput { id: SurfaceId, event: TextInputEvent },
+    TextInput {
+        id: SurfaceId,
+        event: TextInputEvent,
+    },
 }
 
 /// Wayland 层的错误。

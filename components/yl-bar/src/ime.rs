@@ -84,7 +84,8 @@ fn serve(changed: &AtomicBool, mut wake: UnixStream) {
     };
     let mut buffer = [0u8; 4096];
     loop {
-        let count = unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
+        let count =
+            unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
         if count <= 0 {
             // fd 被关或内核出错：退出线程，状态栏退回周期采样。
             break;
@@ -104,7 +105,8 @@ fn watch(dir: PathBuf) -> Option<RawFd> {
     if fd < 0 {
         return None;
     }
-    let mask = libc::IN_MODIFY | libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_TO;
+    let mask =
+        libc::IN_MODIFY | libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_TO;
     let watch = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) };
     if watch < 0 {
         unsafe { libc::close(fd) };
@@ -177,7 +179,8 @@ impl Edge {
 
 /// 往输入法塞一条指令；输入法没在跑就返回 `false`。
 fn send(command: &str) -> bool {
-    let Ok(mut stream) = UnixStream::connect(runtime_dir().join(SOCKET_NAME)) else {
+    let Ok(mut stream) = UnixStream::connect(runtime_dir().join(SOCKET_NAME))
+    else {
         return false;
     };
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
@@ -229,7 +232,9 @@ mod tests {
     #[test]
     fn command_lines_match_the_ime_protocol() {
         // 只验拼出来的文本，不真的连 socket。
-        assert_eq!(format!("menu {} {} {}\n", 12, 34, Edge::Bottom.as_str()),
-            "menu 12 34 bottom\n");
+        assert_eq!(
+            format!("menu {} {} {}\n", 12, 34, Edge::Bottom.as_str()),
+            "menu 12 34 bottom\n"
+        );
     }
 }

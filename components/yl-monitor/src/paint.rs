@@ -197,7 +197,12 @@ fn draw_search(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         text.draw_ellipsized(
             canvas,
             placeholder,
-            Rect::new(x, text_rect.y, (text_rect.right() - x).max(0.0), text_rect.h),
+            Rect::new(
+                x,
+                text_rect.y,
+                (text_rect.right() - x).max(0.0),
+                text_rect.h,
+            ),
             body,
             color,
         );

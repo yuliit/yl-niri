@@ -1,4 +1,4 @@
-# yl-niri 桌面方案规划（全自研 Rust 版）
+# yl-niri-shell 桌面方案规划（全自研 Rust 版）
 
 > 目标：在 Arch Linux 上，以 **niri** 为窗口管理器，构建一套 **全部自研、全 Rust、低内存、Material 3 风格、单配置源、可一键部署** 的桌面环境。
 >
@@ -11,10 +11,10 @@
 | 原则 | 落地手段 |
 | --- | --- |
 | 全自研 | 除 niri 与系统基础设施外，**所有桌面组件由本仓库的 Rust 二进制提供** |
-| 单一真相源 | 用户只改 `~/.config/yl-niri/config.toml`，其余配置由 `yl render` 生成 |
+| 单一真相源 | 用户只改 `~/.config/yl-niri-shell/config.toml`，其余配置由 `yl render` 生成 |
 | 生成物只写不读 | `generated/` 带 `# DO NOT EDIT` 头，原子覆盖 |
-| 分层可测 | `yl-core` 无 IO、无 GUI、无 Wayland，可完整单元测试 |
-| 进程收敛 | 常驻进程仅 3 个（`yld` / `yl-bar` / `yl-notify`），其余按需拉起 |
+| 分层可测 | `yl-core` 不碰 GUI / Wayland，绝大多数模块是纯计算，可完整单元测试 |
+| 进程收敛 | 常驻进程仅 4 个（`yld` / `yl-bar` / `yl-dock` / `yl-notify`），其余按需拉起 |
 | 热重载优先 | niri `load-config-file` + 自研组件走 IPC 重绘，不重启会话 |
 | 失败可降级 | `yl doctor` 逐项探测，缺失即降级并给出安装提示 |
 
@@ -24,7 +24,7 @@
 
 ### 1.1 自研矩阵
 
-| 角色 | 外部方案（不再使用） | **yl-niri 自研二进制** | 实现要点 | 难度 |
+| 角色 | 外部方案（不再使用） | **yl-niri-shell 自研二进制** | 实现要点 | 难度 |
 | --- | --- | --- | --- | --- |
 | 合成器 | — | **niri**（保留，不自研） | 自研 Wayland 合成器需数万行，不可行也不必要 | D |
 | 状态栏 + 任务栏 + 托盘 | ashell / Waybar | **yl-bar** | `yl-ui` 自研软件渲染 + `yl-wayland` layer-shell；工作区走 `ext-workspace-v1`，窗口标题与列表走 niri IPC（`wlr-foreign-toplevel` 未接），托盘由 `yl-dbus` 自建 `StatusNotifierWatcher` | B |
@@ -102,7 +102,7 @@ niri 是**纯合成器**，只负责窗口与工作区，不提供任何桌面�
 ## 2. 项目结构
 
 ```
-yl-niri/
+yl-niri-shell/
 ├── Cargo.toml                    # workspace 根，members 四条 glob
 ├── rust-toolchain.toml
 ├── rustfmt.toml                  # max_width = 80
@@ -283,7 +283,7 @@ target 之间存在启动时序竞态，交给合成器管理更稳。
 ~/.config/
 ├── niri/
 │   └── config.kdl                # 首次由 install.sh 生成，末尾 include
-├── yl-niri/
+├── yl-niri-shell/
 │   ├── config.toml               # ★ 唯一真相源
 │   └── generated/
 │       ├── niri.kdl
@@ -299,7 +299,7 @@ target 之间存在启动时序竞态，交给合成器管理更稳。
 │       ├── yl-settings.toml
 │       ├── waybar.jsonc          # 可选
 │       └── waybar.css            # 可选
-├── yl-niri/clip/history.db       # 剪贴板历史
+├── yl-niri-shell/clip/history.db       # 剪贴板历史
 └── ...
 ```
 
@@ -309,7 +309,7 @@ target 之间存在启动时序竞态，交给合成器管理更稳。
 
 | 组件 | 读取方式 | 重载 |
 | --- | --- | --- |
-| niri | `config.kdl` 末尾 `include "yl-niri/generated/niri.kdl"` | `niri msg action load-config-file` |
+| niri | `config.kdl` 末尾 `include "yl-niri-shell/generated/niri.kdl"` | `niri msg action load-config-file` |
 | yl-bar | 启动参数或默认路径读 `generated/yl-bar.toml` | IPC `Reload` 消息 |
 | yl-notify | 读 `generated/yl-notify.toml` | IPC `Reload` 消息 |
 | yl-term | 读 `generated/yl-term.toml` | 新窗口生效；运行中窗口走 IPC |
@@ -742,7 +742,7 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 5. 部署配置
    - config.toml 不存在才写入默认（绝不覆盖用户配置）
    - niri/config.kdl 不存在才生成基础模板
-   - 冲突文件备份到 ~/.config/yl-niri/backup-<时间戳>/
+   - 冲突文件备份到 ~/.config/yl-niri-shell/backup-<时间戳>/
    - yl render 生成全部派生配置
 6. 常驻进程交给 niri
    yl render 已把 yld / yl-bar / yl-dock / yl-notify 写进 spawn-at-startup，
@@ -755,7 +755,7 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 
 - 从 niri 配置里摘掉 spawn-at-startup 条目
 - 删除 `~/.local/bin` 下的 yl 系列二进制
-- 保留 `~/.config/yl-niri/`；`--purge` 时一并删除
+- 保留 `~/.config/yl-niri-shell/`；`--purge` 时一并删除
 
 ### 6.3 幂等性
 
@@ -896,7 +896,7 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 20. **静态壁纸轮播，不做视频壁纸**：轮播逻辑是纯函数（`yl-core::wallpaper`），随机模式保证不连续两张相同，空列表保留当前壁纸不清空。视频壁纸常驻解码会吃掉一个核与显存带宽，与「静止时 CPU ≈ 0」直接冲突，明确不做。✔
 21. **配置写回不重排文件**：`yl-core::toml_patch` 只做行级最小改动，保留用户注释、空行与段落顺序，不引入 `toml_edit` 第三方依赖；新键插在对应段落内而非文件末尾。✔
 22. **界面打磨分阶段推进**：先把 `yl-ui` 的令牌、窗口外壳、投影补齐，再逐组件迁移，最后做字体与主题预设。顺序见第 11 节。✔
-23. **普通窗口有尺寸档位与拖拽缩放**：无边框窗口没有服务端装饰，边缘缩放自己做命中测试并直接映射 `xdg_toplevel.resize` 的标准边枚举；尺寸档位只缩放基准尺寸，用户拖过的尺寸单独记在 `~/.local/state/yl-niri/windows/`，配置与运行期状态严格分离。✔
+23. **普通窗口有尺寸档位与拖拽缩放**：无边框窗口没有服务端装饰，边缘缩放自己做命中测试并直接映射 `xdg_toplevel.resize` 的标准边枚举；尺寸档位只缩放基准尺寸，用户拖过的尺寸单独记在 `~/.local/state/yl-niri-shell/windows/`，配置与运行期状态严格分离。✔
 24. **输入法暂定，不阻塞主线**：协议前端 + 轻量拼音引擎方案已验证可行（本机 niri 26.04 支持 `zwp_input_method_v2`），但引擎词库调优周期长、XWayland 应用不兼容、与 fcitx5 冲突，**本轮不启动**。先保留现有 fcitx5，等界面打磨完成后再评估。详见第 12 节。⏸
 25. **主题预设只换种子，不换渲染路径**：`theme.preset`（auto / nord / catppuccin / gruvbox / m3）只提供深/浅两套种子色，之后仍走 `yl-core::palette` 的 M3 色阶展开，因此对比度校验、`chroma_boost`、`surface_tint` 对预设一样生效，不会出现「预设走另一套渲染」的分叉。取色优先级统一为「显式三色 > 预设 > 壁纸采样 > 内置默认」，由 `yl-core::preset` 一处裁决，`yl theme`、`yld`、`yl-ui` 与设置界面共用同一份；设了预设时连壁纸采样都跳过。✔
 26. **普通窗口共用一套外壳**：`yl-note` / `yl-pic` / `yl-settings` / `yl-files` / `yl-monitor` / `yl-music` / `yl-video` / `yl-record` 八个组件的 `main_loop` 曾是同一段代码的八份拷贝（建表面、收指令、分发输入、算节拍、逐行上传、提交、退出，合计约 2000 行）。现在骨架收进 `yl-app`：组件只实现 `yl-app::WindowState` 的按键 / 指针 / 节拍 / 绘制回调，外壳统一负责表面与提交。刻意不覆盖 layer-shell 组件（`yl-bar` / `yl-panel` / `yl-notify` / `yl-dock`，没有「记住尺寸 / 边缘缩放 / 顶栏拖动」这套普通窗口行为）、`yl-term`（同一轮里要轮询多个 PTY fd，等待时长与事件来源都不同）与 `yl-lock`（`ext-session-lock` 表面，锁未确认生效前一帧都不能提交，还要在看门狗与信号路径上兜底解锁，时序与普通窗口相反）；硬套只会更绕。✔
@@ -952,7 +952,7 @@ TonalSet（6 × 13 色阶） + Palette（27 语义色）
 | P2 动效 | ✅ 完成 | 通知卡片入场（滑入 + 淡入）、通知卡片退场（淡出 + 滑出）、启动器/日历/快捷设置/剪贴板面板入场淡入与退场淡出、全部 9 个独立窗口（面板 / 设置 / 文件 / 笔记 / 图片 / 音乐 / 视频 / 终端 / 录屏）的入场淡入、所有可交互控件的悬停 / 按下双曲线（`FeedbackSet`，含音乐播放器顶栏标签与关闭按钮）、键盘焦点环、侧栏 / 标签栏选中高亮滑动（`Slide`）、开关与快捷磁贴的启用进度（`ValueSet`）均已落地。**时长统一**：所有组件（状态栏、通知、锁屏、托盘浮层、Dock）的动画时长全部取自 `Durations` 令牌，随 `motion.durations` 的 `snappy` / `standard` / `gentle` 三档整体缩放；锁屏翻页时钟与密码框抖动也已令牌化（翻折保持线性曲线，符合机械语义） |
 | P3 字体与主题 | ✅ 完成 | 字体家族链、`fc-match` 严格校验、`yl doctor` 字体项已完成；主题预设 `theme.preset`（auto / nord / catppuccin / gruvbox / m3）落地为 `yl-core::preset`：每套预设只给深/浅两组种子色，仍走同一套 M3 色阶展开，对比度校验与 `chroma_boost` / `surface_tint` 对预设同样生效；取色优先级「显式三色 > 预设 > 壁纸采样 > 内置默认」收敛到 `preset::palette_input` 一处，`yl theme` / `yld` / `yl-ui` / 设置界面共用，设了预设时连壁纸采样都跳过；`yl theme --set nord` 只改 `[theme] preset` 一行（注释与段落顺序原样保留）再让守护重载，设置界面「外观」页是同一份配置的一键切换 |
 | P3.5 代码质量 | ✅ 完成 | 全工作区 `cargo clippy --workspace --all-targets` 0 警告（清理 106 条：冗余闭包改函数指针、无用 `vec!`、手动范围判断、默认字段赋值、冗余类型转换、`should_implement_trait` 语义标注）；`fill_rounded_rows` 内核统一圆角填充与纵向渐变两条光栅路径；状态栏标题 / 时钟 / 工作区标签改 `Cow` 借用，消除每帧字符串克隆；仅测试使用的辅助函数统一 `#[cfg(test)]` 收敛；`cargo fmt` 与 `cargo test`（当时 1480 用例，现为 1518 用例）全绿 |
-| P4 窗口能力 | ✅ 完成 | 尺寸档位 / 拖拽缩放 / 记住尺寸全部收敛到 `yl-core::window`：`SizeTier`（紧凑 0.85 / 标准 1.0 / 宽松 1.15）只缩放组件基准尺寸，不改内部布局逻辑；边缘命中 `resize_edges` 是纯函数，4dp 命中区与页头关闭按钮 44dp 命中区不重叠，四角自动合并成对角方向；`WindowSizing` 只在用户亲手拖过边缘后才把合成器回报的尺寸挂起，空闲轮次一次落盘（拖动期间不写文件），`Drop` 兜底保证退出不丢尺寸；状态写 `~/.local/state/yl-niri/windows/<app_id>.toml`，与 `config.toml` 分离，删掉即恢复档位默认值。9 个普通窗口（文件 / 设置 / 笔记 / 图片 / 音乐 / 视频 / 终端 / 录屏 / 显示器）全部接入，设置界面的「布局」页新增窗口尺寸档位与记住尺寸两项 |
+| P4 窗口能力 | ✅ 完成 | 尺寸档位 / 拖拽缩放 / 记住尺寸全部收敛到 `yl-core::window`：`SizeTier`（紧凑 0.85 / 标准 1.0 / 宽松 1.15）只缩放组件基准尺寸，不改内部布局逻辑；边缘命中 `resize_edges` 是纯函数，4dp 命中区与页头关闭按钮 44dp 命中区不重叠，四角自动合并成对角方向；`WindowSizing` 只在用户亲手拖过边缘后才把合成器回报的尺寸挂起，空闲轮次一次落盘（拖动期间不写文件），`Drop` 兜底保证退出不丢尺寸；状态写 `~/.local/state/yl-niri-shell/windows/<app_id>.toml`，与 `config.toml` 分离，删掉即恢复档位默认值。9 个普通窗口（文件 / 设置 / 笔记 / 图片 / 音乐 / 视频 / 终端 / 录屏 / 显示器）全部接入，设置界面的「布局」页新增窗口尺寸档位与记住尺寸两项 |
 
 ### 11.4 令牌清单（草案）
 

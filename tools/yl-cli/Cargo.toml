@@ -1,6 +1,6 @@
 [package]
 name = "yl-cli"
-description = "yl —— yl-niri 的统一命令入口"
+description = "yl —— yl-niri-shell 的统一命令入口"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

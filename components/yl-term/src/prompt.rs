@@ -229,15 +229,10 @@ if [[ $- == *i* ]]; then
 fi
 "#;
 
-/// 生成的脚本落盘位置：`$XDG_CONFIG_HOME/yl-niri/shell/bashrc`。
+/// 生成的脚本落盘位置：`$XDG_CONFIG_HOME/yl-niri-shell/shell/bashrc`。
 pub fn rc_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(|home| PathBuf::from(home).join(".config"))
-        })?;
-    Some(base.join("yl-niri").join("shell").join("bashrc"))
+    let dir = yl_core::paths::yl_dir();
+    Some(dir.join("shell").join("bashrc"))
 }
 
 /// 是否启用：默认开，`YL_TERM_PROMPT=0` 关。

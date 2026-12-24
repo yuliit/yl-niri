@@ -1,6 +1,6 @@
 [package]
 name = "yl-pic"
-description = "yl-niri 的图片查看器：浏览缩放、裁剪与调色，PNG 导出"
+description = "yl-niri-shell 的图片查看器：浏览缩放、裁剪与调色，PNG 导出"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

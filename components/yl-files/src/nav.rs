@@ -113,7 +113,11 @@ impl Nav {
 
     /// 可见条目在 `entries` 中的下标。
     pub fn visible(&self) -> Vec<usize> {
-        entry::visible_indices(&self.entries, self.show_hidden, self.filter.text())
+        entry::visible_indices(
+            &self.entries,
+            self.show_hidden,
+            self.filter.text(),
+        )
     }
 
     pub fn visible_len(&self) -> usize {

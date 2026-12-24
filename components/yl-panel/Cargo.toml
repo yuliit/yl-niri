@@ -1,6 +1,6 @@
 [package]
 name = "yl-panel"
-description = "yl-niri 的启动器 / 日历 / 快捷设置面板"
+description = "yl-niri-shell 的启动器 / 日历 / 快捷设置面板"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

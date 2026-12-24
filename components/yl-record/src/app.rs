@@ -14,8 +14,8 @@ use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
 use yl_ipc::Component;
 use yl_ui::{
-    load_config, palette_from, Canvas, FeedbackSet, Material, MotionSpec,
-    Shape, TextEngine, Tokens, TypeScale,
+    load_config, Canvas, FeedbackSet, MotionSpec, Shape, TextEngine, Tokens,
+    TypeScale,
 };
 use yl_wayland::PointerButton;
 
@@ -484,7 +484,7 @@ mod tests {
 
     fn test_app() -> RecordApp {
         let config = Config::default();
-        let palette = palette_from(&config);
+        let palette = yl_ui::palette_from(&config);
         let tokens = Tokens::from_palette(&palette);
         let spec = MotionSpec::from_config(&config.motion);
         RecordApp {

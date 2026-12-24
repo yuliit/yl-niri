@@ -214,8 +214,11 @@ pub fn draw(frame: &mut Frame, bar: &BarFile, state: &BarState) -> BarLayout {
         .unwrap_or(0);
     // 每个状态图标按自己的墨迹宽度占位：正方形占一格，长条形再宽一点，
     // 一排下来高度一致、宽窄有别，不会有的挤有的空。
-    let icon_widths: Vec<f32> =
-        state.tray.iter().map(|item| ink_slot(ink_of(item.kind))).collect();
+    let icon_widths: Vec<f32> = state
+        .tray
+        .iter()
+        .map(|item| ink_slot(ink_of(item.kind)))
+        .collect();
 
     let battery_label = state.battery.map(|b| percent_label(b.percent));
     let battery_ink = ink_slot(icon::BATTERY_INK);
@@ -652,8 +655,9 @@ fn draw_tray(
                 // 中英两态用同一个字色——状态图标该有的那份正文色。不像别的
                 // 图标那样按可用性退到描边色：输入法没有「不可用」，只有中英
                 // 之别，灰掉一个反而像坏了。
-                let ink_color =
-                    tokens.on_surface.lerp(tokens.primary, 0.55 * feedback.hover);
+                let ink_color = tokens
+                    .on_surface
+                    .lerp(tokens.primary, 0.55 * feedback.hover);
                 draw_bold_centered(
                     text,
                     canvas,

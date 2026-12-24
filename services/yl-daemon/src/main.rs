@@ -1,8 +1,8 @@
-//! yld —— yl-niri 的统一常驻守护。
+//! yld —— yl-niri-shell 的统一常驻守护。
 //!
 //! 目前承载壁纸与剪贴板历史：为每个 output 建一张 BACKGROUND 层表面，把
 //! `png::decode` + `raster::cover` 的结果提交到 `wl_shm`；按配置定时轮播；
-//! 剪贴板历史落在 `~/.config/yl-niri/clip/`；`yl` 发来的请求在这里落地。
+//! 剪贴板历史落在 `~/.config/yl-niri-shell/clip/`；`yl` 发来的请求在这里落地。
 //!
 //! 空闲服务也在这里：订阅合成器的 `ext-idle-notify-v1`，到点后按
 //! `[idle]` 配置变暗、锁屏或挂起。夜间色温同样在这一轮里落地：把
@@ -35,8 +35,7 @@ use yl_core::render::{render_all, write_all, RenderInput};
 use yl_core::theme;
 use yl_core::wallgen;
 use yl_core::wallpaper;
-use yl_ipc::transport;
-use yl_ipc::{Component, ComponentRequest, Request, Response, Status};
+use yl_ipc::{Request, Response, Status};
 use yl_wayland::{App, Event};
 
 use crate::clipboard::Store;

@@ -1,6 +1,6 @@
 [package]
 name = "yl-music"
-description = "yl-niri 的音乐播放器：曲库、播放队列、频谱与封面取色"
+description = "yl-niri-shell 的音乐播放器：曲库、播放队列、频谱与封面取色"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

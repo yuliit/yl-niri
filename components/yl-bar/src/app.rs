@@ -1,3 +1,14 @@
+//! 状态栏的主循环：建表面、接数据源、算节拍、分发输入。
+//!
+//! 一轮循环的输入有四个来源：Wayland 事件（`App::pump`）、IPC 指令
+//! （`Listener::poll`）、niri 的窗口事件流、托盘快照；输出只有一件事——这一帧
+//! 要不要重画。等待时长取四者的最早截止时刻：时钟的整秒对齐、动画的下一帧、
+//! 采样间隔，都没有时就直接阻塞，静止态 CPU 为 0。
+//!
+//! 输入一律先翻译成私有的 `Effect`（切换工作区、调音量、开浮层……）再统一执行，
+//! 这样「按键做什么」和「怎么改状态、怎么发命令」分开，点击与快捷键走同一
+//! 条路径。
+
 use crate::{clock, flyout, ime, layout, paint, power, status, tray, weather};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
@@ -568,8 +579,8 @@ fn on_input(
                         .is_some_and(|item| item.kind == TrayKind::Ime)
                     {
                         // 图标的格子就在这一帧的布局里，不用再算一遍位置。
-                        if let Some(icon) =
-                            layout.and_then(|layout| layout.icons.get(index).copied())
+                        if let Some(icon) = layout
+                            .and_then(|layout| layout.icons.get(index).copied())
                         {
                             let (menu_x, menu_y, edge) = ime_anchor(bar, icon);
                             acted |= ime::menu(menu_x, menu_y, edge);

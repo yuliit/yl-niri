@@ -2,7 +2,7 @@
 //!
 //! 数据来源全部是本地的：样式读 `generated/yl-bar.toml`，时钟读系统时区，
 //! 电池读 sysfs，不依赖任何第三方库。配置热重载走 `yl-ipc`：`yld` 把
-//! [`ComponentRequest::Reload`] 发到 `yl-bar.sock`，这里重读派生文件并重绘。
+//! [`yl_ipc::ComponentRequest::Reload`] 发到 `yl-bar.sock`，这里重读派生文件并重绘。
 //!
 //! 工作区列表来自 `ext-workspace-v1`：胶囊显示全部工作区、激活项填主色，
 //! 点击即切换；合成器不支持该协议时中岛只剩时钟，不会留一排点不动的占位块。

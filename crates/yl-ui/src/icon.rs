@@ -1089,7 +1089,10 @@ fn sun_disc(
         let (sin, cos) = angle.sin_cos();
         canvas.stroke_line(
             (x + cos * g.len(radius * 1.3), y + sin * g.len(radius * 1.3)),
-            (x + cos * g.len(radius * 1.72), y + sin * g.len(radius * 1.72)),
+            (
+                x + cos * g.len(radius * 1.72),
+                y + sin * g.len(radius * 1.72),
+            ),
             g.thin(),
             color,
         );

@@ -198,10 +198,7 @@ mod tests {
 
     #[test]
     fn city_goes_into_the_path_with_spaces_escaped() {
-        assert_eq!(
-            endpoint_for("北京"),
-            "https://wttr.in/北京?format=%t~%C"
-        );
+        assert_eq!(endpoint_for("北京"), "https://wttr.in/北京?format=%t~%C");
         assert_eq!(
             endpoint_for("New York"),
             "https://wttr.in/New+York?format=%t~%C"

@@ -1,4 +1,7 @@
 //! 音量、亮度、媒体控制、截图与终端唤起。
+//!
+//! 这一层只做「把子命令翻译成外部进程调用」：`wpctl` / `playerctl` / `niri msg`
+//! 之类都由 [`support`] 的封装拉起，失败按统一口径回报，不 panic 也不吞错。
 
 use crate::support;
 

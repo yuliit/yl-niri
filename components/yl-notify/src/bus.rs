@@ -250,7 +250,7 @@ mod imp {
                     &message,
                     vec![
                         Value::Str("yl-notify".into()),
-                        Value::Str("yl-niri".into()),
+                        Value::Str("yl-niri-shell".into()),
                         Value::Str(env!("CARGO_PKG_VERSION").into()),
                         Value::Str("1.2".into()),
                     ],

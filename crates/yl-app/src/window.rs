@@ -1,4 +1,11 @@
 //! 普通窗口组件的主循环骨架。
+//!
+//! 循环契约只有三条：`dirty` 说「画不画」，`animating` 说「还有没有动效在跑」，
+//! `committed` 说「上一帧是否已上屏」。三者一起交给 [`Window::wait`] 算出本次
+//! 阻塞时长：静止时退回 `IDLE_WAIT_MS` 这层安全网，正常唤醒靠 Wayland 事件、
+//! IPC wake fd 与动画截止时刻，不存在固定帧率轮询。
+//!
+//! 组件要做的只有 [`WindowState`]：状态怎么变、这一帧画什么、空闲时允许睡多久。
 
 use std::process::ExitCode;
 use std::time::Instant;

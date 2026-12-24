@@ -353,7 +353,12 @@ fn draw_sidebar_search(
         text.draw_ellipsized(
             canvas,
             "搜索设置",
-            Rect::new(x, text_rect.y, (text_rect.right() - x).max(0.0), text_rect.h),
+            Rect::new(
+                x,
+                text_rect.y,
+                (text_rect.right() - x).max(0.0),
+                text_rect.h,
+            ),
             size,
             t.on_surface_variant.fade(0.7),
         );

@@ -1,13 +1,14 @@
-# yl-niri
+# yl-niri-shell
 
-一套以 [niri](https://github.com/YaLTeR/niri) 为合成器、**全自研 Rust** 的 Wayland 桌面套件。
+niri 的桌面外壳（desktop shell）：一套以 [niri](https://github.com/YaLTeR/niri) 为合成器、**全自研 Rust** 的 Wayland 桌面套件。
+它不实现合成器，也不是终端 shell——合成器交给 niri，终端是本仓库的 `yl-term`。
 除合成器与系统基础设施外，状态栏、通知、面板、终端、锁屏、壁纸守护等桌面组件全部由本仓库提供，
 不依赖 GTK / Qt，也不引入任何第三方 Rust crate 之外的外部运行时。
 
 视觉与交互基准只有一条：**Google Material Design 3**（含 M3 Expressive）。色板、色阶、
 动效令牌、控件形态、层级与状态全部照 M3 规范，不参照任何其他平台的桌面语言。
 
-- **单一配置真相源**：只改 `~/.config/yl-niri/config.toml`，其余配置全部由 `yl render` 派生
+- **单一配置真相源**：只改 `~/.config/yl-niri-shell/config.toml`，其余配置全部由 `yl render` 派生
 - **动态取色**：从壁纸采样，按 Material 3 展开 6 条 13 级色阶，并做 WCAG 对比度守护
 - **进程收敛**：常驻进程只有 `yld` / `yl-bar` / `yl-notify`（`yl-dock` 默认随会话启动，可配成隐藏），其余按需拉起、用完即退
 - **可测的纯逻辑层**：`yl-core` 不碰 IO / GUI / Wayland，不依赖图形环境即可跑单测
@@ -53,8 +54,8 @@
 ## 安装
 
 ```bash
-git clone https://github.com/yuliyl/yl-niri.git
-cd yl-niri
+git clone https://github.com/yuliyl/yl-niri-shell.git
+cd yl-niri-shell
 ./scripts/install.sh
 ```
 
@@ -66,6 +67,10 @@ cd yl-niri
 4. 调用 `yl init` 生成默认 `config.toml`（**已存在则保留你的改动**，只重渲染派生文件）
 5. 在 `~/.config/niri/config.kdl` 追加 `include` 绝对路径（已存在则先备份原文件）
 6. 调用 `yl doctor` 自检，并提示背光权限等常见问题
+
+从旧名 `yl-niri` 升级：`yl` 首次运行会把 `~/.config/yl-niri` 与 `~/.local/state/yl-niri`
+原地改名成 `yl-niri-shell`，`install.sh` 同时把 `~/.config/niri/config.kdl` 里指向旧目录的
+`include` 换成新路径，不需要手工搬文件。
 
 可选参数：
 
@@ -92,7 +97,7 @@ yl init
 ## 快速开始
 
 ```bash
-yl init                  # 生成 ~/.config/yl-niri/config.toml 与派生配置
+yl init                  # 生成 ~/.config/yl-niri-shell/config.toml 与派生配置
 yl doctor                # 逐项自检：niri、配置、壁纸、色板对比度、守护、显示器、电源
 yl theme                 # 打印当前 16 个语义角色色值
 yl theme --palette       # 打印 Material 3 的 6 条 13 级色阶
@@ -160,7 +165,7 @@ yl 自己的动作默认挂在 `Mod+Alt` 下：niri 原厂配置只占用了 `Su
 
 ## 配置文件
 
-`~/.config/yl-niri/config.toml` 是唯一真相源，分段为：
+`~/.config/yl-niri-shell/config.toml` 是唯一真相源，分段为：
 `[theme]` `[wallpaper]` `[display]` `[cursor]` `[bar]` `[layout]` `[input]`
 `[keys]` `[term]` `[notify]` `[files]` `[settings]` `[motion]` `[idle]` `[night]`
 `[power]`。
@@ -182,7 +187,7 @@ rotate_order = "name"    # name / random
 transition = "fade"      # none / fade / wipe
 ```
 
-派生文件写在 `~/.config/yl-niri/generated/`，首行带 `# DO NOT EDIT` 头，原子覆盖：
+派生文件写在 `~/.config/yl-niri-shell/generated/`，首行带 `# DO NOT EDIT` 头，原子覆盖：
 
 | 文件 | 消费者 |
 | --- | --- |
@@ -195,7 +200,7 @@ transition = "fade"      # none / fade / wipe
 ## 仓库结构
 
 ```
-yl-niri/
+yl-niri-shell/
 ├── Cargo.toml            # workspace 根，22 个 crate
 ├── rust-toolchain.toml
 ├── rustfmt.toml          # max_width = 80
@@ -239,9 +244,9 @@ yl-niri/
 
 | 路径 | 内容 |
 | --- | --- |
-| `~/.config/yl-niri/config.toml` | 唯一真相源 |
-| `~/.config/yl-niri/generated/` | 派生配置 |
-| `~/.config/yl-niri/clip/` | 剪贴板历史 |
+| `~/.config/yl-niri-shell/config.toml` | 唯一真相源 |
+| `~/.config/yl-niri-shell/generated/` | 派生配置 |
+| `~/.config/yl-niri-shell/clip/` | 剪贴板历史 |
 | `$XDG_RUNTIME_DIR/yld.sock` | `yl` 与 `yld` 的 IPC Socket |
 
 ## 开发
@@ -266,7 +271,7 @@ layer-shell 组件、`yl-term` 与 `yl-lock`（会话锁未确认前不能提交
 
 ```bash
 ./scripts/uninstall.sh           # 删二进制 + 摘掉 niri 配置里的 include
-./scripts/uninstall.sh --purge   # 同时删除 ~/.config/yl-niri
+./scripts/uninstall.sh --purge   # 同时删除 ~/.config/yl-niri-shell
 ```
 
 ## 许可

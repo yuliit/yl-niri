@@ -869,7 +869,11 @@ impl App {
     ///
     /// 必须在表面已建好之后调用。合成器不一定立刻确认：`enter` 要等键盘
     /// 焦点真正落到这个表面才下发，那之前输入法不会产生任何文本。
-    pub fn enable_text_input(&mut self, id: SurfaceId, cursor: CursorRect) -> bool {
+    pub fn enable_text_input(
+        &mut self,
+        id: SurfaceId,
+        cursor: CursorRect,
+    ) -> bool {
         if !self.state.surfaces.contains_key(&id) {
             return false;
         }

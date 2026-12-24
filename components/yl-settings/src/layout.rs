@@ -1041,11 +1041,7 @@ mod tests {
             "换组时要多留一段空白"
         );
         // 收起的分组行高为 0，不会在列里留下任何空隙。
-        assert_eq!(
-            geom.rows[head1 + 1].h,
-            0.0,
-            "收起组的页项高度必须为 0"
-        );
+        assert_eq!(geom.rows[head1 + 1].h, 0.0, "收起组的页项高度必须为 0");
         assert_eq!(
             geom.rows[head2].y,
             geom.rows[head1].bottom() + NAV_GROUP_GAP,

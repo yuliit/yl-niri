@@ -148,7 +148,7 @@ pub struct Thumb {
 
 /// 当前目录的缩略图缓存。
 ///
-/// 目录切换时整批重建：只解 PNG、体积在 `limit` 以内、最多 [`THUMB_LIMIT`]
+/// 目录切换时整批重建：只解 PNG、体积在 `limit` 以内、最多 `THUMB_LIMIT`
 /// 张，长边超过 `max_px` 时先按最近邻缩小再上屏，避免把 4K 原图塞进画布。
 #[derive(Default)]
 pub struct ThumbCache {
@@ -245,7 +245,11 @@ pub fn draw(
     draw_sort_menu(canvas, text, scene);
     draw_menu(canvas, text, scene);
     draw_dialog(canvas, text, scene);
-    Geometry { crumbs, tabs, caret }
+    Geometry {
+        crumbs,
+        tabs,
+        caret,
+    }
 }
 
 fn draw_toolbar(

@@ -184,7 +184,7 @@ mod tests {
     fn sample(title: &str, body: &str) -> Notification {
         Notification {
             id: 1,
-            app: "yl-niri".into(),
+            app: "yl-niri-shell".into(),
             title: title.into(),
             body: body.into(),
             created: Instant::now(),

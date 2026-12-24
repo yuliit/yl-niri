@@ -1,6 +1,6 @@
 [package]
 name = "yl-core"
-description = "yl-niri 的纯逻辑核心：颜色、对比度、Material 3 色板、配置模型"
+description = "yl-niri-shell 的纯逻辑核心：颜色、对比度、Material 3 色板、配置模型"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

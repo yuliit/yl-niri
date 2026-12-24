@@ -1,6 +1,6 @@
 [package]
 name = "yl-monitor"
-description = "yl-niri 的任务管理器：/proc 采样 + 软件渲染"
+description = "yl-niri-shell 的任务管理器：/proc 采样 + 软件渲染"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

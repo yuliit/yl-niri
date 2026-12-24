@@ -1,6 +1,6 @@
 [package]
 name = "yl-app"
-description = "yl-niri 普通窗口组件的公共外壳：表面、帧、增量上传与事件分发"
+description = "yl-niri-shell 普通窗口组件的公共外壳：表面、帧、增量上传与事件分发"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

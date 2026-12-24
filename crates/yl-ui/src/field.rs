@@ -258,17 +258,31 @@ impl Field {
         let tail = self.preedit_after();
         let tail_w = text.measure(tail, size);
         let (x, shift) = self.caret_x(text, content, size);
-        let baseline =
-            content.y + (content.h + text.ascent(size) - text.descent(size)) * 0.5;
+        let baseline = content.y
+            + (content.h + text.ascent(size) - text.descent(size)) * 0.5;
         let x0 = x - shift - before_w - head_w;
 
         // 滚出内容区的部分不能画到相邻控件上，临时套一层裁剪。
         let previous = canvas.clip();
         canvas.set_clip(Some(previous.intersect(content)));
 
-        let used = text.draw(canvas, self.before(), x0, baseline, size, tokens.on_surface);
+        let used = text.draw(
+            canvas,
+            self.before(),
+            x0,
+            baseline,
+            size,
+            tokens.on_surface,
+        );
         if !self.preedit.is_empty() {
-            text.draw(canvas, head, x0 + used, baseline, size, tokens.on_surface);
+            text.draw(
+                canvas,
+                head,
+                x0 + used,
+                baseline,
+                size,
+                tokens.on_surface,
+            );
             text.draw(
                 canvas,
                 tail,
@@ -278,7 +292,12 @@ impl Field {
                 tokens.on_surface,
             );
             canvas.fill_rect(
-                Rect::new(x0 + used, content.bottom() - 1.0, head_w + tail_w, 1.0),
+                Rect::new(
+                    x0 + used,
+                    content.bottom() - 1.0,
+                    head_w + tail_w,
+                    1.0,
+                ),
                 tokens.primary,
             );
         }

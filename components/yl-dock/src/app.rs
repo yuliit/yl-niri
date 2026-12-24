@@ -1,3 +1,10 @@
+//! Dock 的主循环：一块常驻（或自动隐藏）的贴底表面加一块热区表面。
+//!
+//! 窗口列表来自 niri 的事件流，IPC 负责 `Show` / `Hide` / `Reload`；没有新
+//! 事件、动画也已收敛时主循环完全阻塞，不靠定时轮询。自动隐藏模式下收起后
+//! 主表面销毁、只留一条透明热区，指针进入热区才重新建表面，因此常驻内存与
+//! 合成器侧的开销都只在可见时产生。
+
 use crate::{apps, layout, paint};
 use std::process::ExitCode;
 use std::time::Instant;

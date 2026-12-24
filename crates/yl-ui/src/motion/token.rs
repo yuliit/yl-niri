@@ -1,4 +1,7 @@
 //! Material 3 弹簧令牌。
+//!
+//! 令牌与 `[motion]` 的方案一一对应：Expressive 与 Standard 各有一套刚度 / 阻
+//! 尼比，组件只按「快 / 默认 / 慢」三档取值，不把具体数字写死在绘制代码里。
 
 use yl_core::config::MotionScheme;
 

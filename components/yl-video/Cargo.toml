@@ -1,6 +1,6 @@
 [package]
 name = "yl-video"
-description = "yl-niri 的视频播放器：ffmpeg 解码、字幕、播放控制"
+description = "yl-niri-shell 的视频播放器：ffmpeg 解码、字幕、播放控制"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

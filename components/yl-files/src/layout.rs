@@ -1223,12 +1223,12 @@ mod tests {
     #[test]
     fn crumbs_elide_the_middle_when_too_wide() {
         let layout = compute(320.0, 640.0, false);
-        let path = Path::new("/home/user/Downloads/projects/yl-niri");
+        let path = Path::new("/home/user/Downloads/projects/yl-niri-shell");
         let crumbs = crumbs(&layout, path, |label| label.len() as f32 * 9.0);
         let labels: Vec<&str> =
             crumbs.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(labels.first().copied(), Some("/"));
-        assert_eq!(labels.last().copied(), Some("yl-niri"));
+        assert_eq!(labels.last().copied(), Some("yl-niri-shell"));
         assert!(labels.contains(&"…"));
         assert!(
             crumbs.last().unwrap().rect.right() <= crumb_area(&layout).right()

@@ -4,7 +4,7 @@
 //! 让 `yld` 与各组件可以用最简单的线程模型接上。
 //!
 //! 仅 Linux（niri + Wayland）是一等目标；其他平台留一个只会报
-//! [`IpcError::NotRunning`] 的桩实现，保证 workspace 在开发机上能编译、能跑测试。
+//! [`crate::IpcError::NotRunning`] 的桩实现，保证 workspace 在开发机上能编译、能跑测试。
 
 pub use unix_impl::{
     dismiss, send_component, send_component_now, send_request, Client,
@@ -329,7 +329,7 @@ mod unix_impl {
     ///
     /// `Show` / `Hide` / `Reload` / `Quit` 这类一次性指令没有调用方会用到的
     /// 返回值，等应答只是白等：对端主循环若恰好卡在一条外部命令上，调用方
-    /// 最多要陪它等满 [`READ_TIMEOUT`]。写完立刻关闭，对端把 `Ok` 写进一个
+    /// 最多要陪它等满 `READ_TIMEOUT`。写完立刻关闭，对端把 `Ok` 写进一个
     /// 已经关掉的连接也无所谓——监听线程本就忽略这个错误。
     ///
     /// 返回值只反映「有没有把请求送进 socket」：连不上说明组件没在跑，

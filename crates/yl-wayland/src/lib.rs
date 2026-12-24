@@ -1,4 +1,4 @@
-//! yl-wayland —— yl-niri 的 Wayland 基础层。
+//! yl-wayland —— yl-niri-shell 的 Wayland 基础层。
 //!
 //! 这一层把「连接合成器、拿全局对象、建 layer-shell 表面、上传共享内存位图、
 //! 收输入事件」这些样板代码收拢到一个 [`App`] 里，让 `yl-bar` / `yl-notify` /
@@ -6,7 +6,7 @@
 //!
 //! - [`types`] 是与协议细节无关的抽象（层级、锚点、事件），上层组件的布局与
 //!   事件处理可以完全单测；
-//! - [`App`] 是真实的 Wayland 客户端，实现在 [`linux`]。
+//! - [`App`] 是真实的 Wayland 客户端，实现放在私有的 `linux` 模块里。
 
 pub mod types;
 

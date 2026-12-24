@@ -1,4 +1,7 @@
 //! 缓动曲线与可插值类型。
+//!
+//! 这里只有纯数值映射，不含时间与状态：什么时候开始插值、插多久，由
+//! `Spring` / `Tween` 与组件决定，曲线本身不记得自己走到哪一步。
 
 use crate::geom::{Insets, Radii, Rect};
 use crate::paint::Color;

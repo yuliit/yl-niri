@@ -1,6 +1,6 @@
 [package]
 name = "yl-note"
-description = "yl-niri 的文本编辑器：自绘缓冲、语法着色与撤销栈"
+description = "yl-niri-shell 的文本编辑器：自绘缓冲、语法着色与撤销栈"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

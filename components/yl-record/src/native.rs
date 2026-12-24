@@ -808,7 +808,7 @@ impl Native {
 
     /// 收尾：停帧、关管道、等编码器写完。
     ///
-    /// 只等 [`STOP_GRACE`]，超过就直接脱离线程：线程会在下一次模式检查时
+    /// 只等 `STOP_GRACE`，超过就直接脱离线程：线程会在下一次模式检查时
     /// 自己退出并回收编码器，界面不会为了等 ffmpeg 收尾而卡住。
     pub fn stop(&mut self) -> bool {
         self.mode.store(STOP, Ordering::SeqCst);

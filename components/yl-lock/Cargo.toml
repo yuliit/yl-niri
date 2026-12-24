@@ -1,6 +1,6 @@
 [package]
 name = "yl-lock"
-description = "yl-niri 的锁屏：ext-session-lock-v1 + PAM 认证"
+description = "yl-niri-shell 的锁屏：ext-session-lock-v1 + PAM 认证"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

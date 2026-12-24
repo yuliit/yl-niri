@@ -1,6 +1,6 @@
-//! `yl` —— yl-niri 桌面套件的统一命令入口。
+//! `yl` —— yl-niri-shell 桌面套件的统一命令入口。
 //!
-//! 所有组件共享同一份 `~/.config/yl-niri/config.toml`，本程序负责初始化、
+//! 所有组件共享同一份 `~/.config/yl-niri-shell/config.toml`，本程序负责初始化、
 //! 派生配置渲染、状态查询，以及把快捷键动作转成对守护/组件的调用。
 
 mod cmd_config;
@@ -12,7 +12,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use yl_ipc::{transport, Request};
 
 #[derive(Parser)]
-#[command(name = "yl", version, about = "yl-niri 桌面套件统一入口")]
+#[command(name = "yl", version, about = "yl-niri-shell 桌面套件统一入口")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -185,7 +185,7 @@ enum WallAction {
         /// 随机种子，同一个种子出同一张图
         #[arg(long, default_value_t = 1)]
         seed: u64,
-        /// 输出路径，缺省写到 ~/.config/yl-niri/generated/
+        /// 输出路径，缺省写到 ~/.config/yl-niri-shell/generated/
         #[arg(long)]
         out: Option<String>,
         /// 生成后立即设为壁纸

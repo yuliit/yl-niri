@@ -17,8 +17,8 @@ use yl_core::paths;
 use yl_core::png::{self, Image};
 use yl_ipc::Component;
 use yl_ui::{
-    load_config, palette_from, Canvas, Color, FeedbackSet, Material,
-    MotionSpec, Shape, Slide, TextEngine, Tokens, Tween, TypeScale,
+    load_config, Canvas, Color, FeedbackSet, MotionSpec, Shape, Slide,
+    TextEngine, Tokens, Tween, TypeScale,
 };
 use yl_wayland::PointerButton;
 
@@ -988,7 +988,7 @@ mod tests {
 
     fn test_app() -> MusicApp {
         let config = Config::default();
-        let palette = palette_from(&config);
+        let palette = yl_ui::palette_from(&config);
         let tokens = Tokens::from_palette(&palette);
         let mut track =
             Track::from_path(Path::new("a.wav")).expect("合法扩展名");

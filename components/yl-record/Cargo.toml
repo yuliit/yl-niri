@@ -1,6 +1,6 @@
 [package]
 name = "yl-record"
-description = "yl-niri 的录屏组件：倒计时、计时、wf-recorder 采集与 HUD"
+description = "yl-niri-shell 的录屏组件：倒计时、计时、wf-recorder 采集与 HUD"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "yl-notify"
-description = "yl-niri 的 Material 3 通知守护"
+description = "yl-niri-shell 的 Material 3 通知守护"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

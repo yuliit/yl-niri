@@ -1,6 +1,6 @@
 //! 配置模型：默认值、反序列化、钳位、版本迁移。
 //!
-//! `config.toml` 是 yl-niri 的唯一真相源。本模块负责把它变成强类型结构，
+//! `config.toml` 是 yl-niri-shell 的唯一真相源。本模块负责把它变成强类型结构，
 //! 并在加载时完成三件事：版本迁移、非法值钳位、未知枚举回落默认。
 //! 行为与 GAMUT 的 `ms_config_clamp` / `ms_config_*_default` 对齐。
 
@@ -16,7 +16,7 @@ pub const CURRENT_VERSION: u32 = 1;
 pub enum ConfigError {
     #[error("配置解析失败：{0}")]
     Parse(#[from] toml::de::Error),
-    #[error("配置版本 {found} 高于当前支持的 {current}，请升级 yl-niri")]
+    #[error("配置版本 {found} 高于当前支持的 {current}，请升级 yl-niri-shell")]
     TooNew { found: u32, current: u32 },
 }
 
@@ -898,7 +898,7 @@ pub struct Window {
     pub size: SizeTier,
     /// 是否记住用户上次调整后的尺寸。
     ///
-    /// 记下的尺寸写在 `~/.local/state/yl-niri/windows/` 下，与配置文件分离：
+    /// 记下的尺寸写在 `~/.local/state/yl-niri-shell/windows/` 下，与配置文件分离：
     /// 配置是用户手写的唯一真相源，运行期状态不该混进去。
     pub remember: bool,
 }

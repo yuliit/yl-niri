@@ -1,6 +1,6 @@
 [package]
 name = "yl-term"
-description = "yl-niri 的自研终端：PTY + VT 解析 + 软件渲染"
+description = "yl-niri-shell 的自研终端：PTY + VT 解析 + 软件渲染"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

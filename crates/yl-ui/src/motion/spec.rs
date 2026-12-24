@@ -1,4 +1,7 @@
 //! 由 `[motion]` 派生的动画参数。
+//!
+//! 只读配置、不持有状态：组件每帧向它要一个新原语（[`MotionSpec::spring`] /
+//! [`MotionSpec::tween`]）即可，配置热重载后重新派生一份就行，无需重建组件。
 
 use crate::style::Durations;
 use yl_core::config::{Motion as MotionConfig, MotionScheme};

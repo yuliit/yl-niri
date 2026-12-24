@@ -1,6 +1,6 @@
 [package]
 name = "yl-ui"
-description = "yl-niri 的 Material 3 软件渲染层"
+description = "yl-niri-shell 的 Material 3 软件渲染层"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

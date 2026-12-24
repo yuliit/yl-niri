@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# yl-niri 一键安装（Arch Linux）。
+# yl-niri-shell 一键安装（Arch Linux）。
 #
 # 用法：
 #   ./scripts/install.sh              # 装依赖 + 构建 + 装二进制 + 初始化配置
 #   ./scripts/install.sh --no-deps    # 跳过 pacman（依赖已齐时）
 #   ./scripts/install.sh --no-build   # 跳过 cargo build（复用已有产物）
-#   ./scripts/install.sh --takeover-niri-config  # 备份后让 yl-niri 接管 niri 配置
+#   ./scripts/install.sh --takeover-niri-config  # 备份后让 yl-niri-shell 接管 niri 配置
 #
 # 幂等：重复执行只更新二进制与派生配置，不会覆盖用户改过的 config.toml。
 
@@ -14,7 +14,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN_DIR="${YL_BIN_DIR:-$HOME/.local/bin}"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
-YL_DIR="$CONFIG_HOME/yl-niri"
+YL_DIR="$CONFIG_HOME/yl-niri-shell"
 NIRI_CONFIG="$CONFIG_HOME/niri/config.kdl"
 BINARIES=(yl yld yl-bar yl-dock yl-notify yl-panel yl-term yl-lock yl-files yl-settings yl-monitor yl-note yl-pic yl-music yl-video yl-record)
 
@@ -180,6 +180,18 @@ log "初始化配置"
 mkdir -p "$(dirname "$NIRI_CONFIG")"
 include_line="include \"$YL_DIR/generated/niri.kdl\""
 
+# 仓库改名前配置放在 `yl-niri` 下，老用户的 niri 主配置里 include 还指着旧目录。
+# niri 遇到 include 指向不存在的文件会整份配置加载失败（等于回落到内置默认键位），
+# 所以先把旧路径就地换成新的，后面的 validate 才是在真实可用的配置上做的。
+LEGACY_INCLUDE="include \"$CONFIG_HOME/yl-niri/generated/niri.kdl\""
+if [[ -f "$NIRI_CONFIG" ]] && grep -qF "$LEGACY_INCLUDE" "$NIRI_CONFIG"; then
+    log "把 niri 配置里的旧 include 换成 $YL_DIR"
+    tmp="$(mktemp)"
+    sed "s|$LEGACY_INCLUDE|$include_line|g" "$NIRI_CONFIG" >"$tmp"
+    cat "$tmp" >"$NIRI_CONFIG"
+    rm -f "$tmp"
+fi
+
 # 原配置单独校验：失败说明它本身就有问题（常见于手工编辑留下的重复键位）。
 niri_config_invalid() {
     local config="$1" out
@@ -214,13 +226,13 @@ backup_niri_config() {
 
 write_minimal_niri_config() {
     {
-        printf '// 由 yl-niri 的 install.sh 创建；托管段落见下面的 include。\n'
+        printf '// 由 yl-niri-shell 的 install.sh 创建；托管段落见下面的 include。\n'
         printf '%s\n' "$include_line"
     } >"$NIRI_CONFIG"
 }
 
 append_include() {
-    printf '\n// 由 yl-niri 的 install.sh 追加\n%s\n' "$include_line" >>"$NIRI_CONFIG"
+    printf '\n// 由 yl-niri-shell 的 install.sh 追加\n%s\n' "$include_line" >>"$NIRI_CONFIG"
 }
 
 report_niri_error() {
@@ -248,13 +260,13 @@ elif ! command -v niri >/dev/null; then
 elif niri_config_invalid "$NIRI_CONFIG"; then
     warn "现有 niri 配置本身无法通过校验，niri 会忽略它并回落到内置默认配置："
     report_niri_error
-    warn "修好上面的问题后重跑，或让 yl-niri 接管（会先备份原配置）："
+    warn "修好上面的问题后重跑，或让 yl-niri-shell 接管（会先备份原配置）："
     warn "  $0 --takeover-niri-config"
 elif niri_include_rejected "$NIRI_CONFIG"; then
     warn "托管片段与现有配置的键位冲突，niri 会拒绝整份配置，因此没有改动它："
     report_niri_error
     warn "yl 的键位默认挂在 Mod+Alt 下，也可以改 $YL_DIR/config.toml 的 [keys] 避开冲突；"
-    warn "删掉冲突键位后重跑，或让 yl-niri 接管（会先备份原配置）："
+    warn "删掉冲突键位后重跑，或让 yl-niri-shell 接管（会先备份原配置）："
     warn "  $0 --takeover-niri-config"
 else
     backup_niri_config
