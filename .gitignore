@@ -21,6 +21,10 @@ tmp/
 tmp-inject/
 .marscode/
 
+# 各机器自己的构建参数（例如限制 cargo 并行作业数以免小内存机器被换页拖死），
+# 因人而异，不进仓库
+.cargo/
+
 # RustRover
 #  JetBrains specific template is maintained in a separate JetBrains.gitignore that can
 #  be found at https://github.com/github/gitignore/blob/main/Global/JetBrains.gitignore
