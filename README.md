@@ -53,7 +53,7 @@
 ## 安装
 
 ```bash
-git clone https://github.com/yuliit/yl-niri.git
+git clone https://github.com/yuliyl/yl-niri.git
 cd yl-niri
 ./scripts/install.sh
 ```
