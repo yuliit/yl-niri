@@ -8,9 +8,6 @@ use yl_core::config::RecordFormat;
 pub const PREFIX: &str = "yl-record";
 
 /// 由时间戳拼出文件名，例如 `yl-record-2026-12-12_20-30-00.mp4`。
-///
-/// 时间戳里的空格、斜杠等字符会被丢弃，只保留字母、数字、`-` 与 `_`；
-/// 清洗后为空时回退到 `unknown`，保证文件名始终可用。
 pub fn file_name(stamp: &str, format: RecordFormat) -> String {
     let clean: String = stamp
         .chars()

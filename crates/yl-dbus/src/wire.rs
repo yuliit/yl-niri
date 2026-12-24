@@ -71,7 +71,6 @@ pub fn align_of(signature: &str) -> usize {
 }
 
 /// 从签名里切出第一个完整类型。
-///
 /// `a{sv}`、`(ii)`、`as` 都要整体取出，不能只看首字符。
 pub fn first_type(signature: &str) -> Result<String, String> {
     let mut depth = 0i32;

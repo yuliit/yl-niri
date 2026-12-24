@@ -7,13 +7,7 @@ use crate::png::Image;
 
 use super::primitives::{cover, put, ramp, rand, RgbF};
 
-/// 沙丘：远天由靛蓝褪成暖橙，一轮低悬的夕阳压在沙脊后面；五道沙脊由远
-/// 及近铺开，迎光的一侧亮、背光的一侧沉，脊线上留一道细窄的受光边，沙面
-/// 上浮着一层被风梳理过的波纹。
-///
-/// 关键是「坡度」：每条脊线都先算出一条起伏曲线，再对相邻列做差分得到坡
-/// 度，据此判断这一小段沙面是朝着太阳还是背着太阳。有了明暗交替，沙脊才
-/// 是立体的，而不是一条条纯色色带。
+/// 沙丘：远天由靛蓝褪成暖橙，一轮低悬的夕阳压在沙脊之后，近景为五层沙脊。
 pub(super) fn dune(image: &mut Image, hue: f64, seed: u64) {
     let width = image.width;
     let height = image.height;
@@ -60,7 +54,7 @@ pub(super) fn dune(image: &mut Image, hue: f64, seed: u64) {
             let w3 = (u * freq * 5.1 * tau + phase * 1.7).sin();
             row.push((level + amp * (0.72 * w1 + 0.26 * w2 + 0.10 * w3)) * hf);
         }
-        // 坡度：相邻列的差分，供受光 / 背光判断用。
+        // 相邻列的差分，用于判断受光 / 背光。
         let mut srow = vec![0.0f32; width as usize];
         for (x, out) in srow.iter_mut().enumerate() {
             let xa = x.saturating_sub(2);
@@ -91,7 +85,7 @@ pub(super) fn dune(image: &mut Image, hue: f64, seed: u64) {
             let band = (-((ny - sun_y) / 0.075).powi(2)).exp()
                 * (-((nx - sun_x) / 0.42).powi(2)).exp();
             color = color.over(sun_halo, band * 0.24);
-            // 太阳本体：边缘压暗，像沉在沙尘里。
+            // 太阳本体：边缘压暗，模拟沉入沙尘。
             let dx = (nx - sun_x) * wf;
             let dy = (ny - sun_y) * hf;
             let ds = (dx * dx + dy * dy).sqrt();
@@ -101,7 +95,7 @@ pub(super) fn dune(image: &mut Image, hue: f64, seed: u64) {
                 color = color.mix(disc, cover(ds - sun_r));
             }
 
-            // 最靠前的、脊线在本像素之上的那一层就是脚下的沙面。
+            // 脊线在本像素之上的最后一层即脚下的沙面。
             let mut hit: Option<usize> = None;
             for (k, row) in edges.iter().enumerate() {
                 if y as f32 >= row[x as usize] {
@@ -116,7 +110,7 @@ pub(super) fn dune(image: &mut Image, hue: f64, seed: u64) {
                 let facing = if sun_x >= nx { 1.0 } else { -1.0 };
                 let lit = (0.5 - slope * 0.55 * facing).clamp(0.0, 1.0);
                 let mut tone = sand[k];
-                // 受光面提亮、背光面压暗，沙脊这才有转折。
+                // 受光面提亮、背光面压暗，形成沙脊的明暗转折。
                 tone = tone.mix(crest_light, lit * 0.30);
                 tone = tone.mix(crest_shade, (1.0 - lit) * 0.34);
                 // 越往脊下越暗：沙谷里有环境遮蔽。
@@ -134,7 +128,7 @@ pub(super) fn dune(image: &mut Image, hue: f64, seed: u64) {
                     crest_shade,
                     ripple.max(0.0) * 0.06 * (0.4 + 0.2 * k as f32),
                 );
-                // 远脊压在暖光里，往雾色上靠一点。
+                // 远脊向雾色靠拢，形成空气透视。
                 let far = 1.0 - k as f32 / layers as f32;
                 tone = tone.mix(haze, far * 0.30);
                 color = tone;

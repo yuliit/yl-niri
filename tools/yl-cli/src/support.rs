@@ -1,9 +1,7 @@
 //! 配置加载、色板构建与外部进程调用等公共支撑。
 //!
-//! `yl` 里唯一碰「读配置、起外部进程」的地方，各命令模块都从这里拿，避免同一
-//! 条命令在几处各自拼一套调用方式。`run_capture` / `run_quiet` / `spawn_detached`
-//! 三档分别对应「要输出」「只要成败」「后台长跑」，语义固定后调用方不必再想
-//! 要不要等、要不要收尸。
+//! `yl` 里唯一碰「读配置、起外部进程」的地方，各命令模块都从这里拿，
+//! 避免同一件事写两遍。
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -27,16 +25,14 @@ pub fn load_config() -> anyhow::Result<Config> {
 }
 
 /// 由配置与壁纸构建色板。
-///
-/// 优先级：`theme.seeds` 显式指定 > 壁纸采样 > 内置默认种子。
 pub fn build_palette(config: &Config, override_wall: Option<&Path>) -> Palette {
     palette::generate(&build_input(config, override_wall))
 }
 
 /// 由配置与壁纸算出调色板输入。
 ///
-/// `yl theme --palette` 需要同一份输入来展开色阶，否则展示的调色板可能与
-/// 实际渲染用的颜色不一致。
+/// `yl theme --palette` 需要同一份输入来展开色阶，否则展示的调色板可能与屏幕上
+/// 实际用的不一致。
 pub fn build_input(
     config: &Config,
     override_wall: Option<&Path>,
@@ -65,10 +61,7 @@ pub fn build_input(
 
 /// 当前壁纸的采样结果。
 ///
-/// 顺序是「图片文件 > 派生结果」：来源是 `file` 且文件存在时，直接解码最新图片，
-/// 比读上一次落盘的结果更可靠；内置壁纸没有文件可解码，改读 `yld` 写下的
-/// `generated/wallpaper.toml`，否则命令行会退化成内置默认种子，和屏幕上的壁纸
-/// 对不上。
+/// 读 `generated/wallpaper.toml`；读不到时退化成内置默认种子，与屏幕上的壁纸会对不上。
 pub fn wallpaper_sample(
     config: &Config,
     override_wall: Option<&Path>,

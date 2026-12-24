@@ -1,10 +1,7 @@
 //! Unix Socket 传输层。
 //!
 //! 只提供最朴素的「一行 JSON 请求 / 一行 JSON 应答」语义，不引入异步运行时，
-//! 让 `yld` 与各组件可以用最简单的线程模型接上。
-//!
-//! 仅 Linux（niri + Wayland）是一等目标；其他平台留一个只会报
-//! [`crate::IpcError::NotRunning`] 的桩实现，保证 workspace 在开发机上能编译、能跑测试。
+//! 调用方按需自建线程。
 
 pub use unix_impl::{
     dismiss, send_component, send_component_now, send_request, Client,
@@ -28,17 +25,13 @@ mod unix_impl {
     /// 写请求的上限：只是把一个 JSON 行塞进 socket，5 秒足够。
     const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
-    /// 等应答的上限。
-    ///
-    /// 对端进程可能活着、但主循环卡在一条外部命令上（读剪贴板、等
-    /// NetworkManager）。没有上限时客户端会陪着它一起卡死——面板和状态栏
-    /// 都是在自己的主循环里发请求的，卡在这里等于整个界面冻住。宁可超时报
-    /// 「守护不可达」，也不要无限等待。
+/// 等应答的上限。
+///
+/// 对端进程可能活着、但主循环卡在一条外部命令上（读剪贴板、等 `wpctl` 返回），
+/// 因此不能无限等待。
     const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
     /// 单行传输的客户端句柄。
-    ///
-    /// 读端用 `BufReader` 持有，避免每次调用都新建缓冲而丢失预读数据。
     pub struct Client {
         reader: BufReader<UnixStream>,
         writer: UnixStream,
@@ -94,9 +87,6 @@ mod unix_impl {
 
     impl Server {
         /// 绑定路径；父目录自动创建，残留文件自动清理。
-        ///
-        /// 清理前先试探连接：正在运行的实例持有的是同一个路径上的 socket，
-        /// 无条件删除会让它的监听变成「文件已消失」的死连接，此后所有客户端
         /// 都拿到 `Connection refused`，只能重启那个进程。
         pub fn bind(path: &Path) -> Result<Self, IpcError> {
             if let Some(parent) = path.parent() {
@@ -148,10 +138,6 @@ mod unix_impl {
     }
 
     /// 组件侧的后台监听器。
-    ///
-    /// 每个常驻组件在自己的标准路径上起一条线程收指令，主循环用
-    /// [`Listener::poll`] 非阻塞取走消息，因此不必把 Wayland 事件循环拆开。
-    /// 应答由监听线程直接发出：`Ping` 回 `Pong`，其余指令入队后回 `Ok`。
     pub struct Listener {
         rx: mpsc::Receiver<ComponentRequest>,
         /// 唤醒管道读端：监听线程收到指令后写一个字节，主循环据此立刻醒来。
@@ -160,7 +146,6 @@ mod unix_impl {
 
     impl Listener {
         /// 在 `component` 的标准路径上开始监听。
-        ///
         /// 绑定失败时打印原因并返回空监听器，组件仍能正常显示，只是无法热重载。
         pub fn spawn(component: Component) -> Self {
             let (tx, rx) = mpsc::channel();
@@ -199,26 +184,17 @@ mod unix_impl {
         }
 
         /// 唤醒 fd：交给 Wayland 事件循环的 `poll`，指令一到就返回。
-        ///
-        /// 没有它，组件静止时会一直阻塞到下一个时钟跳变，热重载要等几十秒。
         pub fn wake_fd(&self) -> Option<i32> {
             self.wake.as_ref().map(|wake| wake.as_raw_fd())
         }
 
         /// 是否真的拿到了标准路径的监听权。
-        ///
-        /// 同一条路径上已有实例时绑定会失败，这时本进程只是「第二个窗口」，
-        /// 该把指令转交给常驻的那个再退出，而不是再开一层浮层。
         pub fn listening(&self) -> bool {
             self.wake.is_some()
         }
     }
 
     /// 监听线程主体：只做 `accept`，每条连接交给独立线程。
-    ///
-    /// 串行处理时，一个连上却不发数据的客户端会把监听线程钉在读端上，
-    /// 此后所有指令都进不来——表现就是「组件再也叫不出来」。连接各自独立
-    /// 后，监听线程永远只做 `accept`。
     fn serve(
         server: Server,
         tx: mpsc::Sender<ComponentRequest>,
@@ -314,11 +290,6 @@ mod unix_impl {
     }
 
     /// 请另一个组件收起它的弹层：单向发送，不等应答。
-    ///
-    /// 弹层之间没有共享状态，谁弹出就顺手请对方收起：两个独占键盘的浮层
-    /// 叠在一起时，后弹出的那个反而可能拿不到焦点，看起来像「点了没反应」。
-    /// 放到独立线程里发——主循环不该为了一个收尾动作停下来；对方没在跑时
-    /// 连接会立刻失败，当作无事发生。
     pub fn dismiss(component: Component) {
         std::thread::spawn(move || {
             let _ = send_component_now(component, &ComponentRequest::Hide);
@@ -326,14 +297,6 @@ mod unix_impl {
     }
 
     /// 单向发送指令：写完就关，不等应答。
-    ///
-    /// `Show` / `Hide` / `Reload` / `Quit` 这类一次性指令没有调用方会用到的
-    /// 返回值，等应答只是白等：对端主循环若恰好卡在一条外部命令上，调用方
-    /// 最多要陪它等满 `READ_TIMEOUT`。写完立刻关闭，对端把 `Ok` 写进一个
-    /// 已经关掉的连接也无所谓——监听线程本就忽略这个错误。
-    ///
-    /// 返回值只反映「有没有把请求送进 socket」：连不上说明组件没在跑，
-    /// 调用方据此决定要不要自己拉起。
     pub fn send_component_now(
         component: Component,
         request: &ComponentRequest,

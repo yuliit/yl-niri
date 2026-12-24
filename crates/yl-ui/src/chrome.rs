@@ -1,11 +1,5 @@
 //! 统一窗口外壳：标题栏 + 关闭按钮 + 内容区。
-//!
 //! 无标题栏的 Wayland 浮层（layer-shell）没有服务端装饰，关闭入口只能自己画。
-//! 之前每个组件各画一套顶栏，导致同一套界面里出现多种标题样式。这里把
-//! 「页头几何 + 标题排版 + 关闭按钮」收敛成一份实现，所有组件共用。
-//!
-//! 外壳只负责顶部一条，内容区怎么切分仍由各组件自己决定——设置窗口有侧栏、
-//! 播放器有播放条，这些差异不属于外壳。
 
 use crate::geom::Rect;
 use crate::icon;
@@ -19,9 +13,6 @@ use crate::widget::icon_button_feedback;
 pub const CLOSE_HIT: f32 = 44.0;
 
 /// 关闭按钮的命中测试：把按钮矩形撑到 [`CLOSE_HIT`] 的最小可点尺寸。
-///
-/// 关闭按钮视觉上只有 32px，直接按视觉矩形判定会「看着点中了却关不掉」。
-/// 各组件都拿这一份判定，别处再自己算一次很容易把撑开量写错。
 pub fn hits_close(rect: Rect, x: f32, y: f32) -> bool {
     let grow = ((CLOSE_HIT - rect.w) * 0.5).max(0.0);
     rect.expand(grow).contains(x, y)
@@ -61,10 +52,6 @@ pub struct ChromeSpec {
 
 impl ChromeSpec {
     /// 按间距令牌推导一套默认外壳尺寸。
-    ///
-    /// 页头高度固定取工具栏那一档（[`Spacing::toolbar`]），不再按「两行文字」
-    /// 推导——设置页曾因此长到 72、终端长到 84，同一套界面里三种顶栏高度。
-    /// 标题只占一行，字号统一用 `title`，高度自然只随间距刻度变。
     pub fn new(spacing: &Spacing, _scale: &TypeScale) -> Self {
         Self {
             title_height: spacing.toolbar(),
@@ -145,8 +132,6 @@ impl Chrome {
     }
 
     /// 命中测试：点到的位置是否是拖动把手。
-    ///
-    /// 无边框窗口没有服务端标题栏，页头就是唯一的拖动把手；关闭按钮上
     /// 必须排除，否则「点关闭」会变成「拖窗口」。
     pub fn hits_drag(&self, x: f32, y: f32) -> bool {
         self.bar.contains(x, y) && !self.hits_close(x, y)
@@ -168,12 +153,7 @@ pub struct ChromeScene<'a> {
 }
 
 /// 画页头：底色、分隔线、图标 + 标题（+ 补充信息）、关闭按钮。
-///
-/// 所有组件共用同一版式：左侧图标紧接标题，右侧只有一个关闭按钮。
-/// 标题固定用 `title` 字号，副标题缩到 `label_small` 跟在标题后面——
 /// 信息不丢，但顶栏永远只有一行高。
-///
-/// 返回关闭按钮的图标内容区，便于组件在需要时叠加额外图元。
 pub fn draw(
     canvas: &mut Canvas,
     text: &mut TextEngine,

@@ -1,14 +1,6 @@
 //! Material 3 色板生成。
 //!
-//! 流程与 GAMUT 的 `palette.c` 对齐：
-//! 1. 壁纸缩放到 64×64 后取像素；
-//! 2. 过滤低饱和/低明度像素；
-//! 3. 落入 12 个 30° 色相桶，按 `sat * val` 加权；
-//! 4. 取权重 ≥ 3% 且色相间距 ≥ 60° 的三个种子；
-//! 5. 依深浅模式生成 27 色；
-//! 6. 所有前景/背景对过 WCAG 4.5:1 校验。
-//!
-//! 本模块只接收原始 RGBA 数据，不读文件，因此可直接单测。
+//! 流程与 GAMUT 的 `palette.c` 对齐：种子色 → 色调调色板 → 方案色 → 对比度校正。
 
 use std::cmp::Ordering;
 
@@ -30,9 +22,6 @@ pub const MIN_WEIGHT_SHARE: f64 = 0.03;
 pub const MIN_HUE_GAP: f64 = 60.0;
 
 /// 采样失败时的兜底种子。
-///
-/// 只在「数据不足、根本无法采样」时才用到：真正的灰阶壁纸会走 `neutral_seeds`，
-/// 用壁纸自己的灰度生成一套单色主题，而不是硬塞一组与壁纸无关的蓝绿橙。
 pub const DEFAULT_SEEDS: [Rgb; 3] = [
     Rgb::new(0x76, 0xA9, 0xFA),
     Rgb::new(0x6E, 0xC6, 0xA6),
@@ -43,10 +32,6 @@ pub const DEFAULT_SEEDS: [Rgb; 3] = [
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sample {
     /// 三个种子色。
-    ///
-    /// 有色相的壁纸里，种子已归一化到适合做强调色的明度/饱和度区间；灰阶
-    /// 壁纸的三个种子则都等于全图均值，饱和度接近 0，由 `TonalSet` 判定为
-    /// monochrome 后生成低饱和主题。
     pub seeds: [Rgb; 3],
     /// 全图平均相对亮度，用于 `theme.mode = "auto"` 判定。
     pub luma: f64,
@@ -62,9 +47,6 @@ struct Bin {
 }
 
 /// 从原始 RGBA 像素采样种子色。
-///
-/// `rgba` 应为 `width * height * 4` 字节的紧密排列数据；调用方负责先把壁纸
-/// 缩放到 [`SAMPLE`] 尺寸。数据不足或为空时返回 `None`。
 pub fn sample_pixels(rgba: &[u8], width: u32, height: u32) -> Option<Sample> {
     let pixels = (width as usize).checked_mul(height as usize)?;
     if pixels == 0 || rgba.len() < pixels * 4 {
@@ -122,23 +104,11 @@ pub fn sample_pixels(rgba: &[u8], width: u32, height: u32) -> Option<Sample> {
 }
 
 /// 灰阶壁纸的种子：三个种子都用壁纸自己的灰度。
-///
-/// 与 [`DEFAULT_SEEDS`] 的取舍不同：黑白壁纸配一套蓝绿橙的强调色，是「主题
-/// 与壁纸脱钩」最明显的样子。这里保留均值自身的色相与饱和度（灰阶的饱和度
-/// 接近 0），交给 [`TonalSet::build`] 生成单色主题——低饱和度的主色正是
-/// Material You 对灰阶壁纸的标准答案。
 fn neutral_seeds(mean: Rgb) -> [Rgb; 3] {
     [mean; 3]
 }
 
 /// 按步长抽样求平均相对亮度。
-///
-/// `step` 是采样间隔：1 为逐像素，2 为每隔一个取一个，0 按 1 处理。壁纸动辄
-/// 八百万像素，逐像素做 sRGB 线性化在冷启动时能被用户感知到，所以允许调用方
-/// 用步长换速度——亮度只用于「深色还是浅色」这一个二选一判断，抽样足够。
-///
-/// 与 [`sample_pixels`] 的区别：后者固定遍历全图并顺带算 luma，这里不碰色相
-/// 统计，可以在原图尺寸上采样而不必先缩到 [`SAMPLE`]。
 pub fn average_luma(
     rgba: &[u8],
     width: u32,
@@ -277,10 +247,7 @@ pub struct Palette {
 }
 
 /// 语义角色在深/浅主题下对应的 tone 号。
-///
-/// 这套映射就是 Material 3 的标准：深色主题把「主色」放在 tone 80，浅色
-/// 主题放在 tone 40；容器色反过来。因为 tone 直接等于 CIE L*，80/20 与
-/// 90/30 的组合天然满足 WCAG 4.5:1，不需要事后硬调。
+/// 主题放在 tone 40；容器色反过来。
 mod role_tone {
     pub const DARK: [f64; 4] = [80.0, 20.0, 30.0, 90.0];
     pub const LIGHT: [f64; 4] = [40.0, 100.0, 90.0, 10.0];
@@ -388,10 +355,6 @@ impl Palette {
 }
 
 /// 由输入生成完整色板。
-///
-/// 先把三个种子色展开成六条色阶，再按 M3 的标准 tone 映射取语义角色。这样
-/// `yl theme --palette` 展示的调色板与实际用到的颜色是同一份数据，不存在
-/// 「展示一套、实际用另一套」的偏差。
 pub fn generate(input: &PaletteInput) -> Palette {
     let tonal =
         TonalSet::build(input.seeds, input.chroma_boost, input.surface_tint);

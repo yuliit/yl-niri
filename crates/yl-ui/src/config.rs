@@ -92,9 +92,6 @@ pub fn load_term() -> TermFile {
 }
 
 /// 读取 `config.toml`，失败时用默认值。
-///
-/// [`Config::from_toml_str`] 内部已经做过版本迁移与钳位，这里只负责把
-/// 「读不到」与「解析失败」翻译成一句能看懂的提示，然后退回默认配置。
 pub fn load_config() -> Config {
     let path = paths::config_file();
     match std::fs::read_to_string(&path) {
@@ -119,11 +116,6 @@ pub fn load_config() -> Config {
 }
 
 /// 由配置推出色板：显式种子 > 主题预设 > 壁纸采样 > 内置默认种子。
-///
-/// 壁纸采样不在组件里做：程序化壁纸没有文件可解码，各组件自己解码还会各算一套
-/// 颜色。`yld` 把当前壁纸的采样结果写进 `generated/wallpaper.toml`，这里直接读
-/// 那份结果，因此「跟随壁纸」在所有组件上口径一致。深浅模式同样按壁纸亮度判定，
-/// 与派生配置的渲染保持一致。
 pub fn palette_from(config: &Config) -> Palette {
     let sample = yl_core::sample_state::load();
     let luma = sample.map(|sample| sample.luma).unwrap_or(0.0);

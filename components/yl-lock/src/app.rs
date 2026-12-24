@@ -1,21 +1,6 @@
 //! 锁屏主循环：建立会话锁、收键盘与指针、把密码交给 PAM 线程。
 //!
-//! 交互分四个阶段：
-//!
-//! 1. **Cover**：只有壁纸与翻页时钟。鼠标位移超过 20px、任意按键、任意点击
-//!    都会把抽屉向上抽走；
-//! 2. **Login**：抽屉抽走时露出头像与密码框，此时才开始收密码。按 Esc 或
-//!    按住鼠标往下拖，抽屉会重新落回来，回到只有时钟的状态；
-//! 3. **Closing**：抽屉正在落回，输入全部忽略，落到底才算回到 Cover；
-//! 4. **Unlocking**：认证通过后整屏淡出，淡完再交还会话。
-//!
-//! 认证放在独立线程里，因为 `pam_authenticate` 可能读 `/etc/pam.d`、查指纹、
-//! 甚至走网络目录服务，会阻塞几百毫秒到几秒。锁屏主循环必须继续收事件（合成器
-//! 可能随时要求结束会话），所以只用 channel 交互，不共享状态。
-//!
-//! **锁死防护**：会话锁一旦生效而客户端又画不出东西，用户就只能重启。因此这里
-//! 有三道兜底——启动看门狗（锁未在 10 秒内确认生效就主动放弃）、信号处理
-//! （Ctrl+C / kill 先解锁再退出）、以及任何错误路径都走同一条「先解锁」的收尾。
+//! 认证在 PAM 线程里完成，主循环只轮询结果，任何阶段都不阻塞在认证上。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,10 +29,6 @@ const TICK_CHECKING_MS: u32 = 100;
 const TICK_IDLE_MS: u32 = 60_000;
 /// 单次等待的上限。看门狗与信号标志都要靠主循环醒来才能检查，不能睡太久。
 const TICK_MAX_MS: u32 = 1_000;
-/// 指针位移超过这个距离才唤醒：锁屏要「明显动一下鼠标」才拉起，
-/// 手抖、触控板轻微漂移都不该把登录层弹出来。
-///
-/// 指针唤醒停用中，常量与 `anchor` 一并留在这里等恢复。
 // const WAKE_DISTANCE: f64 = 20.0;
 /// 登录阶段按住鼠标往下拖这么远，抽屉就落回去。
 const DRAG_BACK_DISTANCE: f64 = 72.0;
@@ -72,10 +53,6 @@ fn trace(message: impl std::fmt::Display) {
 }
 
 /// 把 glibc arena 里的空闲页还给内核。
-///
-/// 翻页与抽屉动画期间会分配字形切片、脏区矩形等短命缓冲，glibc 默认把它们
-/// 留在 arena 里不归还，常驻内存会一直停在峰值。动画落定后调一次
-/// `malloc_trim`，这部分内存立刻退回系统，稳态占用只反映真正在用的部分。
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn trim_heap() {
     // SAFETY: `malloc_trim` 只回收 glibc 空闲页，不触碰任何在用对象。
@@ -186,9 +163,6 @@ impl LockApp {
     }
 
     /// 回到时钟锁屏：抽屉从上方落回来，输入与提示一并清掉。
-    ///
-    /// 和 `wake` 对称：唤醒是抽屉向上抽走露出登录层，这里把进度从 1 退到 0，
-    /// 绘制层不需要知道方向，按进度画「底图 + 登录层 + 半截抽屉」即可。
     fn sleep(&mut self) -> bool {
         if self.stage != Stage::Login {
             return false;
@@ -210,9 +184,7 @@ impl LockApp {
     }
 
     /// 处理一个按键，返回是否需要重绘。
-    ///
     /// Cover 阶段的任何按键只用来唤醒，不会进入密码框——否则「按一下键唤醒」
-    /// 就会顺手往密码里塞一个字符。
     fn on_key(&mut self, code: u32, pressed: bool) -> bool {
         if self.stage == Stage::Cover {
             return pressed && self.wake();
@@ -265,9 +237,6 @@ impl LockApp {
     }
 
     /// 同步合成器给出的修饰键状态。
-    ///
-    /// 键盘焦点刚进入锁表面时本地并不知道 CapsLock 是否已经打开，只靠
-    /// 按键翻转会一直差一位，所以以合成器的 `locked` 位为准。
     fn on_modifiers(&mut self, depressed: u32, locked: u32) {
         self.shift = depressed & MOD_SHIFT != 0;
         let caps = locked & MOD_CAPS != 0;
@@ -289,9 +258,6 @@ impl LockApp {
     }
 
     /// 指针移动：登录阶段往下拖则落回抽屉。
-    ///
-    /// Cover 阶段只认按键与点击，不看指针移动；恢复唤醒时把
-    /// `WAKE_DISTANCE` 与 `anchor` 一并放开。
     fn on_pointer_motion(&mut self, _x: f64, y: f64) -> bool {
         if self.stage == Stage::Login {
             if let Some((_, ay)) = self.drag {
@@ -404,8 +370,6 @@ impl LockApp {
     }
 
     /// 推进所有动画，返回这一帧是否需要重绘。
-    ///
-    /// 返回「推进前是否在动」而不是「推进后是否还在动」：动画收敛的那一帧
     /// 也得画出来，否则画面会停在倒数第二帧。
     fn advance(&mut self, dt_ms: f32) -> bool {
         let was = self.is_animating();
@@ -452,9 +416,6 @@ impl LockApp {
     }
 
     /// 密码框此刻是否该显示光标。
-    ///
-    /// 只在「登录层、密码为空、不在等认证」时画：有圆点之后圆点数量本身
-    /// 就是输入反馈，再叠一根闪烁光标只是噪音。
     fn caret_active(&self) -> bool {
         self.stage == Stage::Login
             && self.prompt.is_empty()
@@ -468,9 +429,6 @@ impl LockApp {
     }
 
     /// 按时间翻转光标相位，返回是否需要重绘。
-    ///
-    /// 相位由「距起点多久」直接算出来，不靠每帧累加：等待间隔被
-    /// [`TICK_MAX_MS`] 截断时，累加式相位会越走越慢，最后停在同一侧。
     fn sync_caret(&mut self, now: Instant) -> bool {
         let lit = caret_lit(now.duration_since(self.caret_anchor).as_millis());
         if self.caret_on == lit {
@@ -530,8 +488,8 @@ impl Auth {
 
 /// 尽力抹掉密码的明文副本。
 ///
-/// 这是「减少驻留时间」而不是「保证不可恢复」：分配器可能已经在别处留下了
-/// 副本，真要彻底杜绝得靠 `mlock` 与全链路零拷贝，成本远超收益。
+/// 这是「减少驻留时间」而非「保证不可恢复」：分配器可能已在别处留下副本，
+/// 不能把它当成安全保证。
 fn wipe(mut text: String) {
     // SAFETY: `as_mut_vec` 只在本函数内使用，写回的都是合法字节（清零），
     // 随后立刻 `clear`，字符串仍然保持 UTF-8 合法（空串）。
@@ -545,9 +503,7 @@ fn wipe(mut text: String) {
 }
 
 /// 壁纸来源：必须与桌面正在显示的那张完全一致。
-///
 /// 锁屏客户端看不到合成器里的桌面内容，只能按同一套参数重新生成（内置风格）
-/// 或解码同一张图片文件。`raster::cover` 保证裁剪方式也与桌面一致。
 enum WallSource {
     Generated { style: Style, seed: u64, base: Rgb },
     File(yl_core::png::Image),
@@ -611,17 +567,10 @@ struct Surface {
     frame: Frame,
     scene: Scene,
     /// 逐行增量上传：只常驻每行一个指纹，像素直接写进共享内存那一格的映射。
-    ///
-    /// 以前这里挂着 `宽×高×4` 的整帧镜像，4K 屏就是 13 MB；锁屏一挂一整
-    /// 个会话，这份常驻内存实在不划算。
     upload: FrameUpload,
 }
 
 /// 安装信号处理器：锁屏被外部终止时先解除锁再退出。
-///
-/// 合成器在锁屏客户端「异常断开」时的处理各不相同，有的会直接保持锁定并
-/// 显示黑屏。把 SIGINT/SIGTERM/SIGHUP 接管成「先 unlock_and_destroy 再退出」，
-/// 用户在 TTY 里 Ctrl+C 或 kill 掉进程时就不会把会话锁死在黑屏上。
 fn install_signal_handlers() {
     extern "C" fn on_signal(_signal: libc::c_int) {
         INTERRUPTED.store(true, Ordering::SeqCst);
@@ -638,8 +587,7 @@ fn install_signal_handlers() {
 
 /// 结束锁屏：先销毁锁对象再决定返回值。
 ///
-/// 所有退出路径都必须经过这里——无论成功、失败还是收到信号，锁对象都要
-/// 显式销毁，绝不能带着「锁着但没有界面」的状态退出。
+/// 所有退出路径都必须经过这里——无论成功、失败还是收到信号，锁对象都要在进程退出前释放。
 fn finish(
     app: &mut App,
     outcome: Result<(), String>,
@@ -695,7 +643,7 @@ pub fn run() -> Result<(), String> {
             return finish(&mut app, Ok(()), "收到终止信号");
         }
         // 看门狗：锁对象建好了却迟迟不生效 / 生效了却一个表面都没配置出来，
-        // 用户看到的就是一块黑屏且无法操作——宁可放弃锁定，也不能锁死会话。
+        // 用户看到的即一块黑屏且无法操作——宁愿放弃锁定，也不能锁死会话。
         if (confirmed.is_none() || configured.is_none())
             && requested.elapsed() >= LOCK_GRACE
         {
@@ -851,7 +799,7 @@ pub fn run() -> Result<(), String> {
             // 秒变了就要重画一帧；具体哪几位数字翻页由场景自己按脏区判断，
             // 不必整块重烘 —— 每秒重烘整屏正是之前卡顿的来源。
             //
-            // 抽屉已经抽走时时钟根本不在屏幕上，这时重画只会白白重铺一遍
+            // 抽屉已经抽走时时钟根本不在屏幕上，这时重画只会空重铺一遍
             // 登录层（整屏 13MB 拷贝 + 26MB 共享内存写入），一秒一次没有意义。
             if state.covered() {
                 dirty = true;
@@ -897,7 +845,7 @@ pub fn run() -> Result<(), String> {
                     scene,
                     upload,
                 } = surface;
-                // 抽屉盖满屏幕时屏幕上就是抽屉层本身，绘制会直接把画布
+                // 抽屉盖满屏幕时屏幕上即抽屉层本身，绘制会直接把画布
                 // 释放掉、让上传直接从 `scene.cover` 取像素；只有抽屉被
                 // 抽走时合成结果才在画布上。两条路径的像素内容一一对应，
                 // 行指纹比对能自动找出差异，切换来源不会漏掉任何变化。
@@ -909,7 +857,7 @@ pub fn run() -> Result<(), String> {
                 };
                 let (width, height) =
                     (frame.canvas.width(), frame.canvas.height());
-                // 整屏都没动（静止的锁屏就是这样）：不必提交，合成器那边
+                // 整屏都没动（静止的锁屏即这样）：不必提交，合成器那边
                 // 什么都不会发生，进程可以立刻回到事件阻塞。只把变化的行转
                 // 成预乘像素，直接写进共享内存那一格，不再有整帧镜像。
                 let Some(area) = upload.dirty(source) else {
@@ -961,7 +909,7 @@ pub fn run() -> Result<(), String> {
 
         // 没有事件、也没有真的画出像素，说明这一轮是 `poll` 被无意义地
         // 叫醒（合成器那边没有任何数据可读）。不睡这一下就会原地空转，
-        // 一秒钟几千轮、白白吃掉一整个核。
+        // 一秒钟几千轮、空吃掉一整个核。
         if events.is_empty() && !committed {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
@@ -974,10 +922,6 @@ pub fn run() -> Result<(), String> {
 }
 
 /// 本地时区下的当前时间，外加「当前秒内已走了多少毫秒」。
-///
-/// 时区偏移交给 `localtime_r`，换算回年月日交给 `yl-core` 的纯整数实现，
-/// 这样既不用引入时区数据库，也不需要在锁屏里做日期运算。秒内的小数部分
-/// 用来把翻页动画卡在整秒上。
 fn local_now() -> (Clock, u32) {
     let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
@@ -1172,8 +1116,6 @@ mod tests {
     }
 
     /// 真实循环里一轮可能远不到 1ms：补间必须按亚毫秒推进。
-    /// 一旦把不足 1ms 的 `dt` 截断成 0，进度就永远停在 0，动画永不收敛，
-    /// 而「画面不再变脏」又让循环跑得更快 —— 静止时 140 帧/秒的空转就是这么来的。
     #[test]
     fn flip_settles_with_sub_millisecond_ticks() {
         let (mut app, _task) = idle_app();

@@ -1,16 +1,7 @@
-//! 应用托盘浮层：点一下状态栏上的折叠箭头才弹出来的「隐藏图标」面板。
+//! 应用托盘浮层：点状态栏折叠箭头才弹出的隐藏图标面板。
 //!
-//! 浮层是状态栏进程自己的第二个 layer 表面，而不是复用 `yl-panel` 的浮层：
-//! 托盘图标本来就在本进程的 `tray` 模块里，交给面板就得再开一条数据通道、
-//! 把像素图跨进程传一遍，换来的只有延迟和「面板里的图标过期」这类问题。
-//!
-//! 尺寸与格子位置都是纯计算，可以脱离 Wayland 单测：一格放一个图标，
-//! 一行最多 [`COLS`] 个，超出的往下换行，最后一行不满时居中。
-//!
-//! 收起按浮层语义来：浮层一出现就独占键盘，于是收起只有三条确定的
-//! 路径——点状态栏上的箭头切回、点浮层以外的窗口（`FocusLost`）、按 Esc。
-//! 指针挪开不收起，也没有任何倒计时：浮层只在「点别处」或 Esc 时关闭，
-//! 鼠标飘走照旧留着，否则「想去点浮层里另一个图标」的人会被误伤。
+//! 浮层由状态栏进程自己的第二个 layer 表面承载，不复用 `yl-panel` 的浮层，
+//! 两者的生命周期与输入焦点互不牵连。
 
 use std::time::Instant;
 
@@ -37,10 +28,6 @@ pub const COLS: usize = 4;
 pub const ICON: f32 = 16.0;
 
 /// 抽屉的滑入方向：浮层从表面的哪条边滑进来。
-///
-/// 方向跟着状态栏贴的那条边走：顶栏从上面掉下来、底栏从下面升上来、左栏
-/// 从左边推出来、右栏从右边推出来。折叠箭头也用同一份方向，于是「箭头指
-/// 哪、抽屉就从哪来」始终对得上。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slide {
     /// 从上往下滑入：浮层挂在顶栏下面。
@@ -96,8 +83,6 @@ impl Slide {
 pub const EMPTY_TEXT: &str = "暂无托盘应用";
 
 /// 一个图标都没有时的浮层尺寸：留出一行字的高度。
-///
-/// 折叠箭头是常驻的，所以总会有
 /// 「点开了但还没有应用注册」的时候；这时给一句话，而不是一个空浮层。
 pub const EMPTY_SIZE: (u32, u32) = (PAD as u32 * 2 + 116, PAD as u32 * 2 + 24);
 
@@ -134,8 +119,7 @@ pub const CLOSE_LABEL: &str = "关闭窗口";
 
 /// 窗口右键菜单的尺寸（像素）。
 ///
-/// 宽度按标题与选项行实测取宽者，标题过长就截断：菜单宽度必须在这里定死，
-/// 表面建好之后不能再变。
+/// 宽度取标题与选项行的实测宽者，标题过长则截断：尺寸在此定死，命中判定与绘制共用同一份几何。
 pub fn menu_size(
     text: &mut TextEngine,
     font_size: u32,
@@ -154,8 +138,6 @@ pub fn menu_size(
 }
 
 /// 菜单里标题与选项行的矩形（相对浮层左上角）。
-///
-/// 返回 `(标题, 选项行)`；选项行就是菜单唯一的可点格子，命中测试按它走。
 pub fn menu_cells(size: (u32, u32)) -> (Rect, Rect) {
     let width = size.0 as f32 - MENU_PAD * 2.0;
     let header = Rect::new(MENU_PAD, MENU_PAD, width, MENU_HEADER);
@@ -213,10 +195,6 @@ pub enum Align {
 }
 
 /// 浮层贴靠被点目标：贴哪条边跟着状态栏走。
-///
-/// 顶栏从目标下面掉出来、底栏从上面升上来、竖条从侧面推出来。横向条上
-/// 浮层按 `align` 对齐目标的左缘或右缘，竖向条上浮层顶缘对齐目标顶缘——
-/// 看上去就是挂在那个目标上，而不是屏幕某个角落。
 pub fn options(
     bar: &BarFile,
     target: Rect,
@@ -300,39 +278,23 @@ pub struct Flyout {
     /// 抽屉滑入方向：跟着状态栏贴的那条边走。
     pub slide: Slide,
     /// 浮层上要显示的图标在托盘快照里的下标。
-    ///
-    /// 存的是原始下标而不是格子序号：点击时要拿它去 `tray.activate`，
-    /// 少一层换算就少一次「点第 2 个却激活了第 3 个」的机会。
     pub visible: Vec<usize>,
     pub frame: Option<Frame>,
     /// 逐行增量上传：浮层每帧都会整块重画，真正变的往往只有一格悬停高亮。
-    ///
-    /// 长期持有的只有每行一个指纹，像素直接写进共享内存那一格的映射里，
-    /// 不再需要一份整帧镜像。
     pub upload: FrameUpload,
     /// 指针停在哪个格子上。
     pub hover: Option<usize>,
     /// 按在哪个格子上；松开时与悬停一致才算一次点击。
     pub press: Option<usize>,
     /// 浮层当前是否握着键盘焦点。
-    ///
-    /// 与 `yl-panel` 同一套状态机：浮层一出现就独占键盘，于是「焦点被拿走」
-    /// 只可能是用户点了别的窗口；而还没拿到焦点时收到的 `FocusLost` 只是
-    /// 合成器在映射阶段的重分配噪声。
     pub focused: bool,
     /// 出现 / 收起动画：抽屉式，整块内容沿状态栏那条边的方向滑进滑出。
-    ///
-    /// 位移只发生在合成这一层：格子矩形一个像素都不动，于是动画期间指针
-    /// 仍落在看到的那一格上——只要命中测试按同样的位移修正坐标即可。
     drawer: DrawerTransition,
     feedback: FeedbackSet,
 }
 
 impl Flyout {
     /// 菜单对应的窗口 id；托盘浮层返回 `None`。
-    ///
-    /// 输入处理只关心「这块浮层是菜单还是托盘」，给它一个 id 比让调用方
-    /// 自己去 match [`Kind`] 更省事，也不会漏掉新加的种类。
     pub fn window_id(&self) -> Option<u64> {
         match self.kind {
             Kind::Window { id, .. } => Some(id),
@@ -351,17 +313,11 @@ impl Flyout {
     }
 
     /// 指针在浮层里移动：只更新悬停的格子，不收起。
-    ///
-    /// 指针停在格子之间的缝隙或内边距上时命中不到任何格子，那也只是悬停
-    /// 变成 `None`，浮层照旧留着。
     pub fn on_motion(&mut self, cell: Option<usize>) -> bool {
         self.set_hover(cell)
     }
 
     /// 指针离开浮层：清掉悬停与按下，不收起。
-    ///
-    /// 与 `yl-panel` 一样，指针挪开不是收起理由：用户可能只是从图标挪到
-    /// 内边距上，或者去够状态栏上的箭头准备再点一次。
     pub fn on_leave(&mut self) -> bool {
         let hover = self.set_hover(None);
         let press = self.set_press(None);
@@ -374,16 +330,11 @@ impl Flyout {
     }
 
     /// 抽屉的行程：滑动轴上的整条边长。
-    ///
-    /// 竖着滑取高度、横着滑取宽度：收起时内容刚好整体退到表面之外，被表面
-    /// 自然裁掉，一个像素都不剩。
     pub fn travel(&self) -> f32 {
         self.slide.travel(self.size)
     }
 
     /// 这一帧整块内容要平移多少像素。
-    ///
-    /// 位移沿 [`Slide::motion`] 的方向：收起时朝反方向退出表面，展开时归零。
     pub fn offset(&self) -> (f32, f32) {
         let (mx, my) = self.slide.motion();
         let shift = self.drawer.offset(self.travel());
@@ -391,17 +342,11 @@ impl Flyout {
     }
 
     /// 抽屉的展开进度：`0` 收起、`1` 展开。
-    ///
-    /// 状态栏据此把被挂载的那块岛屿收成实心，让抽屉看起来是从栏里长出来的；
-    /// 退场途中会沿同一段进度放回玻璃，与抽屉的折返同步。
     pub fn progress(&self) -> f32 {
         self.drawer.progress()
     }
 
     /// 屏幕上的指针坐标换回浮层的逻辑坐标。
-    ///
-    /// 展开期间整块内容在平移，指针坐标按同一段位移做逆变换，逻辑坐标就与
-    /// 静止时一致；格子位置因此完全不用跟着动画改，也不会点错格子。
     pub fn local_point(&self, x: f32, y: f32) -> (f32, f32) {
         let (ox, oy) = self.offset();
         (x - ox, y - oy)
@@ -449,7 +394,7 @@ impl Flyout {
         let size = size(visible.len());
         // 抽屉一条弹簧就够：浮层从状态栏那条边滑出来，收回去就原路推回去。
         let mut drawer = DrawerTransition::new(spec);
-        // 浮层一建出来就是要展开的，抽屉从收起态开始滑。
+        // 浮层一建出来即要展开的，抽屉从收起态开始滑。
         drawer.open();
         Flyout {
             surface: 0,
@@ -500,8 +445,6 @@ impl Flyout {
 }
 
 /// 建好浮层表面并挂到被点的图标上；`visible` 是这一帧要显示的图标下标。
-///
-/// 建表面失败不该影响状态栏：调用方照常画状态栏，只是没有浮层可展开。
 pub fn open(
     app: &mut App,
     options: LayerOptions,
@@ -517,9 +460,6 @@ pub fn open(
 }
 
 /// 建好窗口右键菜单的表面并挂到胶囊旁边。
-///
-/// 贴靠方向由调用方按状态栏位置算好（顶栏挂下方、底栏挂上方、竖条挂侧边），
-/// 这里只管几何与抽屉状态。
 pub fn open_menu(
     app: &mut App,
     options: LayerOptions,
@@ -726,7 +666,7 @@ mod tests {
             ("left", Slide::Right, (1.0, 0.0)),
             ("right", Slide::Left, (-1.0, 0.0)),
         ] {
-            // 刚建出来还没推进过一帧：位移就是整条行程，方向一看便知。
+            // 刚建出来还没推进过一帧：位移即整条行程，方向一看便知。
             let flyout = Flyout::state(vec![0, 1], slide, spec);
             let travel = flyout.travel();
             let (mx, my) = slide.motion();

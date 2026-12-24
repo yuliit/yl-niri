@@ -31,8 +31,6 @@ impl TimeOfDay {
     }
 
     /// 格式化为 `12/22`：月 / 日，两位补零。
-    ///
-    /// 用纯数字而不是「12月22日 周X」：月日固定四个数字，比例字体下宽度
     /// 不再随星期几变化，中岛也不会因为换了一天就重新排版。
     pub fn format_date(self) -> String {
         format!("{:02}/{:02}", self.month, self.day)
@@ -40,10 +38,6 @@ impl TimeOfDay {
 }
 
 /// 距离下一次需要重绘的毫秒数。
-///
-/// 按系统时钟在秒内的毫秒偏移算剩余时间，而不是固定返回一个周期：
-/// 固定值会让每次唤醒都比上一次晚一点点（`poll` 的耗时累加），攒几次就会
-/// 整整跳过一秒，表现成秒数两秒才变一次。
 pub fn millis_until_tick(with_seconds: bool) -> u32 {
     let elapsed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -54,9 +48,6 @@ pub fn millis_until_tick(with_seconds: bool) -> u32 {
 }
 
 /// 纯函数版本：`sub` 是秒内毫秒偏移，`second` 是分钟内的秒数。
-///
-/// 多等 [`SLACK_MS`]：`poll` 有可能比超时略早返回，正好卡在边界前会白等一整
-/// 个周期，宁可晚一两毫秒也不漏掉这一次跳变。
 fn wait_after(sub: u32, second: u32, with_seconds: bool) -> u32 {
     let span = match with_seconds {
         true => 1_000,

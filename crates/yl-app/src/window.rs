@@ -1,11 +1,7 @@
 //! 普通窗口组件的主循环骨架。
 //!
 //! 循环契约只有三条：`dirty` 说「画不画」，`animating` 说「还有没有动效在跑」，
-//! `committed` 说「上一帧是否已上屏」。三者一起交给 [`Window::wait`] 算出本次
-//! 阻塞时长：静止时退回 `IDLE_WAIT_MS` 这层安全网，正常唤醒靠 Wayland 事件、
-//! IPC wake fd 与动画截止时刻，不存在固定帧率轮询。
-//!
-//! 组件要做的只有 [`WindowState`]：状态怎么变、这一帧画什么、空闲时允许睡多久。
+//! `deadline` 说「最早何时需要下一帧」。三者都为空时循环回到纯事件阻塞。
 
 use std::process::ExitCode;
 use std::time::Instant;
@@ -35,9 +31,6 @@ pub struct Spec {
 }
 
 /// 组件的可变状态：窗口外壳只负责「什么时候画」，这里回答「画什么」。
-///
-/// 返回值一律是「这一帧要不要重画」，调用方按位或进脏标记。默认实现都是
-/// 什么都不做、不请求重画，组件只覆盖自己真正关心的那几个。
 pub trait WindowState {
     fn font(&self) -> &str;
     fn tokens(&self) -> Tokens;
@@ -97,9 +90,6 @@ pub trait WindowState {
     }
 
     /// 输入法该把候选窗摆在哪儿；`None` 表示当前不接受输入法文本。
-    ///
-    /// 返回的是「真正的光标」，而不是整个输入框：候选窗贴着它弹出来，
-    /// 给输入框会让候选窗离正在拼写的字很远。
     fn text_cursor(&self) -> Option<CursorRect> {
         None
     }
@@ -190,10 +180,6 @@ impl Window {
     }
 
     /// 让抑制器跟随「是否在捕获快捷键」。
-    ///
-    /// 要改的键往往正是「当前已被占用」的那一个：不抑制的话，合成器会先执行
-    /// 那个动作，窗口连按键都收不到。合成器不支持该协议时也记为已挂上，
-    /// 免得每轮都去重试。
     fn sync_inhibit(&mut self, want: bool) {
         if self.surface.is_none() {
             return;
@@ -208,9 +194,6 @@ impl Window {
     }
 
     /// 让文本输入跟随「当前有没有在编辑」。
-    ///
-    /// 组件只回答「光标在哪」，绑不绑、绑哪个表面由 [`TextBinding`] 管：那里
-    /// 只在状态真正变化时才发请求，避免每帧重复 `enable` 打断正在拼写的字。
     fn sync_text_input<S: WindowState>(&mut self, state: &S) {
         let Some(id) = self.surface else {
             return;
@@ -414,9 +397,6 @@ pub fn run<S: WindowState>(state: S, spec: Spec) -> ExitCode {
 }
 
 /// 跑起一个窗口组件，用调用方已经建好的监听。
-///
-/// 需要「启动时先探测同路径是否已有实例」的组件（例如设置窗口）自己建监听
-/// 并做完交接判断，再把监听交进来。
 pub fn drive<S: WindowState>(
     state: S,
     spec: Spec,

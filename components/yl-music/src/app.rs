@@ -1,9 +1,6 @@
 //! 音乐播放器组件：窗口生命周期、按键分发、曲库扫描与音频调度。
 //!
-//! 播放状态机在 [`crate::player`]，曲库与队列在 [`crate::library`]，WAV 解码在
-//! [`crate::wav`]，频谱在 [`crate::spectrum`]；这里只负责把输入翻译成状态变化，
-//! 并把解码好的样本流交给 [`crate::audio`]。因此交互逻辑可以在没有 Wayland
-//! 的环境里单测。窗口外壳由 `yl-app` 统一提供。
+//! 播放状态机在 [`crate::player`]，曲库与队列在 [`crate::library`]，WAV 解码在 [`crate::wav`]。
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -459,8 +456,6 @@ impl MusicApp {
     }
 
     /// 按播放进度定位当前歌词行，并把滚动位置平滑过去。
-    ///
-    /// `dt` 为 0 时直接落到目标：切歌、暂停中拖动进度都不该看到滚动过程。
     fn sync_lyrics(&mut self, dt: f64) {
         let target = self.lyrics.active(self.player.position());
         self.lyric_line = target;

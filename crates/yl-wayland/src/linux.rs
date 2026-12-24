@@ -1,11 +1,7 @@
 //! Linux 下的真实 Wayland 客户端。
 //!
-//! 只做四件事：连接合成器并收集全局对象、建 layer-shell 表面、把预乘
-//! ARGB8888 位图经 `wl_shm` 上传、把输入事件翻译成 [`Event`]。
-//!
-//! 刻意不做的事：不做 DPI 缓冲区缩放（`set_buffer_scale` 保持 1），因为上层
-//! 组件拿到的 `Configured` 尺寸就是逻辑尺寸，按 1:1 绘制最不容易出错；真正
-//! 需要 HiDPI 时再把缩放因子沿事件链传下去。
+//! 只做四件事：连接合成器并收集全局对象、建 layer-shell 表面、
+//! 把预乘 ARGB 位图写进共享内存、把协议事件翻成 [`Event`]。
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
@@ -59,10 +55,6 @@ use crate::types::{
 struct ShmSlot {
     file: File,
     /// memfd 的 `MAP_SHARED` 映射，两格首尾相接。
-    ///
-    /// 增量提交直接往这里画，省掉调用方那份整帧预乘镜像（每窗口 6 MB），
-    /// 也省掉每帧 `lseek` + `write` 的系统调用：合成器看到的就是同一片
-    /// 页缓存，写完即生效，不需要额外的 flush。
     map: *mut u8,
     map_len: usize,
     pool: wl_shm_pool::WlShmPool,
@@ -72,11 +64,6 @@ struct ShmSlot {
     stride: usize,
     next: usize,
     /// 两个 buffer 里是否都已经写过一整帧。
-    ///
-    /// 新建的槽是 memfd 里的一片零，只有被写过的那一格才有内容。锁表面是
-    /// 带 alpha 的 ARGB，零就是「全透明」：第一次增量提交若 attach 到还空着
-    /// 的那一格，脏区之外全是透明像素，合成器会直接透出桌面壁纸 —— 表现就是
-    /// 锁屏后第一次翻页闪一下桌面。
     both_filled: bool,
 }
 
@@ -128,13 +115,7 @@ impl ShmSlot {
     }
 
     /// 直接在共享内存里画这一帧，返回 `(落在哪一格, 是否整帧重画)`。
-    ///
-    /// `paint` 对每一格各调用一次，拿到该格的整帧映射、行距，以及「这一格
-    /// 是否必须整帧重画」。两格都要写：合成器可能还拿着上一格没释放，轮到
-    /// 它时脏区必须已经是新内容，否则翻页会闪回两帧前的旧画面。
-    ///
-    /// 整帧重画时调用方必须把 damage 也放大到整屏：合成器只重新合成声明过
-    /// 的区域，其余部分仍用旧 buffer 的缓存纹理，画面就会前后对不上。
+    /// 是否必须整帧重画」。
     fn paint_direct(
         &mut self,
         paint: &mut impl FnMut(&mut [u8], usize, bool),
@@ -168,7 +149,7 @@ impl ShmSlot {
         let slice = &pixels[..frame];
         self.write_at(index, slice)?;
         if !self.both_filled {
-            // 另一格若一直是零，下一次增量提交 attach 上去就是一张全透明的
+            // 另一格若一直是零，下一次增量提交 attach 上去即一张全透明的
             // 图，桌面会透出来闪一下，所以第一次就把每一格都填满。
             for slot in 0..self.buffers.len() {
                 if slot != index {
@@ -189,14 +170,10 @@ impl ShmSlot {
         self.file.write_all(slice).map_err(io_err)
     }
 
-    /// 只把 `area` 覆盖的行写进共享内存，返回这一帧落在哪个 buffer 上，
-    /// 以及是否退回了整帧写入。
-    ///
-    /// 锁屏静止时每帧只有一张卡片在变，整帧 13MB 的写入纯属白烧 IO。这里
-    /// 按行只搬脏区，其余字节保持上一次写入的内容。
-    ///
-    /// 两个 buffer 都必须更新：合成器可能还拿着上一个 buffer 没释放，轮到
-    /// 它时脏区必须已经是新内容，否则翻页会闪回两帧前的旧画面。
+/// 只把 `area` 覆盖的行写进共享内存，返回这一帧落在哪个 buffer 上。
+///
+/// 两个 buffer 都必须更新：合成器可能还拿着上一个 buffer 没释放，
+/// 轮到它显示时内容必须是对的。
     fn write_damage(
         &mut self,
         pixels: &[u8],
@@ -279,9 +256,6 @@ fn io_err(source: std::io::Error) -> Error {
 }
 
 /// 把 memfd 映射成可读写的共享内存，返回首地址。
-///
-/// `wl_shm` 池本来就是 memfd，合成器与客户端共享同一片页缓存；映射之后
-/// 客户端可以直接往像素里画，不必再 `lseek` + `write` 搬一遍。
 fn map_shared(file: &File, len: usize) -> Result<*mut u8, Error> {
     if len == 0 {
         return Err(Error::Io("共享内存长度为 0".to_string()));
@@ -348,10 +322,10 @@ struct SurfaceEntry {
     width: u32,
     height: u32,
     shm: Option<ShmSlot>,
-    /// 已登记、尚未触发的 frame 回调。
-    ///
-    /// 合成器在把上一帧显示出去之后才会触发它，因此这一格在「已提交但还没
-    /// 上屏」期间非空：此时再登记只会让回调排成一队，动画反而越画越滞后。
+/// 已登记、尚未触发的 frame 回调。
+///
+/// 合成器在把上一帧显示出去之后才会触发它，因此这一格在「已提交但还没上屏」
+/// 期间保持非空，用来抑制重复提交。
     frame: Option<wl_callback::WlCallback>,
 }
 
@@ -372,10 +346,7 @@ struct SeatEntry {
 }
 
 /// 一个 seat 上挂着的一个文本输入对象（`zwp_text_input_v3`）。
-///
-/// 协议把「这一批输入结果发给谁」交给合成器决定（`enter`），应用这边则
-/// 只能说明「我要在哪个表面里输入」（`enable`）。两边都要记：合成器回的
-/// `enter` 可能晚于 `enable` 到达，只认其中一边就会丢事件。
+/// 只能说明「我要在哪个表面里输入」（`enable`）。
 struct TextInputEntry {
     input: zwp_text_input_v3::ZwpTextInputV3,
     /// 本端请求激活的表面。
@@ -383,9 +354,6 @@ struct TextInputEntry {
     /// 合成器回的 `enter` 指向的表面。
     entered: Option<SurfaceId>,
     /// 一批事件里的预编辑串（`None` 表示这一批没提到它）。
-    ///
-    /// 第二个元素是输入法给的插入点（协议 `cursor_end`，按字节）：光标报成
-    /// `cursor_begin..cursor_end` 一段区间，两端相等才是插入点，应用只认末端。
     preedit: Option<(String, i32)>,
     /// 一批事件里的上屏内容。
     commit: Option<String>,
@@ -403,9 +371,6 @@ struct LockEntry {
 }
 
 /// 一个 seat 上针对某个阈值的空闲通知。
-///
-/// 记下 seat 下标与阈值是为了重建时能去重：`wl_seat` 与 `ext_idle_notifier_v1`
-/// 两个全局对象到达顺序不确定，两边都可能触发一次补建。
 struct IdleWatch {
     seat: usize,
     seconds: u32,
@@ -413,9 +378,6 @@ struct IdleWatch {
 }
 
 /// 一个 output 的 gamma 控制对象。
-///
-/// ramp 长度由合成器在 `gamma_size` 事件里下发，对象刚建好时还是 0；写表前
-/// 若仍为 0 说明事件还没派发，需要先同步一轮。
 struct GammaEntry {
     output: usize,
     control: zwlr_gamma_control_v1::ZwlrGammaControlV1,
@@ -426,15 +388,11 @@ struct GammaEntry {
 }
 
 /// 一个工作区对象及其累积信息。
-///
-/// 协议把每个字段单独发事件，且允许多次重发（状态变化时只重发 `state`），
-/// 因此这里一直持有对象，等 `done` 到来才把整份信息交出去。
 struct WorkspaceEntry {
     handle: ext_workspace_handle_v1::ExtWorkspaceHandleV1,
     info: WorkspaceInfo,
     removed: bool,
     /// 合成器是否真的下发过坐标。
-    ///
     /// 只有没给坐标时才会退回「序号名」排序，否则两者会互相覆盖。
     has_coords: bool,
 }
@@ -464,10 +422,6 @@ struct State {
     /// `ext_workspace_manager_v1`：工作区列表的入口，合成器不支持时为 `None`。
     workspace_manager: Option<ext_workspace_manager_v1::ExtWorkspaceManagerV1>,
     /// `zwp_keyboard_shortcuts_inhibit_manager_v1`：临时屏蔽全局快捷键的入口。
-    ///
-    /// 设置窗口捕获新键位时，按下的组合往往正是「当前已被占用」的那一个：
-    /// 合成器会先命中全局 binds 执行动作，窗口收不到这次按键。挂上抑制器后
-    /// 合成器改为把按键转发给客户端，捕获才能拿到真实按键。
     inhibit_manager:
         Option<zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1>,
     /// 已创建的快捷键抑制器，按表面索引；表面销毁或主动释放时一并清掉。
@@ -493,15 +447,10 @@ struct State {
     pointer_focus: Option<SurfaceId>,
     pointer_xy: (f64, f64),
     /// 最近一次指针按下的 serial。
-    ///
-    /// `xdg_toplevel.move` / `resize` 只接受「发起这次交互的那个事件」的
     /// serial，因此必须原样保存按下事件里的值，不能自己造一个。
     pointer_serial: Option<u32>,
     keyboard_focus: Option<SurfaceId>,
     /// 合成器给的按键重复节奏：每秒次数与首次延迟（毫秒）。
-    ///
-    /// Wayland 的键盘协议只发按下 / 抬起，长按自动重复是客户端的活。没有
-    /// `repeat_info` 的合成器（少数精简实现）就不重复，行为与协议一致。
     repeat_info: Option<(i32, i32)>,
     /// 当前正在重复的按键与下一次触发时刻。
     repeat: Option<Repeat>,
@@ -563,9 +512,6 @@ impl State {
     }
 
     /// 按下开始计时：首次重复在 `delay` 之后，之后按 `rate` 每秒一次。
-    ///
-    /// 修饰键不参与重复——按住 Shift 只会不停刷「Shift 按下」，对上层没有
-    /// 任何意义，还会把事件队列塞满。
     fn start_repeat(&mut self, code: u32) {
         self.repeat = None;
         let Some((rate, delay)) = self.repeat_info else {
@@ -581,12 +527,10 @@ impl State {
         });
     }
 
-    /// 键盘焦点换到新表面。
-    ///
-    /// 焦点一换，上一个表面的重复序列就再没人能把键抬起来，必须立刻清掉：
-    /// 否则补发出来的按键会被塞进刚拿到焦点的新表面，表现就是「浮层刚呼出
-    /// 就被一个没人按过的 Esc 收起」。合成器在焦点迁移时丢「松开」事件是常态，
-    /// 不能指望它一定送到。
+/// 键盘焦点换到新表面。
+///
+/// 焦点一换，上一个表面的重复序列就再没人能把键抬起来，必须立刻清掉，
+/// 否则那个键会永远处于按下状态。
     fn focus_keyboard(&mut self, id: Option<SurfaceId>) {
         if self.keyboard_focus != id {
             self.repeat = None;
@@ -611,10 +555,6 @@ impl State {
     }
 
     /// 把到点的重复补进事件队列。
-    ///
-    /// 用「到点才发」而不是定时线程：主循环本来就有超时唤醒，把超时压到
-    /// 下一次重复时刻即可，静止时依然只有一个阻塞点。一次最多补发几次，
-    /// 避免进程被调度耽搁后一口气灌几百个按键。
     fn emit_repeats(&mut self, now: Instant) {
         let Some((rate, _)) = self.repeat_info else {
             return;
@@ -721,10 +661,6 @@ pub struct App {
     queue: EventQueue<State>,
     state: State,
     /// 额外唤醒 fd（IPC 监听线程、niri 事件订阅线程的管道读端）。
-    ///
-    /// 没有它，组件静止时会一直阻塞到超时，热重载要等到下一次时钟跳变才生效。
-    /// 可以有多个：指令一条通道、合成器状态另一条，谁有动静都能立刻把
-    /// `poll` 叫醒，不必让某一方去轮询别人的数据。
     wakes: Vec<RawFd>,
 }
 
@@ -786,13 +722,7 @@ impl App {
     }
 
     /// 创建普通窗口（`xdg_toplevel`）。
-    ///
-    /// 与 [`App::create_layer`] 的差别只在角色：窗口会被合成器当作应用窗口
-    /// 管理——平铺、聚焦、进任务列表、可被用户关闭。首个 [`Event::Configured`]
     /// 之前不能提交像素，因此这里只提交一次空表面来触发 configure。
-    ///
-    /// 合成器没有 `xdg_wm_base` 时返回 [`Error::MissingGlobal`]，调用方可以
-    /// 退回 layer 表面。
     pub fn create_window(
         &mut self,
         options: &WindowOptions,
@@ -802,10 +732,7 @@ impl App {
     }
 
     /// 打开一个普通应用窗口：`app_id` 取二进制名，标题由调用方给。
-    ///
-    /// 播放器、终端、文件管理器这些组件都只有「一个整窗」，窗口参数完全一样，
-    /// 差别只有标题。`app_id` 必须与二进制同名，`yl render` 生成的窗口圆角与
-    /// 阴影规则按这个名字匹配。
+    /// 差别只有标题。
     pub fn open_app_window(
         &mut self,
         app_id: &str,
@@ -818,13 +745,6 @@ impl App {
     }
 
     /// 捕获快捷键期间让合成器把全局键位透传给本窗口，返回是否真的挂上了。
-    ///
-    /// 不做这件事的话，按下「已被某个动作占用」的组合时，合成器会先执行那个
-    /// 动作，窗口根本收不到按键——恰好是最需要改绑的那一类组合。
-    ///
-    /// 抑制器只在窗口持有键盘焦点时生效，因此窗口失焦后按键又会回到合成器，
-    /// 不会把全局快捷键永久关掉。合成器不支持该协议时返回 `false`，调用方
-    /// 照常进入捕获即可，只是碰到已占用的组合会被合成器抢走。
     pub fn inhibit_shortcuts(&mut self, id: SurfaceId) -> bool {
         if self.state.inhibitors.contains_key(&id) {
             return true;
@@ -857,18 +777,16 @@ impl App {
         }
     }
 
-    /// 这个合成器能不能接输入法（有没有 `zwp_text_input_manager_v3`）。
-    ///
-    /// 不能时组件不必改变任何行为：键盘事件照旧直接到 [`InputEvent::Key`]，
-    /// 只是没有输入法参与。
+/// 这个合成器能不能接输入法（有没有 `zwp_text_input_manager_v3`）。
+///
+/// 不能时组件不必改变任何行为：键盘事件照旧直接到 [`InputEvent::Key`]，
+/// 预编辑相关的事件则永远不会出现。
     pub fn supports_text_input(&self) -> bool {
         self.state.text_input.is_some()
     }
 
     /// 请输入法为这个表面激活，光标矩形用来摆放候选窗。
-    ///
-    /// 必须在表面已建好之后调用。合成器不一定立刻确认：`enter` 要等键盘
-    /// 焦点真正落到这个表面才下发，那之前输入法不会产生任何文本。
+    /// 必须在表面已建好之后调用。
     pub fn enable_text_input(
         &mut self,
         id: SurfaceId,
@@ -894,9 +812,6 @@ impl App {
     }
 
     /// 光标移动后更新候选窗的落点。
-    ///
-    /// 协议要求「提交」才会生效，因此这里单独 commit 一次；没有请求过
-    /// 文本输入的表面直接忽略，避免给没在输入的表面平白发包。
     pub fn set_text_cursor(&mut self, id: SurfaceId, cursor: CursorRect) {
         let Some(entry) = self.state.text_input.as_mut() else {
             return;
@@ -928,14 +843,10 @@ impl App {
         let _ = self.queue.flush();
     }
 
-    /// 让合成器接管一次窗口拖动（按住标题栏拖动窗口）。
-    ///
-    /// `xdg_toplevel.move` 的 serial 必须是「发起这次交互的指针按下事件」的
-    /// serial：合成器用它确认拖动由真实点击引起，伪造或过期的值会被直接忽略。
-    /// 因此本方法只能在处理指针按下事件的那一轮里调用。
-    ///
-    /// 请求只是入队，之后窗口位置完全由合成器决定；这里额外刷一次队列，让
-    /// 拖动立刻跟手，不必等到下一次 `pump`。
+/// 让合成器接管一次窗口拖动（按住标题栏拖动窗口）。
+///
+/// `xdg_toplevel.move` 的 serial 必须是发起这次交互的指针按下事件的 serial，
+/// 用错会被合成器拒绝。
     pub fn start_move(&mut self, id: SurfaceId) -> Result<(), Error> {
         let (seat, toplevel, serial) = self.interaction(id)?;
         toplevel._move(&seat, serial);
@@ -943,10 +854,10 @@ impl App {
         Ok(())
     }
 
-    /// 让合成器接管窗口边缘缩放。
-    ///
-    /// 与 [`App::start_move`] 同源，serial 必须是「发起这次交互的指针按下
-    /// 事件」的值，因此只能在处理按下事件的那一轮里调用。
+/// 让合成器接管窗口边缘缩放。
+///
+/// 与 [`App::start_move`] 同源，serial 必须是发起这次交互的指针按下事件的 serial，
+/// 用错会被合成器拒绝。
     pub fn start_resize(
         &mut self,
         id: SurfaceId,
@@ -961,9 +872,6 @@ impl App {
     }
 
     /// 按下点落在窗口边缘时请求缩放，返回是否真的接管了这次按下。
-    ///
-    /// 组件拿到 `true` 就不该再把它当界面点击处理：合成器已经开始缩放，
-    /// 松手前鼠标可能已经跑到窗口外，界面命中测试的坐标不再有意义。
     pub fn resize_at(
         &mut self,
         id: SurfaceId,
@@ -985,8 +893,6 @@ impl App {
     }
 
     /// 取「发起本次交互」需要的三件套：指针 serial、seat、窗口角色。
-    ///
-    /// `move` 与 `resize` 的协议要求完全相同，抽出来避免两处各写一遍。
     fn interaction(
         &self,
         id: SurfaceId,
@@ -1020,9 +926,6 @@ impl App {
     }
 
     /// 激活某个工作区。
-    ///
-    /// 请求只是入队，调用方应当继续 `pump`，由下一轮把请求刷给合成器；
-    /// 这里额外刷一次，是为了让点击后立刻生效、不必等下一次事件。
     pub fn activate_workspace(&mut self, serial: u32) -> Result<(), Error> {
         let manager = self
             .state
@@ -1049,9 +952,6 @@ impl App {
     }
 
     /// 开始会话锁：为每个已连接的 output 建一个锁表面，然后请求合成器锁定。
-    ///
-    /// 返回的 `SurfaceId` 与 output 一一对应；锁表面同样用 [`App::commit_frame`]
-    /// 提交像素，尺寸由合成器经 [`Event::Configured`] 下发。
     pub fn lock_session(&mut self) -> Result<Vec<SurfaceId>, Error> {
         let qh = self.queue.handle();
         self.state.lock_session(&qh)
@@ -1063,32 +963,19 @@ impl App {
     }
 
     /// 为锁期间新接入的 output 补建锁表面，返回新增的表面。
-    ///
     /// 协议要求客户端为随后出现的 output 也提供锁表面，否则新屏会露出桌面。
     pub fn ensure_lock_surfaces(&mut self) -> Result<Vec<SurfaceId>, Error> {
         let qh = self.queue.handle();
         self.state.add_lock_surfaces(&qh)
     }
 
-    /// 订阅空闲阈值（秒）。传空切片即取消全部订阅。
-    ///
-    /// 每个阈值在每个 seat 上对应一个通知对象：合成器到点后回
-    /// [`Event::IdleTimeout`]，用户恢复活动时回 [`Event::Activity`]。合成器
-    /// 不支持该协议时返回 [`Error::MissingGlobal`]，调用方应降级为「不做空闲
-    /// 动作」而不是退出——空闲策略是可选项，不该拖垮整个守护。
+    /// 订阅空闲阈值（秒）。
     pub fn set_idle_timeouts(&mut self, seconds: &[u32]) -> Result<(), Error> {
         let qh = self.queue.handle();
         self.state.set_idle_timeouts(&qh, seconds)
     }
 
-    /// 把色温写进所有 output 的 gamma 表。`6500` 即恢复原色。
-    ///
-    /// 合成器不提供 `zwlr_gamma_control_manager_v1` 时返回
-    /// [`Error::MissingGlobal`]，调用方应降级为「不做色温调节」而不是退出：
-    /// 夜间色温是锦上添花的功能，不该拖垮整个守护。
-    ///
-    /// 表长由合成器下发（常见 256 或 4096），因此每块屏各生成一份，不做
-    /// 跨屏复用——不同 GPU 驱动的 ramp 长度不一定一致。
+    /// 把色温写进所有 output 的 gamma 表。
     pub fn set_gamma(&mut self, kelvin: u32) -> Result<(), Error> {
         if self.state.gamma_manager.is_none() {
             return Err(Error::MissingGlobal("zwlr_gamma_control_manager_v1"));
@@ -1144,12 +1031,6 @@ impl App {
     }
 
     /// 销毁表面。
-    ///
-    /// 销毁一个正握着键盘的表面时，先把 keyboard interactivity 降成 `None`
-    /// 再销毁：直接 destroy 只保证「这个表面没了」，合成器要不要立刻把键盘
-    /// 焦点还给下层取决于它的实现。焦点还挂在已销毁表面上的那段时间里，
-    /// 之后新建的 Exclusive 表面拿不到键盘（或被反复抢走），表现就是状态栏
-    /// 上点哪个组件都没反应。显式交还键盘是客户端能做的最强保证。
     pub fn destroy_surface(&mut self, id: SurfaceId) {
         let focused = self.state.keyboard_focus == Some(id);
         // 表面没了就不能继续占着文本输入：否则输入法还以为光标在某个
@@ -1194,12 +1075,6 @@ impl App {
     }
 
     /// 把表面的输入区域裁到 `(x, y, 宽, 高)`，单位是表面局部逻辑像素。
-    ///
-    /// 表面可以比可见内容大：Dock 两侧和上方留了一圈透明区域给悬停图标
-    /// 放大。若整块表面都接指针，贴着 Dock 上沿点一下会被它吃掉，底下的
-    /// 窗口就收不到点击。裁掉之后，透明部分对指针完全不存在。
-    ///
-    /// 区域在提交时才生效，这里顺手提交一次；之后再提交帧沿用同一块区域。
     pub fn set_input_region(
         &mut self,
         id: SurfaceId,
@@ -1244,14 +1119,7 @@ impl App {
     }
 
     /// 提交一帧，并声明只有 `damage` 覆盖的区域是新的。
-    ///
-    /// `damage` 是 `(x, y, 宽, 高)`；传 `None` 表示整帧都变了。空矩形
-    /// 表示「和上一帧完全一致」——此时直接跳过提交，连一次 buffer 交换
-    /// 都不做，合成器那边什么都不会发生。
-    ///
-    /// 像素缓冲仍然整帧写入：两个 buffer 轮流使用，各自都得保持完整内容，
-    /// 否则换到另一个 buffer 时未被声明的区域会闪出两帧前的旧画面。省下
-    /// 的是合成器一侧的重新合成面积，不是我们这边的拷贝量。
+    /// 否则换到另一个 buffer 时未被声明的区域会闪出两帧前的旧画面。
     pub fn commit_frame_damaged(
         &mut self,
         id: SurfaceId,
@@ -1267,11 +1135,7 @@ impl App {
     }
 
     /// 增量提交一帧：`pixels` 是完整镜像，但只有 `area` 是新内容。
-    ///
-    /// 与 [`App::commit_frame_damaged`] 的分工不同：那个方法仍然把整帧写进
-    /// 共享内存（调用方每帧都给了完整新像素），这里只写 `area` 覆盖的行，
-    /// 其余字节沿用上一次写入的内容。调用方必须保证脏区外的像素与上一帧
-    /// 完全一致，否则那些「没声明的变化」会被合成器忽略，画面就对不上。
+    /// 其余字节沿用上一次写入的内容。
     pub fn commit_frame_incremental(
         &mut self,
         id: SurfaceId,
@@ -1286,17 +1150,9 @@ impl App {
             .commit_frame_incremental(&qh, id, pixels, width, height, area)
     }
 
-    /// 直接在共享内存里画这一帧，调用方不必再准备整帧像素镜像。
-    ///
-    /// `paint` 会对两个 buffer 各调用一次，参数是 `(该格的整帧映射, 行距,
-    /// 是否必须整帧重画)`：`area` 覆盖的行需要画，`full` 为真时则要画满整屏
-    /// （新建的槽或尺寸刚变过，另一格还是空的）。返回后 damage 已经按需要
-    /// 放大到整屏，调用方不必自己判断。
-    ///
-    /// 这是目前唯一不需要整帧镜像的路径：像素在画的过程中就直接落进共享
-    /// 内存，省掉了每窗口一份 `宽×高×4` 的常驻缓冲，也省掉 `lseek` + `write`
-    /// 的搬运。缺点是无法再做 [`crate::check_argb`] 那样的整帧校验——字节
-    /// 直接写进池里，校验就得逐行读回来，反而更贵。
+/// 直接在共享内存里画这一帧，调用方不必再准备整帧像素镜像。
+///
+/// `area` 覆盖的行需要重画；`full` 为真时整屏重画，忽略 `area`。
     pub fn commit_frame_direct(
         &mut self,
         id: SurfaceId,
@@ -1311,9 +1167,6 @@ impl App {
     }
 
     /// 派发事件，最多等待 `timeout_ms` 毫秒；返回本轮产生的事件。
-    ///
-    /// 可挂若干个额外唤醒 fd：任意一个写入后 `pump` 立刻返回，不必等超时
-    /// 走完。fd 由调用方持有并保证存活。
     pub fn add_wake_fd(&mut self, fd: RawFd) {
         if !self.wakes.contains(&fd) {
             self.wakes.push(fd);
@@ -1326,9 +1179,6 @@ impl App {
     }
 
     /// 该表面是否已经提交过一帧、正等合成器回报上屏。
-    ///
-    /// 提交时登记的帧回调只会在这一帧真正显示到屏幕之后才触发；期间再提交
-    /// 新帧没有意义（合成器还没把上一帧送出去），只会白白多一次 buffer 交换。
     pub fn awaiting_frame(&self, id: SurfaceId) -> bool {
         self.state
             .surfaces
@@ -1337,8 +1187,6 @@ impl App {
     }
 
     /// 这一轮是否该画：上一帧还没上屏就先让位。
-    ///
-    /// 表面不存在时视为可以画——调用方通常紧接着就会创建表面。
     pub fn ready_to_draw(&self, id: Option<SurfaceId>) -> bool {
         match id {
             Some(id) => !self.awaiting_frame(id),
@@ -1348,10 +1196,6 @@ impl App {
 
     /// 动画节拍等待：上一帧还没上屏时等合成器回报帧事件，最长 `fallback_ms`
     /// 兜底；否则返回 0，立刻画下一帧。
-    ///
-    /// 拿它替换固定的 16ms 定时器：动画帧率自动跟随合成器刷新率，60Hz 屏
-    /// 不会被画两遍，120Hz 屏也不会隔帧掉一次。合成器不回报时（表面被遮挡）
-    /// 由 `fallback_ms` 兜底，不会卡死。
     pub fn frame_wait(&self, id: Option<SurfaceId>, fallback_ms: u32) -> u32 {
         match self.ready_to_draw(id) {
             true => 0,
@@ -1360,8 +1204,6 @@ impl App {
     }
 
     /// 只挂一个唤醒 fd：先清空再挂，等价于 `remove_wake_fd` + `add_wake_fd`。
-    ///
-    /// `None` 表示取消全部。
     pub fn set_wake_fd(&mut self, fd: Option<RawFd>) {
         self.wakes.clear();
         if let Some(fd) = fd {
@@ -1413,10 +1255,10 @@ impl App {
         Ok(self.state.take_events())
     }
 
-    /// 长按重复还有多少毫秒到点；没有待重复的按键时返回 `None`。
-    ///
-    /// 组件把 PTY 等额外 fd 并进自己的一次 `poll` 时用它压短超时，否则长按
-    /// 方向键要等到下一次兜底唤醒才动一格。
+/// 长按重复还有多少毫秒到点；没有待重复的按键时返回 `None`。
+///
+/// 组件把 PTY 等额外 fd 并进自己的一次 `poll` 时用它压短超时，
+/// 否则长按的重复节奏会被拉长。
     pub fn repeat_wait_ms(&self) -> Option<u32> {
         self.state.repeat_wait_ms(Instant::now())
     }
@@ -1496,10 +1338,9 @@ fn wayland_err(error: WaylandError) -> Error {
 }
 
 impl State {
-    /// 重建空闲订阅。传空切片即完全取消订阅。
-    ///
-    /// 通知对象的超时在创建时就固定了，所以改阈值只能整体重建；相比让主循环
-    /// 自己累计时间，交给合成器计时更准，也省掉每次 tick 的算术。
+/// 重建空闲订阅。
+///
+/// 通知对象的超时在创建时就固定了，所以改阈值只能整体重建，不能就地改。
     fn set_idle_timeouts(
         &mut self,
         qh: &QueueHandle<State>,
@@ -1517,8 +1358,6 @@ impl State {
     }
 
     /// 为「还没有通知对象」的 (seat, 阈值) 组合补建通知。
-    ///
-    /// 幂等：`wl_seat` 与 `ext_idle_notifier_v1` 谁先到都会调用一次。
     fn ensure_idle_notifications(&mut self, qh: &QueueHandle<State>) {
         let Some(notifier) = self.idle_notifier.clone() else {
             return;
@@ -1558,10 +1397,6 @@ impl State {
     }
 
     /// 为还没有文本输入对象的 seat 补建。
-    ///
-    /// 幂等：`zwp_text_input_manager_v3` 与 `wl_seat` 谁先到都会调用一次。
-    /// 只建一个对象：桌面只有一套键盘焦点，多建出来的那几个永远收不到
-    /// `enter`，反而让事件分不清该走哪份状态。
     fn ensure_text_input(&mut self, qh: &QueueHandle<State>) {
         if self.text_input.is_some() {
             return;
@@ -1585,9 +1420,6 @@ impl State {
     }
 
     /// 为还没有 gamma 控制对象的 output 补建。
-    ///
-    /// 幂等：`zwlr_gamma_control_manager_v1` 与 `wl_output` 谁先到都会调用一次，
-    /// 两个全局对象到达顺序不确定。
     fn ensure_gamma_controls(&mut self, qh: &QueueHandle<State>) {
         let Some(manager) = self.gamma_manager.clone() else {
             return;
@@ -1869,9 +1701,7 @@ impl State {
     }
 
     /// 增量提交：`pixels` 是完整镜像，但只有 `area` 是新内容。
-    ///
-    /// 与整帧写入的差别只在共享内存那一侧：这里只搬脏区，其余字节沿用
-    /// 上一次写入的内容。调用方必须保证脏区外的像素与上一帧完全一致。
+    /// 上一次写入的内容。
     fn commit_frame_incremental(
         &mut self,
         qh: &QueueHandle<State>,
@@ -2112,7 +1942,7 @@ impl Dispatch<ext_workspace_handle_v1::ExtWorkspaceHandleV1, ()> for State {
                 }
                 ext_workspace_handle_v1::Event::Name { name } => {
                     // 合成器不给坐标时退回「序号名」排序：niri 把工作区命名为
-                    // 1、2、3，按名字排就是用户心里的自然顺序。
+                    // 1、2、3，按名字排即用户心里的自然顺序。
                     if !entry.has_coords {
                         if let Ok(index) = name.trim().parse::<i32>() {
                             entry.info.position = index;
@@ -2164,9 +1994,6 @@ impl Dispatch<ext_workspace_handle_v1::ExtWorkspaceHandleV1, ()> for State {
 }
 
 /// 把 `coordinates` 事件的字节序列解成网格坐标。
-///
-/// 协议定义是 `array`，元素类型 u32，小端打包。只要有一个分量就返回，
-/// 缺第二个分量时按 0 处理（一维布局的合成器只发一个）。
 fn decode_coords(bytes: &[u8]) -> Option<(u32, u32)> {
     let x = bytes.get(..4)?;
     let x = u32::from_le_bytes([x[0], x[1], x[2], x[3]]);
@@ -2480,7 +2307,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                         key_state,
                         WEnum::Value(wl_keyboard::KeyState::Pressed)
                     );
-                    // niri（smithay）转发给客户端的就是原始 evdev 码，keymap 表
+                    // niri（smithay）转发给客户端的即原始 evdev 码，keymap 表
                     // 也按 evdev 码索引，因此这里原样传递，不做任何偏移换算。
                     // 若再减 8，所有按键都会往前错位八格（a→u、b→'），修饰键
                     // 也会失效。
@@ -2739,7 +2566,7 @@ impl Dispatch<ext_idle_notifier_v1::ExtIdleNotifierV1, ()> for State {
     }
 }
 
-/// 空闲通知的用户数据就是订阅时的阈值（秒），因此收到事件不必再查表。
+/// 空闲通知的用户数据即订阅时的阈值（秒），因此收到事件不必再查表。
 impl Dispatch<ext_idle_notification_v1::ExtIdleNotificationV1, u32> for State {
     fn event(
         state: &mut Self,
@@ -2865,9 +2692,6 @@ impl Dispatch<xdg_wm_base::XdgWmBase, ()> for State {
 }
 
 /// 把抽象的四条边映射成 `xdg_toplevel.resize` 的八向枚举。
-///
-/// 角落同时命中两条轴，按协议给出的对角枚举优先；一条边都没命中返回
-/// `None`，由调用方拒绝请求而不是发一条无效 resize。
 fn xdg_resize_edge(edges: ResizeEdges) -> Option<xdg_toplevel::ResizeEdge> {
     use xdg_toplevel::ResizeEdge;
     Some(match (edges.top, edges.bottom, edges.left, edges.right) {
@@ -2884,8 +2708,7 @@ fn xdg_resize_edge(edges: ResizeEdges) -> Option<xdg_toplevel::ResizeEdge> {
 }
 
 /// `xdg_surface` 的 configure 与 `xdg_toplevel` 的 configure 是两条独立事件，
-/// 前者带 serial 且必须 ack，后者只给出尺寸。因此尺寸先在 toplevel 侧记到
-/// [`SurfaceEntry`]，等 `xdg_surface.configure` 到达再 ack 并对外发一条事件。
+/// 前者带 serial 且必须 ack，后者只给出尺寸。
 impl Dispatch<xdg_surface::XdgSurface, SurfaceId> for State {
     fn event(
         state: &mut Self,

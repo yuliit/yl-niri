@@ -29,8 +29,7 @@ pub const PANE_PAD: f32 = 6.0;
 
 /// 窗格边框以内、真正放格子的区域。
 ///
-/// 边框画在窗格矩形上，正文必须往里缩一圈，否则首列字会压住左边框、
-/// 末行字会压住下边框。窗格窄到放不下两边留白时按一半收缩，避免负尺寸。
+/// 边框画在窗格矩形上，正文必须往里缩一圈，否则首列字会压住左边框、末行字会压住下边框。
 pub fn content(rect: Rect) -> Rect {
     let pad = PANE_PAD
         .min((rect.w * 0.5).max(0.0))
@@ -73,8 +72,6 @@ pub struct Strip {
 
 impl Strip {
     /// 命中测试；落在标签条之外返回 `None`。
-    ///
-    /// 叉号排在标签之前：叉号压在标签右端，先判叉号才不会被「切换标签」吃掉。
     pub fn hit(&self, x: f32, y: f32) -> Option<BarHit> {
         for (index, rect) in self.tabs.iter().enumerate() {
             if rect.w <= 0.0 {
@@ -104,9 +101,6 @@ impl Strip {
 }
 
 /// 反馈进度集里某个目标占的下标。
-///
-/// 标签在前、固定按钮在中、叉号在后，这样标签数量变化时固定按钮的下标只
-/// 整体平移，不会和标签的下标撞车。
 pub fn feedback_index(hit: BarHit, count: usize) -> usize {
     match hit {
         BarHit::Tab(index) => index,
@@ -129,12 +123,6 @@ pub fn tab_width(label: f32) -> f32 {
 }
 
 /// 由标题栏矩形推导标签条几何。
-///
-/// `limit` 是标签条的右边界。标签从左往右自然排布，三个图标按钮紧跟在最后
-/// 一个标签之后（加号在前，两个拆分按钮在它右边），这样「新建标签」就落在
-/// 标签旁边，鼠标不用横跨整个标题栏。装不下时先等比压窄到最小宽度，仍然装
-/// 不下就只显示能装下的那几个，并保证 `active` 那个始终可见，和浏览器标签栏
-/// 的行为一致。
 pub fn strip(bar: Rect, limit: f32, widths: &[f32], active: usize) -> Strip {
     let count = widths.len();
     let h = TAB_H.min(bar.h).max(0.0);
@@ -232,8 +220,8 @@ pub enum Dir {
 
 /// 窗格树：叶子是窗格编号，内部节点是切分。
 ///
-/// 用树而不是「网格」表达切分，是因为拆出来的窗格还可以继续拆：左边上下两个、
-/// 右边一个，这类布局只有树能自然表示。
+/// 用树而不是网格表达切分，因为拆出的窗格可以继续拆；「左边上下两个、右边整块」
+/// 这种结构网格表达不了。
 #[derive(Clone, Debug, PartialEq)]
 enum Node {
     Leaf(u64),
@@ -270,9 +258,6 @@ impl Tree {
     }
 
     /// 摘掉一个叶子，让它的兄弟顶替父节点。
-    ///
-    /// 只剩一个窗格时拒绝删除并返回 `false`：最后一个窗格的关闭语义是
-    /// 「关掉整个标签页」，由调用方决定。
     pub fn remove(&mut self, target: u64) -> bool {
         if self.leaves().len() <= 1 {
             return false;
@@ -402,9 +387,6 @@ fn place(node: &Node, area: Rect, gap: f32, out: &mut Vec<(u64, Rect)>) {
 }
 
 /// 指定方向上最近的邻居窗格。
-///
-/// 先要求「整体落在目标的那一侧」，再取缝隙最小的；缝隙相同时取重叠最多的，
-/// 这样 2x2 布局里从左上往右走会稳定地落到右上，而不是右上和右下随便挑一个。
 pub fn neighbor(rects: &[(u64, Rect)], target: u64, dir: Dir) -> Option<u64> {
     let (_, from) = rects.iter().find(|(id, _)| *id == target)?;
     let mut best: Option<(f32, f32, u64)> = None;
@@ -453,9 +435,6 @@ pub fn neighbor(rects: &[(u64, Rect)], target: u64, dir: Dir) -> Option<u64> {
 }
 
 /// 右键菜单的宽度、每一项的高度、卡片四周的内边距。
-///
-/// 菜单项是「复制 / 粘贴 / 全选 / 清屏」这类短词，比文件管理器那套窄一档，
-/// 贴着指针弹出来不会挡住太多正文。
 pub const MENU_W: f32 = 128.0;
 pub const MENU_ITEM_H: f32 = 32.0;
 pub const MENU_PAD: f32 = 6.0;
@@ -471,15 +450,14 @@ pub struct Menu {
 
 /// 在指针落点摆一个 `count` 项的菜单。
 ///
-/// 指针靠右时菜单往左收、靠下时往上翻，保证整块都留在窗口里——否则最后
-/// 一项会落到窗口外，看得见却点不到。
+/// 指针靠右时菜单往左收、靠下时往上翻，保证整块留在窗口内，否则最后几项会落到窗口外。
 pub fn menu(bounds: Rect, anchor: (f32, f32), count: usize) -> Menu {
     let w = MENU_W.min((bounds.w - MENU_MARGIN * 2.0).max(0.0));
     let h = MENU_PAD * 2.0 + MENU_ITEM_H * count as f32;
     let max_x = (bounds.right() - w - MENU_MARGIN).max(bounds.x + MENU_MARGIN);
     let x = anchor.0.min(max_x).max(bounds.x + MENU_MARGIN);
     // 纵向同理：先试指针下方，放不下就翻到上方；两边都放不下（窗口太矮）
-    // 时按窗口底边收，宁可盖住指针也不让菜单跑到窗口外。
+    // 时按窗口底边收，宁愿盖住指针也不让菜单跑到窗口外。
     let min_y = bounds.y + MENU_MARGIN;
     let max_y = (bounds.bottom() - MENU_MARGIN - h).max(min_y);
     let y = if anchor.1 + h <= max_y {

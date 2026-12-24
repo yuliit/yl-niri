@@ -1,14 +1,5 @@
 //! 极简 zlib / DEFLATE 解压：只服务 [`crate::png`] 的 IDAT。
-//!
 //! 为什么自己写：PNG 的像素数据一定是 zlib 流，而项目约定不引第三方 crate。
-//! 为了解一张壁纸引一个 `flate2`，会连带拉进压缩端、gzip 外壳与一整套安全面，
-//! 而这里只需要「按 RFC 1951 把字节解出来」这一件事。
-//!
-//! 只实现解压需要的部分：存储块、固定 Huffman、动态 Huffman 三种块类型，
-//! 加上 zlib 外壳的头部校验与 Adler-32 校验。压缩、gzip、预置字典明确不做。
-//!
-//! 输出上限由调用方给出（PNG 已知自己需要多少字节），超出即判定为损坏，
-//! 这样即使输入是精心构造的压缩炸弹，也不会把内存吃穿。
 
 /// 解压失败的原因。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,9 +76,6 @@ impl<'a> Reader<'a> {
 }
 
 /// 规范 Huffman 表。
-///
-/// 只存「每个码长有多少个符号」和「按码字顺序排好的符号表」，解码时逐位
-/// 走一遍码长层级即可，不需要构建查找表——壁纸只解一次，省内存比省时间划算。
 struct Huffman {
     counts: [u16; 16],
     symbols: Vec<u16>,
@@ -95,8 +83,6 @@ struct Huffman {
 
 impl Huffman {
     /// 从码长数组建表。
-    ///
-    /// `allow_incomplete` 只给距离码用：规范允许距离码表为空，或只有一个
     /// 长度为 1 的码；其它表必须满足 Kraft 等式，否则一定是数据损坏。
     fn new(lengths: &[u8], allow_incomplete: bool) -> Result<Self, Error> {
         let mut counts = [0u16; 16];
@@ -353,10 +339,6 @@ pub fn zlib(data: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
 }
 
 /// zlib 的 Adler-32 校验。
-/// zlib 的 Adler-32 校验和。
-///
-/// DEFLATE 流的尾校验与 PNG 的 `IDAT` 摘要用的是同一个算法，两处曾各写一份；
-/// 这里只保留一份，PNG 编码器直接复用。
 pub(crate) fn adler32(data: &[u8]) -> u32 {
     let mut low = 1u32;
     let mut high = 0u32;

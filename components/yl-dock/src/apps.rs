@@ -1,14 +1,6 @@
 //! Dock 的应用清单。
 //!
-//! 前排槽位固定是套件自己的组件，顺序写死：用户每天要点的那几个图标不该
-//! 因为装了新软件而挪位置。运行中的其它应用追加在后面，窗口一关就消失，
-//! 按应用聚合，而不是任务栏式的「全部窗口」列表。
-//!
-//! 非套件应用分两种：`PINNED` 里的固定槽位（浏览器这类每天都用的第三方
-//! 程序）永远占一个位置，启动命令在建表时从 `.desktop` 条目解析一次并
-//! 缓存；其余运行中的应用只提供「聚焦已有窗口」，不解析启动命令——这类
-//! 应用本来就是先跑起来才出现在这里，从 Dock 冷启动请走启动器。这样事件流
-//! 推来一次窗口变化，只需重算一次列表，不必顺带扫一遍 `.desktop` 目录。
+//! 前排槽位固定是套件自己的组件，顺序写死：常用图标不该因为装了什么应用而换位置。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -184,9 +176,6 @@ pub fn list(windows: &[Window]) -> Vec<DockApp> {
 }
 
 /// 点击一个槽位：有窗口就聚焦，没有就启动一份新的。
-///
-/// 返回是否真的拉起了一个新进程——调用方据此播启动弹跳：只是把已有窗口
-/// 提到前面时不该弹。
 pub fn activate(app: &DockApp) -> bool {
     if let Some(&id) = app.windows.first() {
         if let Err(error) = yl_core::niri::focus_window(id) {
@@ -231,9 +220,6 @@ fn launcher() -> PathBuf {
 }
 
 /// 窗口 `app_id` 对应的显示名。
-///
-/// 索引只扫一次 `.desktop` 目录；查不到时直接把 `app_id` 当名字用，
-/// 反正是给悬停标签看的，不需要翻译成更漂亮的中文。
 fn display_name(app_id: &str) -> String {
     let key = app_id.to_lowercase();
     if let Some(name) = catalog().names.get(&key) {
@@ -248,10 +234,6 @@ fn display_name(app_id: &str) -> String {
 }
 
 /// 固定槽位的启动命令。
-///
-/// 从 `.desktop` 的 `Exec` 解析（Firefox 是 `/usr/lib/firefox/firefox %u`，
-/// 直接按可执行文件名猜不出来）。条目缺失时退回按 `app_id` 同名可执行文件
-/// 启动，至少不会点下去毫无反应。
 fn pinned_command(pinned: &Pinned) -> Vec<String> {
     let command = catalog()
         .commands

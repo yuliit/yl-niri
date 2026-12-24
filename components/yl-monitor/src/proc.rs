@@ -364,9 +364,6 @@ impl Startup {
 }
 
 /// 解析 `.desktop` 的 `[Desktop Entry]` 组：返回（名称、命令、是否启用）。
-///
-/// 缺 `Name` 或 `Exec` 的条目视为无效：没有命令启动不了，没有名字也没法在
-/// 列表里认出来。
 pub fn parse_startup(text: &str) -> Option<(String, String, bool)> {
     let mut group = String::new();
     let mut name = String::new();
@@ -418,9 +415,6 @@ fn strip_field_codes(value: &str) -> String {
 }
 
 /// 重写 `.desktop` 文本，把启用状态落到 `Hidden=` 上。
-///
-/// `X-GNOME-Autostart-enabled` 一并清掉：两个开关互相矛盾时，读回来还得猜
-/// 谁优先，不如只留一个真相源。
 pub fn rewrite_startup(text: &str, enabled: bool) -> String {
     let hidden = if enabled {
         "Hidden=false"
@@ -504,7 +498,7 @@ fn startup_desktop_rules(text: &str) -> (Vec<String>, Vec<String>) {
 }
 
 /// XDG 规定的适用性判断：`OnlyShowIn` 命中其一才启动，`NotShowIn` 命中则不启动。
-/// 桌面名未知时一律放行 —— 宁可多显示一条，也不要凭空藏掉用户的条目。
+/// 桌面名未知时一律放行 —— 宁愿多显示一条，也不要凭空藏掉用户的条目。
 fn desktop_allows(only: &[String], not: &[String], current: &[String]) -> bool {
     if current.is_empty() {
         return true;
@@ -607,8 +601,7 @@ pub fn matches_startup(startup: &Startup, needle: &str) -> bool {
 
 /// 改一个启动项的启用状态。
 ///
-/// 用户目录里的条目就地重写；系统条目不能写 `/etc`，改为在用户目录生成
-/// 同名覆盖条目 —— 这正是 XDG autostart 规定的覆盖方式。
+/// 用户目录里的条目就地重写；系统目录里的条目不改原文件，改写结果放进用户目录。
 pub fn set_startup_enabled(startup: &Startup, enabled: bool) -> io::Result<()> {
     let text = fs::read_to_string(&startup.path)?;
     let rewritten = rewrite_startup(&text, enabled);
@@ -695,10 +688,6 @@ pub fn parse_stat(text: &str) -> Option<Process> {
 }
 
 /// 读 `/proc/<pid>/smaps_rollup` 的 `Pss` 行（单位转成字节）。
-///
-/// `stat` 里的 RSS 把共享页整份记在每个进程头上：十个组件共用同一份 8 MB
-/// 中文字体时会被重复计成 80 MB。Pss 按「映射该页的进程数」分摊，才反映这个
-/// 进程真实占了多少物理内存。内核不支持或权限不足时返回 `None`，退回 RSS。
 fn read_pss(dir: &Path) -> Option<u64> {
     fs::read_to_string(dir.join("smaps_rollup"))
         .ok()
@@ -781,10 +770,6 @@ pub fn sort_processes(list: &mut [Process], key: SortKey) {
 }
 
 /// 搜索命中档位：数字越小，越贴近「用户想找的那一行」。
-///
-/// 名称前缀命中排最前，其次名称包含、PID 包含、命令行包含。过滤后先按
-/// 档位、再按用户选的排序键排，所以输入 `y` 时名称带 y 的进程排在最上面，
-/// 命令行里恰好含 y 的进程只会沉到后面，不会挤到前面冒充命中。
 pub fn match_rank(process: &Process, needle: &str) -> Option<u8> {
     let needle = needle.trim().to_lowercase();
     if needle.is_empty() {

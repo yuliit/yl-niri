@@ -51,9 +51,7 @@ pub enum WallBackend {
 
 /// 壁纸来源。
 ///
-/// 之前只有「`path` 指向的文件存在就用文件、否则按 `generate` 画一张」这一条
-/// 隐式规则：用户没法明确表达「我要用内置的」，也没法在内置风格之间比较——
-/// 选一张新风格时旧文件还躺在 `path` 上，结果永远是文件赢。
+/// 内置风格由 `generate` 指定、与 `path` 无关；本地图片则只看 `path` 指向的文件。
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
@@ -88,15 +86,6 @@ pub enum BarStyle {
 }
 
 /// 表面材质档位。
-///
-/// 三档共用同一套语义色与同一个透明度旋钮（`bar_alpha`），区别只在
-/// 「用哪一层底色」和「抽屉怎么跟它配套」：
-///
-/// - `glass`：容器色 + 主题淡染，抽屉同色——靠透明度分层；
-/// - `tonal`：容器色 + 更淡的主题染，抽屉升一档色调——靠 tone 分层；
-/// - `solid`：M3 的 `surface` 原色，不染色，抽屉同色——不分层。
-///
-/// 想「纯色又透出壁纸」，选实心再把 `bar_alpha` 压低即可。
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
@@ -109,9 +98,6 @@ pub enum BarSurface {
 }
 
 /// 状态栏贴在屏幕的哪一侧。
-///
-/// 顶 / 底是横向条，左 / 右是竖向条：竖条里各模块从上往下排，厚度沿用
-/// `bar.height`，屏幕上占的高度由合成器按锚点拉满。
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
@@ -265,12 +251,6 @@ pub enum MotionDurations {
 }
 
 /// Material 3 的动效方案。
-///
-/// 与 Compose 的 `MotionScheme` 一一对应：`standard` 是 `MaterialTheme`
-/// 的默认值，给「工具型界面」用，运动线性、不弹；`expressive` 是
-/// `MaterialExpressiveTheme` 的默认值，弹簧欠阻尼、有轻微回弹，给
-/// 「突出的界面元素」用。选哪个决定弹层进出场取哪一组弹簧参数，
-/// 数值直接来自 `StandardMotionTokens` / `ExpressiveMotionTokens`。
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
@@ -327,15 +307,10 @@ impl ThemePreset {
 pub struct Theme {
     pub mode: ThemeMode,
     /// 固定配色方案；`auto` 表示按壁纸取色。
-    ///
-    /// 预设只提供种子色，仍走同一套 M3 色阶展开，因此对比度校验、深浅模式、
-    /// `chroma_boost` 等调整项对预设一样生效。
     pub preset: ThemePreset,
     pub chroma_boost: f64,
     pub surface_tint: f64,
     /// 手动指定种子色，留空表示从壁纸自动提取。
-    ///
-    /// 优先级最高：填满三个就完全覆盖 `preset` 与壁纸取色。
     pub seeds: Vec<String>,
 }
 
@@ -380,9 +355,6 @@ pub struct Wallpaper {
     pub path: String,
     pub dir: String,
     /// 内置壁纸风格；`"none"` 表示不生成。
-    ///
-    /// 之所以给缺省值：新装的系统往往还没有 `~/Pictures/Wallpapers`，
-    /// 与其让背景空着（或退化成纯色），不如画一张和主题同色系的壁纸。
     pub generate: String,
     pub auto_rotate: bool,
     pub rotate_minutes: u32,
@@ -493,9 +465,7 @@ impl Toggle {
 
 /// 单个输出（显示器）的配置。
 ///
-/// 这是 niri `output "NAME" { ... }` 段的图形前端。Wayland 客户端没有权限
-/// 自己切换显示模式，所以 yl-settings 只能改这里、重新渲染 niri.kdl、再让
-/// niri 重载配置——这也是唯一不与 niri 抢控制权的做法。
+/// 显示模式由 niri 自己切换，因此 yl-settings 只能改这里、重新渲染 `niri.kdl`，再让 niri 重载。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Output {
@@ -604,9 +574,6 @@ impl Cursor {
 }
 
 /// 每个快捷键字段的默认键位，字段名与 `[keys]` 里的键一一对应。
-///
-/// 这里是默认键位的唯一来源：[`Keys::default`] 从它取值，设置窗口的
-/// 快捷键页也按它显示「配置里没写时实际生效的键位」，两处不会走岔。
 pub static DEFAULT_BINDS: [(&str, &str); 17] = [
     ("terminal", "Mod+Alt+Return"),
     ("launcher", "Mod+Alt+D"),
@@ -652,11 +619,6 @@ pub enum KeyMode {
 }
 
 /// 键位。
-///
-/// 窗口、工作区、媒体键与 niri 原厂配置完全重合，重复定义会让 niri 拒绝整份
-/// 配置，所以这部分只在 [`KeyMode::Full`] 下写。yl 自己的动作统一挂在 `Mod+Alt`
-/// 下——原厂配置只占了 `Super+Alt+L` 和 `Super+Alt+S`，这里刻意避开，片段才能
-/// 安全地追加进任意原厂配置。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Keys {
@@ -781,9 +743,6 @@ pub struct Bar {
     pub position: BarPosition,
     pub height: u32,
     /// 栏与所贴屏幕边缘的距离。
-    ///
-    /// 收小数是为了能写半像素：layer-shell 的边距只收整数，半像素那部分
-    /// 由 yl-bar 在表面内部自己让出来，niri 的 struts 则能直接收小数。
     pub margin_top: f64,
     /// 窗口、浮层与栏之间的间距；与栏贴边的那一档分开调。
     pub window_gap: f64,
@@ -791,14 +750,9 @@ pub struct Bar {
     pub island_radius: u32,
     pub chip_radius: u32,
     /// 所有窗口、栏、浮层与 Dock 共用的不透明度：`0` 全透、`1` 不透明。
-    ///
-    /// 三档材质都认这个旋钮：玻璃档默认压低就能透出壁纸，色调 / 实心档
-    /// 想要同样的通透感也只需把它调小，不必为了透明而改用玻璃。
     pub bar_alpha: f64,
     pub chip_alpha: f64,
     /// 材质档位：`glass` 玻璃、`tonal` 色调、`solid` 实心纯色。
-    ///
-    /// 档位只决定用哪一层底色、染多少主题色；透明度统一看 `bar_alpha`。
     #[serde(default)]
     pub surface: BarSurface,
     pub font: String,
@@ -853,9 +807,6 @@ impl Bar {
 }
 
 /// 窗口初始尺寸档位。
-///
-/// 每个窗口组件自带一份基准尺寸（1080p 下的「标准」），档位只按比例缩放
-/// 这份基准，不改变各组件内部的布局逻辑，因此换档位不需要改任何绘制代码。
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
@@ -897,9 +848,6 @@ pub struct Window {
     /// 初始尺寸档位。
     pub size: SizeTier,
     /// 是否记住用户上次调整后的尺寸。
-    ///
-    /// 记下的尺寸写在 `~/.local/state/yl-niri-shell/windows/` 下，与配置文件分离：
-    /// 配置是用户手写的唯一真相源，运行期状态不该混进去。
     pub remember: bool,
 }
 
@@ -1364,7 +1312,7 @@ impl Default for Night {
 impl Night {
     /// 允许的最低色温。低于它的光过于昏黄，实际观感已经不像「夜间模式」。
     pub const TEMP_MIN: u32 = 2700;
-    /// 允许的最高色温，也就是显示器原色。
+    /// 允许的最高色温，也即显示器原色。
     pub const TEMP_MAX: u32 = 6500;
 
     /// 把色温收进允许范围。运行时的 `yl night temp` 与解析配置共用它，
@@ -1589,10 +1537,6 @@ impl Motion {
 }
 
 /// 可安装 / 卸载的内置插件开关。
-///
-/// 插件是「有独立进程或独立网络请求的可选能力」：输入法常驻一个进程，
-/// 天气每次都要联网。做成可装可卸之后，用户不需要的能力就彻底不启动，
-/// 既省电，也少一个可能出问题的面。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Plugins {

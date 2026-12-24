@@ -180,18 +180,6 @@ log "初始化配置"
 mkdir -p "$(dirname "$NIRI_CONFIG")"
 include_line="include \"$YL_DIR/generated/niri.kdl\""
 
-# 仓库改名前配置放在 `yl-niri` 下，老用户的 niri 主配置里 include 还指着旧目录。
-# niri 遇到 include 指向不存在的文件会整份配置加载失败（等于回落到内置默认键位），
-# 所以先把旧路径就地换成新的，后面的 validate 才是在真实可用的配置上做的。
-LEGACY_INCLUDE="include \"$CONFIG_HOME/yl-niri/generated/niri.kdl\""
-if [[ -f "$NIRI_CONFIG" ]] && grep -qF "$LEGACY_INCLUDE" "$NIRI_CONFIG"; then
-    log "把 niri 配置里的旧 include 换成 $YL_DIR"
-    tmp="$(mktemp)"
-    sed "s|$LEGACY_INCLUDE|$include_line|g" "$NIRI_CONFIG" >"$tmp"
-    cat "$tmp" >"$NIRI_CONFIG"
-    rm -f "$tmp"
-fi
-
 # 原配置单独校验：失败说明它本身就有问题（常见于手工编辑留下的重复键位）。
 niri_config_invalid() {
     local config="$1" out

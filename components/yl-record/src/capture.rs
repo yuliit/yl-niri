@@ -1,14 +1,6 @@
 //! 采集层：默认走自研的 [`crate::native`] 后端，`wf-recorder` 仅作兼容后备。
 //!
-//! 两个后端的差异只体现在「谁去抓屏」：
-//!
-//! - `YlRecord`（默认）：自己连合成器用 `zwlr_screencopy_v1` 抓帧，原始帧送进
-//!   系统 `ffmpeg` 编码，不需要任何外部录屏工具；
-//! - `WfRecorder`：把 `wf-recorder` 当子进程用，停止时发 `SIGINT` 让容器正常
-//!   收尾（直接 `kill()` 是 `SIGKILL`，会留下坏文件），暂停 / 继续用
-//!   `SIGSTOP` / `SIGCONT`。
-//!
-//! 上层只看到 [`Capture`] 这一组方法，不关心当前是哪个后端。
+//! 两个后端的差异只体现在「谁去抓屏」：对外接口、启动握手与状态查询完全一致。
 
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -85,7 +77,7 @@ impl Capture {
         Self::default()
     }
 
-    /// 采集是否还活着；顺手回收已经退出的子进程。
+    /// 采集是否还活着；顺带回收已经退出的子进程。
     pub fn active(&mut self) -> bool {
         let Some(inner) = self.inner.as_mut() else {
             return false;
@@ -112,10 +104,9 @@ impl Capture {
         }
     }
 
-    /// 轮询启动握手：`Some(Ok)` 表示采集真的在跑，`Some(Err)` 是失败原因。
-    ///
-    /// 采集是异步起来的，上层必须靠这个轮询而不是靠 [`Self::start`] 的返回值
-    /// 判断「已经录上了」——否则启动失败会静默变成「界面显示在录、其实没录」。
+/// 轮询启动握手：`Some(Ok)` 表示采集真的在跑，`Some(Err)` 是失败原因。
+///
+/// 采集是异步起来的，上层必须靠这个轮询，而不能靠 [`Self::start`] 的返回值判断结果。
     pub fn poll(&mut self) -> Option<Result<(), String>> {
         match self.inner.as_mut() {
             Some(Inner::Native(native)) => native.poll_boot(),
@@ -134,9 +125,6 @@ impl Capture {
     }
 
     /// 起采集；失败时返回可直接展示的错误。
-    ///
-    /// `bitrate` 暂时只保留语义：两个后端都没有直接的码率开关，质量由编码器
-    /// 的 `-crf` 决定。
     #[allow(clippy::too_many_arguments)]
     pub fn start(
         &mut self,

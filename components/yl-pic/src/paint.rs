@@ -103,9 +103,6 @@ fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 }
 
 /// 按钮的静止外观：变体决定底色语义，状态决定是否置灰。
-///
-/// 工具栏按钮有「条件不满足 → 置灰」「当前模式已激活 → 主色」「常规动作 →
-/// 容器色」三种常态，交给统一按钮实现后，组件只负责判断属于哪一种。
 fn button_style(
     button: Button,
     scene: &Scene,

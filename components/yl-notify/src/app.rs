@@ -1,12 +1,6 @@
 //! 通知栈的主循环：D-Bus 线程、IPC 指令与到期计时三路唤醒。
 //!
-//! 通知总线在 `bus` 里独立线程收发，主循环通过它的 wake fd 被动醒来，因此
-//! 没有通知时不需要轮询。等待时长取「最早到期的卡片」与「动画下一帧」的较小
-//! 值；一条都不剩时直接阻塞。
-//!
-//! 表面高度随卡片堆叠变化，而高度是建 layer 时的选项，所以尺寸一变就重建
-//! 表面（`needs_layer` 负责判断差了多少）；重建前后把文本引擎与画布交接过去，
-//! 避免反复分配整屏缓冲。
+//! 通知总线在 `bus` 里独立线程收发，主循环通过它的 wake fd 被动醒来，空闲时不占 CPU。
 
 use crate::{bus, card, paint};
 use std::process::ExitCode;
@@ -369,8 +363,6 @@ fn main_loop() -> Result<(), String> {
 }
 
 /// 把总线给的 `expire_timeout` 换算成栈里用的毫秒数。
-///
-/// 规范约定：-1 表示用服务端默认值，0 表示永不超时，正数就是毫秒。
 fn resolve_timeout(file: &NotifyFile, timeout: i32) -> u32 {
     match timeout {
         -1 => file.timeout.saturating_mul(1_000),
@@ -380,9 +372,6 @@ fn resolve_timeout(file: &NotifyFile, timeout: i32) -> u32 {
 }
 
 /// 下一次唤醒间隔：取最近一条通知的到期时间，并夹在合理区间内。
-///
-/// 有卡片还在入场动画里、或反馈进度还没收敛时按动画帧率唤醒，动画结束后
-/// 立刻回到事件阻塞，不会退化成固定帧率轮询。
 fn wait_timeout(
     stack: &Stack,
     now: Instant,
@@ -422,9 +411,6 @@ fn create_layer(
 }
 
 /// 把派生配置里的位置翻成锚点与边距。
-///
-/// 只锚定单个方向时，合成器会在另一个轴上居中，因此 `top-center` 只锚 `TOP`
-/// 就够了，不需要计算屏幕宽度。
 fn layer_options(file: &NotifyFile, height: f32) -> LayerOptions {
     let margin = file.margin as i32;
     // 卡片四周要留出投影边距，表面宽度因此比配置的卡片宽度大两圈。

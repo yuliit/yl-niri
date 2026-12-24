@@ -1,9 +1,7 @@
 //! Dock 的主循环：一块常驻（或自动隐藏）的贴底表面加一块热区表面。
 //!
-//! 窗口列表来自 niri 的事件流，IPC 负责 `Show` / `Hide` / `Reload`；没有新
-//! 事件、动画也已收敛时主循环完全阻塞，不靠定时轮询。自动隐藏模式下收起后
-//! 主表面销毁、只留一条透明热区，指针进入热区才重新建表面，因此常驻内存与
-//! 合成器侧的开销都只在可见时产生。
+//! 窗口列表来自 niri 的事件流，IPC 负责 `Show` / `Hide` / `Reload`，
+//! 热区表面只处理「指针触到屏幕底边」的唤起。
 
 use crate::{apps, layout, paint};
 use std::process::ExitCode;
@@ -216,7 +214,7 @@ fn main_loop() -> Result<(), String> {
                 }
                 Event::Closed { id } => {
                     if Some(*id) == surface {
-                        // 常驻模式下被合成器关掉就是该退出了；自动隐藏模式
+                        // 常驻模式下被合成器关掉即该退出了；自动隐藏模式
                         // 只是这一轮收起，下次扫到底边还会重建。
                         match mode {
                             Mode::Always => closed = true,
@@ -292,7 +290,7 @@ fn main_loop() -> Result<(), String> {
             layout = base;
         }
 
-        // 宽限期已过：先把抽屉推回去，退场演完再拆表面——半路拆掉就是
+        // 宽限期已过：先把抽屉推回去，退场演完再拆表面——半路拆掉即
         // 「闪一下消失」。抽屉收敛后屏幕上只剩底部热区。
         if reveal.tick(now) {
             drawer.close();
@@ -446,8 +444,6 @@ fn commit_blank(
 }
 
 /// 指针事件：悬停高亮、按下反馈、松开触发启动 / 聚焦。
-/// `dy` 是抽屉位移的补偿量：绘制时整块内容向下平移了 `-dy`，所以屏幕
-/// 坐标换回逻辑坐标要把这段加回去。停稳在展开态时它是 0。
 fn on_input(
     state: &mut DockState,
     layout: Option<&DockLayout>,

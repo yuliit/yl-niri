@@ -1,10 +1,7 @@
 //! 离屏图层缓存。
 //!
-//! 把「不随动画变化」的内容（底板、卡片、静态文字）光栅化一次存成像素层，
-//! 动画期间每帧只做一次带偏移的合成；列表滚动时复用同一层做位移拷贝。
-//!
-//! 内存纪律：每个图层都记录自己的像素数，[`LayerCache`] 持有总预算，
-//! 超出时按最久未用淘汰，绝不让缓存无限增长。
+//! 把不随动画变化的内容（底板、卡片、静态文字）光栅化一次存成像素层，
+//! 后续帧只做整块拷贝，省掉重复的光栅化。
 
 use std::collections::HashMap;
 
@@ -79,9 +76,6 @@ impl Layer {
 }
 
 /// 带预算的图层表。
-///
-/// 键由调用方决定（例如 `("launcher", "grid")`）。超出预算时淘汰最久未用的层，
-/// 保证内存上限可控。
 pub struct LayerCache {
     layers: HashMap<String, Layer>,
     order: Vec<String>,
@@ -189,7 +183,6 @@ impl LayerCache {
     }
 
     /// 把 `key` 提到最新，并按「含本次将要占用的字节」淘汰最久未用的其他层。
-    ///
     /// 必须在插入新层之前算账，否则新层还没进表，预算判定会漏掉它。
     fn reserve(&mut self, key: &str, bytes: usize) {
         if let Some(index) = self.order.iter().position(|k| k == key) {

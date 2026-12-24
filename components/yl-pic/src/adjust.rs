@@ -45,9 +45,6 @@ impl Adjust {
     }
 
     /// 对一个像素应用全部调整，alpha 保持不变。
-    ///
-    /// 顺序固定为亮度 → 对比度 → 饱和度 → 灰度 → 反色，保证同一组参数在任何
-    /// 图像上得到一致结果，也让撤销栈里的快照可以只存参数、不存像素。
     pub fn apply(&self, pixel: [u8; 4]) -> [u8; 4] {
         let mut rgb = [pixel[0] as f32, pixel[1] as f32, pixel[2] as f32];
 

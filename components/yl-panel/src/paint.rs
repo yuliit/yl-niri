@@ -1,9 +1,6 @@
 //! 面板绘制。
 //!
-//! 七个视图共用一个实心表面底板，各自在内部画内容：启动器、开始菜单与剪贴板画
-//! 搜索框与结果行，日历画月网格，快捷设置画磁贴，音量视图画两条滑块，网络视图画
-//! 网卡与地址。启动器的命中高亮按字符位置分段着色，因此需要逐段调用文本
-//! 引擎而不是整行一次性绘制。
+//! 七个视图共用一块实心底板，内容按各自的布局在底板内绘制。
 
 use yl_core::civil::YearMonth;
 use yl_core::generated::BarFile;
@@ -24,16 +21,6 @@ use crate::view::{
 };
 
 /// 画一帧面板。
-///
-/// `rows` / `tiles` 是结果行与快捷磁贴的反馈进度，按下标对应位置；
-/// `tile_active` 是磁贴的启用进度（0 描边卡片、1 主色实心）。几个进度集都为空
-/// 时绘制结果与静止态一致。
-///
-/// `drawer` 只决定整块内容怎么落到表面里：抽屉的位移由它给出，几何本身
-/// 一个像素都不改，因此动画期间的命中测试照旧成立。
-///
-/// 返回这一帧输入框光标的位置；没有输入框在编辑时为 `None`。主循环把它交给
-/// 输入法，候选窗就贴着正在拼写的字弹出来。
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
     frame: &mut Frame,
@@ -251,9 +238,6 @@ fn draw_launcher(
 }
 
 /// 底部提示条：快捷键画成键帽，右侧放条目计数。
-///
-/// 原来是一行 11px 的小字，和列表里的正文糊在一起；拆成「键帽 + 说明」之后，
-/// 一眼就能看出这里是操作提示而不是内容。
 fn draw_footer(
     canvas: &mut Canvas,
     text: &mut TextEngine,
@@ -313,9 +297,6 @@ fn row_clear_of_scroll(row: Rect, gutter: f32) -> Rect {
 }
 
 /// 列表右侧的滚动指示：条数超出可见行时画一根轨道加一个滑块。
-///
-/// 没有它，方向键选到窗口外的条目时画面会「原地不动」，看着像键盘失灵；
-/// 有了滑块，用户能看出列表在滚动、还剩多少条。
 fn draw_list_scroll(
     canvas: &mut Canvas,
     tokens: &Tokens,
@@ -334,8 +315,7 @@ fn draw_list_scroll(
 
 /// 通用滚动条：轨道与滑块按传入的行区与可见行数算。
 ///
-/// 行区必须由调用方给：启动器的列表区和 WiFi 列表的行区不在同一块位置、
-/// 高度也不同，共用一个写死的几何会让滑块飘到别的视图上。
+/// 行区必须由调用方给出：启动器的列表区与 WiFi 列表的行区不在同一位置，也不等高。
 fn draw_scroll_bar(
     canvas: &mut Canvas,
     tokens: &Tokens,
@@ -442,12 +422,8 @@ fn draw_empty_in(
 
 /// 搜索框：胶囊底 + 放大镜 + 查询文本 + 光标。
 ///
-/// 启动器不画占位文案：框里常驻一个光标已经足够说明「这里能输入」。开始菜单
-/// 不一样——它是从「看看装了些什么」开始的，空框里必须写明这里能搜，否则
-/// 用户只会当成一块标题栏。
-///
-/// 正文、预编辑与光标都由 [`Field`] 画，这里只摆位置；返回光标矩形，输入法
-/// 拿它定位候选窗，主循环再转给合成器。
+/// 与启动器的搜索框不同，开始菜单是从「看看装了些什么」开始的，
+/// 空框里必须写明这里能搜什么，否则用户不知道它可以输入。
 #[allow(clippy::too_many_arguments)]
 fn draw_search(
     canvas: &mut Canvas,
@@ -494,8 +470,6 @@ fn draw_search(
 }
 
 /// 剪贴板视图：搜索框 + 历史条目列表 + 底部提示。
-///
-/// 条目可能多行，这里只取首行并标记还有后续内容，保证每行高度固定。
 #[allow(clippy::too_many_arguments)]
 fn draw_clipboard(
     canvas: &mut Canvas,
@@ -605,8 +579,6 @@ fn single_line(text: &str) -> String {
 }
 
 /// 单条结果：图标方块 + 名字（命中段高亮）+ 描述。
-///
-/// `content` 是控件层给出的行内容区（已去掉左右内边距），这里只负责往里排内容。
 #[allow(clippy::too_many_arguments)]
 fn draw_row(
     canvas: &mut Canvas,
@@ -765,8 +737,6 @@ fn draw_highlighted(
 // ---------------------------------------------------------------- 开始菜单
 
 /// 当前登录用户名，用于开始菜单底栏。
-///
-/// 用 [`OnceLock`] 缓存：用户名在一个会话里不会变，没必要每帧读一次环境变量。
 fn user_name() -> &'static str {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| match std::env::var("USER") {
@@ -776,10 +746,6 @@ fn user_name() -> &'static str {
 }
 
 /// Win11 风格开始菜单：搜索框 + 已固定网格 / 搜索结果 / 电源菜单 + 底栏。
-///
-/// 与启动器的区别在于「先看再搜」：空查询时铺满一屏固定应用，搜索框只作
-/// 兜底；启动器则相反，上来就是一块搜索框。两者共用同一块浮层，只是内容
-/// 排布不同。
 #[allow(clippy::too_many_arguments)]
 fn draw_start(
     canvas: &mut Canvas,
@@ -1222,9 +1188,6 @@ fn draw_calendar(
 // ---------------------------------------------------------------- 快捷设置
 
 /// 音量视图：输出与麦克风各一行，行内是静音按钮 + 滑块 + 百分比。
-///
-/// 点静音按钮切静音、点滑块轨道直接跳到该位置、滚轮微调，三种操作都在
-/// 同一行里完成，不需要再翻二级页面。
 #[allow(clippy::too_many_arguments)]
 fn draw_audio(
     canvas: &mut Canvas,
@@ -1394,11 +1357,6 @@ fn draw_quick(
 // ---------------------------------------------------------------- 网络
 
 /// 网络视图：每块网卡一行，左侧图标 + 名称与状态，右侧贴当前地址。
-///
-/// 这一页回答的是「我这台机器的网络现在是什么样」：哪块网卡连着、拿到什么
-/// 地址。有线网卡 `Enter` 直接进改地址表单；无线网卡先展开热点列表，选一个
-/// 热点连上，连上之后同样可以改地址。所有写入都由 [`crate::net`] 交给
-/// NetworkManager 执行，不需要用户自己去终端敲命令。
 #[allow(clippy::too_many_arguments)]
 fn draw_network(
     canvas: &mut Canvas,
@@ -1618,10 +1576,7 @@ fn draw_network(
     );
 }
 
-/// WiFi 热点列表：一行一个热点，左侧扇形图标就是信号档位。
-///
-/// 行内不画「锁」图标区分加密与开放：加密方式已经写在副行文字里，再叠一个
-/// 小锁会让 16px 级的图形在行首堆成一团。已连接的热点用主色文字直接标出来。
+/// WiFi 热点列表：一行一个热点，左侧扇形图标即信号档位。
 #[allow(clippy::too_many_arguments)]
 fn draw_wifi_list(
     canvas: &mut Canvas,
@@ -1749,9 +1704,6 @@ fn draw_wifi_list(
 }
 
 /// WiFi 密码表单：顶部一行显示要连的热点，下面是唯一的密码输入框。
-///
-/// 密码按字符个数换成圆点，不显示明文：面板是浮在桌面上的，旁边有人一眼
-/// 就能看到。输入框样式与改地址表单完全一致，用户不必重新认一遍。
 #[allow(clippy::too_many_arguments)]
 fn draw_wifi_form(
     canvas: &mut Canvas,
@@ -1795,7 +1747,7 @@ fn draw_wifi_form(
     let rows = layout::wifi_form_rows();
     let rect = rows[0];
     // 密码行是这一页唯一可编辑的地方，始终处于聚焦态：标签浮起、指示线
-    // 换成 2dp 主色，就是 M3 表单里「正在编辑的那一行」的标准形态。
+    // 换成 2dp 主色，即 M3 表单里「正在编辑的那一行」的标准形态。
     let field = widget::text_field_layout(
         canvas,
         rect,
@@ -1860,10 +1812,6 @@ fn draw_wifi_form(
 }
 
 /// IP 设置页：顶部网卡信息卡片、分配方式分段控件、字段行与底部说明。
-///
-/// 照 Win11「编辑 IP 设置」的三段结构：先确认在改哪块网卡，再选自动还是
-/// 手动，最后才是具体的地址与 DNS。选中字段用主色描边 + 淡主色底，光标
-/// 跟着文本末尾走，和搜索框是同一套画法。
 #[allow(clippy::too_many_arguments)]
 fn draw_net_form(
     canvas: &mut Canvas,
@@ -1891,7 +1839,7 @@ fn draw_net_form(
         }
         let focused = *field == edit.field;
         let value = edit.value(*field);
-        // 每行一个标准 M3 填充式文本字段：未聚焦时标签就是占位（和值
+        // 每行一个标准 M3 填充式文本字段：未聚焦时标签即占位（和值
         // 同高居中），聚焦或已有内容后标签浮到顶部，值落到下面的输入区。
         let field_layout = widget::text_field_layout(
             canvas,
@@ -1907,7 +1855,7 @@ fn draw_net_form(
             true => tokens.primary,
             false => tokens.on_surface_variant.with_alpha(0.8),
         };
-        // 静止态标签就是占位，用正文大小；浮起后缩成小字让位给输入区。
+        // 静止态标签即占位，用正文大小；浮起后缩成小字让位给输入区。
         let field_size = scale.role(TypeRole::Body);
         let label_size = match field_layout.floating {
             true => scale.role(TypeRole::Caption),
@@ -1982,9 +1930,6 @@ fn draw_net_form(
 }
 
 /// 信息卡片：这一页改的是哪块网卡、现在是什么状态、手上是什么地址。
-///
-/// Win11 的编辑页顶部固定放这么一条，改错网卡是最常见的事故，得让它在
-/// 滚动范围之外一直可见。
 fn draw_net_form_head(
     canvas: &mut Canvas,
     text: &mut TextEngine,
@@ -2070,10 +2015,6 @@ fn draw_net_form_head(
 }
 
 /// 分配方式分段控件：自动（DHCP）/ 手动，两段等宽、选中段高亮。
-///
-/// 直接用 M3 的 [`widget::segmented`] 原语：胶囊外框 + 选中段主色容器，
-/// 与显示器设置页的分段控件是同一份实现。光标停在「IP 分配」这一行时，
-/// 再在外框上描 2dp 主色，作为键盘焦点环。
 fn draw_net_segment(
     canvas: &mut Canvas,
     text: &mut TextEngine,
@@ -2117,8 +2058,7 @@ fn draw_net_segment(
 
 /// 磁贴图标：动作语义到图元的映射。
 ///
-/// 图标与磁贴标题一一对应，不能由调用方随便挑——同一块「壁纸」磁贴在不同
-/// 视图里换成别的图标，用户就得重新认一遍。
+/// 图标与磁贴标题一一对应，不由调用方随意挑选：同一语义在任何视图里都画同一个图元。
 fn tile_icon(canvas: &mut Canvas, rect: Rect, action: Action, color: Color) {
     match action {
         Action::ToggleNight => icon::moon(canvas, rect, color),
@@ -2131,9 +2071,6 @@ fn tile_icon(canvas: &mut Canvas, rect: Rect, action: Action, color: Color) {
 }
 
 /// 电源菜单：三行动作，图标在左、名字居中偏左，右侧贴一句后果说明。
-///
-/// 与磁贴版共用同一块面板，所以只换内容不换外壳；三行都能一眼扫完，
-/// 不需要键盘也能点中，符合「关机前不该点错」的谨慎度。
 fn draw_power(
     canvas: &mut Canvas,
     text: &mut TextEngine,
@@ -2164,10 +2101,6 @@ fn draw_power(
 }
 
 /// 三行电源动作，行矩形由调用方给。
-///
-/// 快捷设置的电源菜单行高 60，开始菜单的电源菜单把网格区三等分（88），
-/// 两处的行都够大，点起来不费劲；抽出来共用一份图标与文案，避免两个入口
-/// 对同一个动作给出不同说法。
 fn draw_power_rows(
     canvas: &mut Canvas,
     text: &mut TextEngine,
@@ -2238,9 +2171,7 @@ fn draw_power_rows(
 
 /// 壁纸菜单：一行一种内置风格，行尾标出当前用的那张。
 ///
-/// 与电源菜单共用外壳，只换内容：风格名居中偏左，右侧贴字面量或「当前」。
-/// 字面量必须露出来——配置文件和命令行里写的是它，只显示中文名的话，
-/// 用户在 `config.toml` 里就找不到对应项。
+/// 风格字面量必须露出来：配置文件与命令行里写的就是它，只显示中文名会让两者对不上。
 #[allow(clippy::too_many_arguments)]
 fn draw_wall(
     canvas: &mut Canvas,
@@ -2345,9 +2276,6 @@ pub enum Click {
 }
 
 /// 判断点击落在哪里。
-///
-/// 判定走控件层的圆角命中：矩形四角是透明的，用纯矩形判定会出现
-/// 「点在透明角上也触发」的误触，和绘制形状对不上。
 pub fn hit_test(panel: &Panel, _shape: Shape, x: f32, y: f32) -> Click {
     let inside =
         |rect: Rect, radius: f32| hit::hit_rounded_rect(rect, radius, x, y);
@@ -2818,9 +2746,6 @@ mod tests {
     }
 
     /// 开始菜单的三种状态各渲染一遍：网格 / 搜索结果 / 电源菜单。
-    ///
-    /// 这三个分支的几何互相独立，任何一个坐标算错都会画到区块外面，
-    /// 用「有没有画出像素」先兜住，再靠命中测试校验坐标。
     fn render_start(panel: Panel, entries: &[AppEntry]) -> Frame {
         let mut frame = frame(layout::height(&panel));
         draw(
@@ -2939,7 +2864,7 @@ mod tests {
                 Click::Wall(index)
             );
         }
-        // 最后一行往下就是说明行，不该再命中任何风格。
+        // 最后一行往下即说明行，不该再命中任何风格。
         let last = rows[rows.len() - 1];
         assert_eq!(
             hit_test(&panel, shape(), last.center_x(), last.bottom() + 6.0),

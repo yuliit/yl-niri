@@ -1,29 +1,18 @@
 //! 静态壁纸轮播的纯逻辑：枚举、筛选、挑下一张。
 //!
-//! 定时器本身在 `yld`（需要单调时钟），这里只负责「给定当前状态，下一张该是
-//! 谁」。这样轮播规则可以完全离线单测——尤其是「随机模式不许连续两张相同」
-//! 这种容易写错的边界。
-//!
-//! 明确不做视频壁纸：常驻解码会吃掉一个核与显存带宽，与「静止时 CPU ≈ 0」
-//! 的目标直接冲突。轮播只换静态图，切换动画由合成器侧的淡入完成。
+//! 定时器本身在 `yld`（需要单调时钟），这里只回答「给定当前状态，下一张该是谁」，
+//! 因此可以脱开环境跑单测。
 
 use std::path::{Path, PathBuf};
 
 use crate::config::RotateOrder;
 
 /// 允许作为壁纸的扩展名。
-///
-/// 只收静态位图。`gif` 只取首帧：逐帧解码会持续占用一个核，与「静止时
-/// CPU ≈ 0」的目标直接冲突，动画播放明确不做。
 pub const SUPPORTED_EXTENSIONS: &[&str] =
     &["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 
 /// 解码器当前真正能读的扩展名。
-///
-/// 与 [`SUPPORTED_EXTENSIONS`] 分开维护：前者回答「目录里算不算壁纸」，后者
-/// 回答「`yld` 能不能画出来」。两边现在是同一份清单——PNG 走内置解码器（无
-/// 第三方依赖、只支持 RGBA8），其余格式交给 `image` 解码后再统一成 RGBA8；
-/// `gif` 只解首帧，轮播里它和别的静态图没有区别。
+/// 回答「`yld` 能不能画出来」。
 pub const DECODABLE_EXTENSIONS: &[&str] =
     &["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 
@@ -53,9 +42,6 @@ fn matches_extension(path: &Path, allowed: &[&str]) -> bool {
 }
 
 /// 目录里所有受支持的图片，按路径升序。
-///
-/// 排序不是可有可无的：`read_dir` 的顺序依赖文件系统，不排序会让
-/// 「按文件名轮播」在不同机器上表现不一致，也让测试无法稳定断言。
 pub fn list_images(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -70,16 +56,7 @@ pub fn list_images(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// 挑出下一张壁纸。
-///
-/// 规则：
-/// - 空列表 → `None`（调用方应保留当前壁纸而不是清空）；
-/// - 只有一张 → 永远是它，不做无意义的「切换」；
-/// - `Name` → 循环顺序前进，当前项不在列表里时从第一张开始（用户删掉了
-///   正在用的图，或刚换了目录）；
 /// - `Random` → 随机挑，但保证与当前不同，否则会出现「点了下一张却没变化」
-///   的观感 bug。
-///
-/// `seed` 由调用方按时间提供；同一 seed 必然得到同一结果，便于复现。
 pub fn pick_next(
     images: &[PathBuf],
     current: Option<&Path>,
@@ -114,9 +91,6 @@ pub fn pick_next(
 }
 
 /// xorshift64*：一个够用的确定性伪随机。
-///
-/// 不引入 `rand` 只是为了挑壁纸不值得多一个依赖；这个生成器周期足够长、
-/// 分布够均匀，且完全可复现（同 seed 同结果），测试里可以直接断言。
 fn random_u64(seed: u64) -> u64 {
     // seed 为 0 时 xorshift 会永远停在 0，必须替换成非零常量。
     let mut state = if seed == 0 {

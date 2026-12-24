@@ -37,12 +37,8 @@ const WHEEL_ROWS: f32 = 3.0;
 /// 双击判定窗口：两次左键落在同一行且间隔不超过这个时长。
 const DOUBLE_CLICK_MS: u128 = 400;
 /// 拖动阈值：按下后指针移动超过这么多像素，才算「拖」而不是「点」。
-///
-/// 没有阈值的话，手抖一像素就会把一次点击升级成拖动，选中集会被意外搬走。
 const DRAG_THRESHOLD: f32 = 6.0;
 /// 排序菜单里图标大小的加减步长，以及允许的范围。
-///
-/// 范围与网格绘制时的钳制一致，保证每一下加减都看得见变化。
 const ICON_STEP: f32 = 8.0;
 const ICON_MIN: f32 = 32.0;
 const ICON_MAX: f32 = 72.0;
@@ -115,10 +111,6 @@ struct Clip {
 }
 
 /// 一次进行中的内部拖动。
-///
-/// 拖动不跨应用（那要走 data device 协议），落地目标只有侧栏入口、列表里
-/// 的目录和当前目录本身。这已经覆盖文件管理器最常见的用法，也不必为了拖拽
-/// 引一套第三方依赖。
 struct Drag {
     /// 指针按下时的窗口坐标，用来判断是否越过阈值。
     start: (f32, f32),
@@ -147,9 +139,6 @@ struct MenuState {
 }
 
 /// 打开中的排序菜单。
-///
-/// 它贴在工具栏的排序按钮下方，是「就地生效」的浮层：点选项不收起，
-/// 因此不走右键菜单那套目标 + 动作模型，只记几何与反馈进度。
 struct SortMenuState {
     geometry: layout::SortMenu,
     hover: Option<layout::SortHit>,
@@ -227,9 +216,6 @@ struct FilesApp {
     place_target: f32,
     focus_search: bool,
     /// 输入光标：搜索框与确认框共用一条锚点，两处光标相位一致。
-    ///
-    /// 相位由「距锚点多久」直接算，不靠每帧累加：等待间隔被空闲上限截断
-    /// 时，累加式相位会越走越慢，最后停在同一侧不闪。
     caret_anchor: Instant,
     caret_on: bool,
     shift: bool,
@@ -399,9 +385,6 @@ impl FilesApp {
     }
 
     /// 标签增减会让整排矩形一起挪位，这时让选中块直接落到位。
-    ///
-    /// 只有「在两张已有的纸片之间切换」才值得滑动；新开或关掉一张时，
-    /// 整排都在动，滑过去反而像被甩了一下。
     fn settle_tab_slide(&mut self) {
         self.tab_target = self.active_tab as f32;
         self.tab_slide.snap_to(self.tab_target);
@@ -792,9 +775,7 @@ impl FilesApp {
         }
     }
 
-    /// 打开删除确认框。删除是危险动作，必须先经过这一层确认。
-    ///
-    /// 多选时整批进框：一次确认删掉选中的全部条目，省得逐个来回。
+    /// 打开删除确认框。
     fn start_delete(&mut self) -> bool {
         let paths = self.selection_paths();
         if paths.is_empty() {
@@ -1105,9 +1086,6 @@ impl FilesApp {
     }
 
     /// 光标相位从「亮」重新计时。
-    ///
-    /// 聚焦、敲键、弹窗打开之后光标要立刻出现：相位继续沿用旧锚点的话，
-    /// 最坏要等一秒才亮，看起来像没响应。
     fn restart_caret(&mut self) {
         self.caret_anchor = Instant::now();
         self.caret_on = true;
@@ -1127,8 +1105,6 @@ impl FilesApp {
     }
 
     /// 静止时的唤醒上限：有光标就掐在翻转点上醒一次。
-    ///
-    /// 不把整窗抬到 60fps：光标一秒才翻一次，中间那些帧画出来完全一样。
     fn idle_wait(&self, now: Instant) -> u32 {
         if !self.caret_active() {
             return pace::IDLE_WAIT_MS;
@@ -1320,7 +1296,7 @@ impl FilesApp {
             };
         }
         // 菜单是浮层：点菜单内执行动作，点菜单外只收起菜单，不穿透到底下的控件，
-        // 否则「点空白处关菜单」会顺手改掉选中行。
+        // 否则「点空白处关菜单」会顺带改掉选中行。
         if self.menu_interactive() {
             return match self.menu_hit(x, y) {
                 Some(index) => self.run_menu(index),
@@ -1668,10 +1644,6 @@ impl FilesApp {
     }
 
     /// 打开搜索框三点按钮的菜单：新建 / 刷新 / 拷贝目录，末尾两个是视图开关。
-    ///
-    /// 这些动作原先散在排序菜单与右键菜单里，收拢到一颗按钮上之后，
-    /// 「视图开关 + 当前目录上的操作」有了统一入口，工具栏也不必再排第三颗菜单键。
-    /// 开关类项目放在末尾：动作组在上、开关组在下，扫一眼就知道哪几项会记住状态。
     fn open_search_menu(&mut self) -> bool {
         if self.prompt.is_some() {
             return false;
@@ -1854,9 +1826,6 @@ impl FilesApp {
     }
 
     /// 把剪贴板里的条目粘贴进 `dir`。
-    ///
-    /// 剪切的条目粘贴成功后清空剪贴板，复制的保留——这样「复制一次、粘贴多处」
-    /// 才符合直觉，而「剪切」重复粘贴会立刻变成复制，很容易误伤。
     fn paste_into(&mut self, dir: PathBuf) -> bool {
         let Some(clip) = self.clip.clone() else {
             self.nav.warn("剪贴板是空的");
@@ -1895,9 +1864,6 @@ impl FilesApp {
     }
 
     /// 拖动落地：把这一批条目挪进指针下的目录。
-    ///
-    /// 目标按「侧栏入口 → 目录行 → 当前目录空白处」的顺序判定；落在工具栏、
-    /// 面包屑这些地方就当放弃。按住 Ctrl 时改成复制，与常见文件管理器一致。
     fn drop_batch(&mut self, drag: Drag) -> bool {
         let (x, y) = drag.pos;
         let Some(dir) = self.drop_target(x, y) else {
@@ -1940,10 +1906,6 @@ impl FilesApp {
     }
 
     /// 这一批操作是否动过当前目录的列表。
-    ///
-    /// 两种情形都得刷新：目标就是当前目录（新条目落地），或源本来就在当前
-    /// 目录（剪切 / 拖动把它们挪走了）。只看目标的话，把文件拖进当前目录下
-    /// 的子目录之后，列表里会一直留着那条已经不存在的记录。
     fn batch_touches_current(&self, sources: &[PathBuf], dir: &Path) -> bool {
         dir == self.nav.dir
             || sources
@@ -2005,9 +1967,6 @@ impl FilesApp {
 }
 
 /// 批量复制 / 移动之后的一句话：成功多少、失败多少，失败带上第一条原因。
-///
-/// 第二个返回值说明这是不是坏消息，状态栏据此换用错误色：成功提示刷成红色
-/// 会让人以为操作出了问题。
 fn transfer_message(
     result: &ops::Batch,
     dir: &Path,
@@ -2244,9 +2203,6 @@ fn path_is_dir(path: &Path) -> bool {
 }
 
 /// 在指定目录拉起终端窗口。
-///
-/// `yl-term` 用 `fork` + `execvp` 起 shell，子进程继承自己的当前目录，
-/// 因此这里只要把进程的工作目录设成目标目录，终端就落在正确的位置。
 fn spawn_terminal(dir: &Path) -> bool {
     let Some(binary) = sibling("yl-term") else {
         return false;

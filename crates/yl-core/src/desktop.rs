@@ -1,12 +1,7 @@
 //! `.desktop` 条目解析与目录扫描。
 //!
-//! 启动器（`yl-panel`）与设置窗口（`yl-settings`）都要列出已安装应用，因此
-//! 解析与扫描放在这里共用一份实现，避免两处对 `Exec` 占位符的处理渐渐分叉。
-//!
-//! 只支持应用管理真正需要的字段，不追求完整的 Desktop Entry 规范：
-//! `[Desktop Entry]` 段、`Name`、`Comment`、`Exec`、`Icon`、`Terminal`、
-//! `NoDisplay`、`Hidden`、`Categories`、`Keywords`。本地化键（`Name[zh_CN]`）
-//! 只取无语言标记的那一份，避免为了 `LANG` 匹配再引入一层逻辑。
+//! 启动器（`yl-panel`）与设置窗口（`yl-settings`）都要列出已安装应用，
+//! 因此解析与扫描只在这里实现一次，两处共用。
 
 use std::path::{Path, PathBuf};
 
@@ -44,9 +39,6 @@ impl AppEntry {
     }
 
     /// 条目是否位于用户数据目录。
-    ///
-    /// 只有这类条目能靠删文件卸载；系统目录里的条目由发行版包管理器维护，
-    /// 删掉文件只会让菜单少一项而程序还装着。
     pub fn removable(&self) -> bool {
         self.source
             .starts_with(crate::paths::data_home().join("applications"))
@@ -154,8 +146,6 @@ pub fn exec_fields(exec: &str) -> Vec<String> {
 }
 
 /// 扫描 `applications` 子目录下的全部条目，按名字排序并去重。
-///
-/// 传入的目录按优先级排列：先出现的目录里的同名条目胜出。
 pub fn scan(dirs: &[PathBuf]) -> Vec<AppEntry> {
     let mut entries: Vec<AppEntry> = Vec::new();
     for dir in dirs {
@@ -186,8 +176,6 @@ pub fn scan(dirs: &[PathBuf]) -> Vec<AppEntry> {
 }
 
 /// 按 XDG 约定扫描本机已安装的应用。
-///
-/// 用户目录排在系统目录之前，因此同名条目以用户自己安装的为准。
 pub fn installed() -> Vec<AppEntry> {
     let mut dirs = vec![crate::paths::data_home()];
     dirs.extend(crate::paths::data_dirs());

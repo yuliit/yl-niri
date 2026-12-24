@@ -1,11 +1,6 @@
 //! 状态栏绘制：先算两组几何，再把背景与内容画到画布上。
 //!
-//! 起始组是「开始按钮 + 工作区胶囊 + 窗口胶囊」，末端组是「状态图标 +
-//! 电量」，时钟单独居中。胶囊与图标都先画反馈层再画内容，顺序与命中测试
-//! 一致，指针悬停时看到的高亮就是会响应的那块。
-//!
-//! 顶 / 底栏横向排布，左 / 右栏竖向排布：同一份几何在两种主轴下各画一遍，
-//! 竖条里没有关闭按钮（胶囊只有一格宽），右键关窗照样可用。
+//! 起始组为「开始按钮 + 工作区胶囊 + 窗口胶囊」，末端组为状态图标，时钟居中。
 
 use yl_core::generated::BarFile;
 use yl_ui::geom::Rect;
@@ -30,21 +25,12 @@ use crate::tray;
 use crate::weather::{Condition, Report};
 
 /// 状态图标的墨迹高度：一排图标都按这个值统一。
-///
-/// 图标按 24 网格画，四周留 2 单位安全边距，所以 16px 外框里墨迹只有 13px。
-/// 这里统一按「墨迹高 13px」换算画布：正方形图标的外框正好 16×16，长方形
-/// 图标的外框按自己的比例变宽。高度一致、宽窄有别，整体仍然是 16px 的尺寸，
-/// 不会像按墨迹撑满 16px 那样整排发胖。
 const GLYPH_HEIGHT: f32 = 13.0;
 /// 窗口胶囊里应用图标的边长；胶囊横截尺寸不够时再等比收一点。
 pub const WINDOW_ICON: f32 = 18.0;
 /// 电池图标与百分比之间的间距。
 const ICON_GAP: f32 = Spacing::standard().xxs;
 /// 选中工作区胶囊的长度，按胶囊高度（与状态图标同高）换算：约 2.2 倍。
-///
-/// 未选中胶囊取它的 2/3，于是选中项 29px、未选中项 19px（横截 13px）。如果
-/// 选中项只有 1.8 倍，未选中项就只剩 15.6px，圆角一收（半径是高度的一半）
-/// 看着几乎是个圆；把选中项拉长一档，两个胶囊才都读得出是横的。
 const ACTIVE_PILL_SHARE: f32 = 2.2;
 /// 未选中胶囊相对选中胶囊的长度比例：短三分之一左右，横向形态不变。
 const IDLE_SHARE: f32 = 2.0 / 3.0;
@@ -89,10 +75,6 @@ fn ink_slot(ink: icon::Ink) -> f32 {
 }
 
 /// 合成粗体：同一段字往右挪一像素再描一遍。
-///
-/// 文本引擎只加载家族的 Regular 字重，没有单独的 Bold 面；这里的「粗」靠
-/// 重叠描两遍做出来——两遍字形并在一起，笔画变宽、字距不变。中文字体往往
-/// 只带一个 Regular，这也是唯一可行的加粗方式。第二遍的位移按设备缩放取
 /// 整像素，否则两遍会落在同一格栅格上，只剩颜色变深、笔画一点没变宽。
 fn draw_bold_centered(
     text: &mut TextEngine,
@@ -113,10 +95,6 @@ fn draw_bold_centered(
 }
 
 /// 可见内容的矩形：从表面里让出 `margin_top` 的小数部分。
-///
-/// layer-shell 的边距只收整数，1.5px 拆成「1px 边距 + 表面内 0.5px 留白」。
-/// 表面因此比可见内容厚 1px（见 [`BarFile::surface_thickness`]），绘制时按
-/// 小数部分从贴屏幕的那条边内缩，多出来的透明部分落在另一端。
 fn content_rect(bar: &BarFile, bounds: Rect) -> Rect {
     let frac = bar.margin_top.fract() as f32;
     let extra = match frac > 0.0 {
@@ -136,8 +114,6 @@ fn content_rect(bar: &BarFile, bounds: Rect) -> Rect {
 }
 
 /// 画一帧状态栏，并把本帧使用的布局交还给调用方。
-///
-/// 命中测试直接用这份布局，指针事件与画面因此永远对齐。
 pub fn draw(frame: &mut Frame, bar: &BarFile, state: &BarState) -> BarLayout {
     let Frame {
         canvas,
@@ -445,11 +421,6 @@ fn draw_feedback(
 }
 
 /// 托盘图标的悬停反馈：以图标为中心、随悬停进度长出来的圆角方块。
-///
-/// 图标只有 13px 墨迹，整格 16×30 铺 8% 白色几乎看不出来；这里换成主色淡染的
-/// 方块加一圈主色描边：面积刚好包住图标，指针一放上去就有一块明确的
-/// 「可点」高亮。方块边长取「图标 + 6」，相邻图标间距 10px，满格时仍有
-/// 4px 缝隙，放大幅度不会顶到隔壁。
 fn draw_tray_feedback(
     canvas: &mut Canvas,
     tokens: &Tokens,
@@ -475,13 +446,6 @@ fn draw_tray_feedback(
 }
 
 /// 窗口胶囊：每个胶囊只画应用图标，聚焦与否只改图标配色，紧急窗口用错误色。
-///
-/// 焦点不铺底色：合成器已经给聚焦窗口画了边框，状态栏里再垫一层容器色会把
-/// 表面盖成一块实心灰，反而比边框更抢眼。
-///
-/// 胶囊内容画应用图标（Win11 任务栏的辨认方式），图标由主循环预解码，绘制
-/// 阶段只做一次贴图。套件自己的组件优先用内置图标（与启动器结果行同源），
-/// 其余应用查图标主题，查不到才退回首字母头像。
 fn draw_windows(
     canvas: &mut Canvas,
     text: &mut TextEngine,
@@ -573,9 +537,6 @@ fn window_icon(state: &BarState, index: usize) -> Option<&yl_core::png::Image> {
 }
 
 /// 工作区胶囊：激活项填主色，紧急项用错误色，其余用次级文字色。
-///
-/// 胶囊里不写任何文字：选中项是一段长胶囊、未选中项是它 2/3 长的短胶囊，
-/// 形态本身就说明了当前在哪，也省得为每个工作区量一遍字宽。
 fn draw_workspaces(
     canvas: &mut Canvas,
     tokens: &Tokens,
@@ -645,7 +606,7 @@ fn draw_tray(
             ),
             // 输入法指示器照 Win11 的做法：不画键盘、也不套底色块，直接把
             // 「中 / 英」当图标写出来。键盘图标只能说明「这儿有输入法」，中英
-            // 状态还得靠角上那颗小圆点才分得出；写汉字，状态本身就是图标。
+            // 状态还得靠角上那颗小圆点才分得出；写汉字，状态本身即图标。
             // 加粗是为了和两侧的图标同重：汉字笔画密，常规字重在图标里显得虚。
             TrayKind::Ime => {
                 let label = match item.active {
@@ -691,17 +652,11 @@ fn draw_tray(
 }
 
 /// 一块表面岛屿：M3 的实心圆角底板。
-///
-/// 底色由 [`Material::island`] 给出，这里只管把矩形填上——档位、透明度与
-/// 主题染色都在材质那一层决定，绘制层不再算色。
 fn draw_island(canvas: &mut Canvas, rect: Rect, radius: f32, fill: Color) {
     widget::glass(canvas, rect, radius, fill);
 }
 
 /// 主轴上的一个坐标是否落在这一段里。
-///
-/// 只看主轴：抽屉的挂点是从锚点换算来的，副轴那个坐标在不同停靠方向、不同
-/// 外边距下都不一定可靠；主轴这一段足够判定是哪块岛屿被挂上了。
 fn spans(rect: Rect, axis: Axis, at: f32) -> bool {
     match axis {
         Axis::Vertical => at >= rect.y && at < rect.bottom(),
@@ -710,10 +665,6 @@ fn spans(rect: Rect, axis: Axis, at: f32) -> bool {
 }
 
 /// 浮层卡片：岛屿底板上再描一圈 1px 的轮廓。
-///
-/// 浮层落在深色窗口上时，实心底板与窗口底色只差一档，轮廓看不出来，眼睛
-/// 会拿「里面第一行图标」当浮层的上缘，于是状态栏底下那 3px 的距离被看成
-/// 十几像素的空档。描边把卡片上缘画实，浮层离状态栏多远就一眼能量出来。
 fn draw_card(
     canvas: &mut Canvas,
     tokens: &Tokens,
@@ -725,8 +676,6 @@ fn draw_card(
 }
 
 /// 岛屿投影：只画在轮廓之外，不会盖住表面本体。
-///
-/// `level` 由材质的档位给出：半透明的玻璃底子配轻一档的投影，才不会显得脏。
 fn draw_shadow(
     canvas: &mut Canvas,
     tokens: &Tokens,
@@ -738,8 +687,6 @@ fn draw_shadow(
 }
 
 /// 末端组的电量：电池图标 + 百分比。
-///
-/// 横排时两者并排，竖排时上下叠放——竖条只有一格宽，并排放不下。
 #[allow(clippy::too_many_arguments)]
 fn draw_battery(
     canvas: &mut Canvas,
@@ -808,12 +755,10 @@ fn battery_color(tokens: &Tokens, battery: Battery) -> Color {
     }
 }
 
-/// 百分比文本。
-/// 时钟区域的固定宽度。
+/// 时钟文本宽度。
 ///
-/// 时钟是定长字符串（`HH:MM` 或 `HH:MM:SS`），但比例字体里每个数字的宽度
-/// 并不相同。这里把 `0..=9` 逐个量一遍取最宽值，按固定的字位宽度算总宽：
-/// 数字怎么跳，中岛宽度都不变，左侧的工作区胶囊因此不会左右移动。
+/// 时钟是定长字符串（`HH:MM` 或 `HH:MM:SS`），但比例字体中各数字宽度不一，
+/// 逐字符实测会让整组布局随时钟跳动。
 fn clock_width(text: &mut TextEngine, with_seconds: bool, size: f32) -> f32 {
     let mut digit = 0.0_f32;
     for value in 0..=9u8 {
@@ -832,9 +777,6 @@ fn percent_label(percent: u8) -> String {
 }
 
 /// 日期区域的固定宽度，对应 `12/22`。
-///
-/// 与 [`clock_width`] 同理：数字按最宽字位算，斜杠量一次，这样换一天、
-/// 换一个月时中岛宽度都不会跳。
 fn date_width(text: &mut TextEngine, size: f32) -> f32 {
     let mut digit = 0.0_f32;
     for value in 0..=9u8 {
@@ -845,17 +787,11 @@ fn date_width(text: &mut TextEngine, size: f32) -> f32 {
 }
 
 /// 气温文本的固定宽度，按 `-99°` 这个最坏情况预留。
-///
-/// 气温会在零上与零下之间跳，位数也可能从两位掉到一位；按当前数字实测
-/// 宽度的话，中岛会跟着一冷一热地左右抖，所以这里同样算死。
 fn temp_width(text: &mut TextEngine, size: f32) -> f32 {
     text.measure(&format!("{WX_TEMP_WORST}°"), size)
 }
 
 /// 当前时刻算不算夜里：晴与多云据此在太阳和月牙之间换图标。
-///
-/// 直接用中岛已经显示的时钟串取小时，不再单独读一次系统时间：这样图标
-/// 与时间永远对得上，也不会让绘制多一次系统调用。解析失败时按白天处理。
 fn is_night(clock: &str) -> bool {
     let hour = clock
         .split_once(':')
@@ -886,13 +822,6 @@ fn draw_weather(
 }
 
 /// 画一帧应用托盘浮层：一块表面岛屿，里面按格子摆第三方图标。
-///
-/// 浮层表面就是岛屿本身，不画投影——投影得画在表面之外，而表面之外
-/// 会被合成器裁掉，硬画只会得到一圈脏边。
-///
-/// 进出场走抽屉：内容画在离屏层上，再整块沿状态栏那条边的方向平移，滑出
-/// 表面的部分被自然裁掉。表面尺寸与格子矩形都不动，屏幕上看到的却是整块
-/// 从状态栏底下拉下来（或推回去），命中测试只需把同一段位移减回去。
 pub fn draw_flyout(
     frame: &mut Frame,
     bar: &BarFile,
@@ -910,10 +839,6 @@ pub fn draw_flyout(
 }
 
 /// 窗口胶囊的右键菜单：标题 + 「关闭窗口」一行。
-///
-/// 左键点胶囊只是切换窗口，关窗收进这里：平时看不到关闭按钮，也就不会
-/// 「想切过去、手一抖却把它关了」。悬停到这一行时图标与文字一起转成错误色，
-/// 明确告诉手指这一下会关掉窗口。
 fn draw_menu_content(
     canvas: &mut Canvas,
     text: &mut TextEngine,

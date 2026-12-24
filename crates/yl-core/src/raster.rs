@@ -1,42 +1,25 @@
 //! 壁纸光栅化：把解码后的 [`Image`] 铺满输出尺寸，产出可直接上传的位图。
 //!
-//! 壁纸的完整链路是「读文件 → `png::decode` → 本模块 → `commit_frame`」。
-//! 中间这一段刻意留在 `yl-core`：它只做算术，不读文件、不碰 Wayland，因此
-//! 可以在任意平台单测；`yld` 只负责把结果塞进 `wl_shm`。
-//!
-//! 缩放策略固定为 **cover**：等比放大到刚好盖住输出，再居中裁掉多出来的
-//! 部分。这是壁纸唯一合理的默认——留黑边（contain）或拉伸变形（fill）在
-//! 多显示器不同宽高比下都会很难看，而 cover 至少保证「每个像素都被填满」。
-//!
-//! 采样用双线性：双三次在纯 CPU 上对一张 4K 图要多花几十毫秒，而壁纸只在
-//! 切换时算一次，双线性的观感已经足够，不值得为边际画质加复杂度。
+//! 完整链路为「读文件 → `png::decode` → 本模块 → `commit_frame`」。
 
 use crate::png::Image;
 
 /// 把 `image` 以 cover 方式铺到 `width × height`，返回预乘 ARGB8888 字节。
-///
-/// 返回的字节序与 `yl-ui` 的导出保持一致：小端机器上每像素 `B,G,R,A`，
-/// 正好是 `wl_shm` 的 `Argb8888`（32 位值 `0xAARRGGBB`）。之所以在这里
-/// 直接预乘：壁纸是全不透明或整体半透明的整张图，预乘只有一次，放到这里
-/// 可以让 `yld` 拿到缓冲就能提交，不必再遍历一遍。
-///
-/// 尺寸为 0 时返回空缓冲——调用方应当把「输出尺寸未知」当成「这一帧跳过」，
-/// 而不是提交一张空图把屏幕刷黑。
 pub fn cover(image: &Image, width: u32, height: u32) -> Vec<u8> {
     if width == 0 || height == 0 {
         return Vec::new();
     }
     let mut out = vec![0u8; width as usize * height as usize * 4];
 
-    // 取两轴缩放比的较大者：这样短的那一轴也刚好盖满，长的那一轴溢出后被裁掉。
+    // 取两轴缩放比的较大者：短轴刚好盖满，长轴溢出后裁掉。
     let scale = (width as f32 / image.width as f32)
         .max(height as f32 / image.height as f32);
-    // 可见源区域（未溢出的部分）在源图中的起点，居中。
+    // 源图中可见区域的起点，居中。
     let offset_x = (image.width as f32 - width as f32 / scale) / 2.0;
     let offset_y = (image.height as f32 - height as f32 / scale) / 2.0;
 
     for y in 0..height {
-        // 目标像素中心 → 源图连续坐标 → 双线性所需的「像素索引」坐标。
+        // 目标像素中心映射到源图连续坐标，再偏移半像素对齐双线性采样点。
         let v = offset_y + (y as f32 + 0.5) / scale - 0.5;
         for x in 0..width {
             let u = offset_x + (x as f32 + 0.5) / scale - 0.5;
@@ -54,9 +37,6 @@ pub fn cover(image: &Image, width: u32, height: u32) -> Vec<u8> {
 }
 
 /// 在连续坐标 `(u, v)` 处做双线性采样，越界先钳到边缘再取。
-///
-/// 钳到边缘而不是取透明：壁纸铺满时边缘像素会因采样点落在半像素上而被
-/// 读到，若返回透明会在屏幕边缘出现一圈暗边。
 fn sample(image: &Image, u: f32, v: f32) -> [u8; 4] {
     let max_x = image.width.saturating_sub(1) as f32;
     let max_y = image.height.saturating_sub(1) as f32;

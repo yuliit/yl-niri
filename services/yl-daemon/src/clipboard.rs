@@ -1,16 +1,7 @@
 //! 剪贴板历史服务。
 //!
-//! `yl-wayland` 目前没有数据设备协议，因此系统剪贴板走 `wl-paste` /
-//! `wl-copy` 这两个外部命令：niri 环境下 `wl-clipboard` 几乎是必备工具，有就
-//! 用、没有就明确报错，而不是静默失效。
-//!
-//! 历史本身落在 `~/.config/yl-niri-shell/clip/`，一条一个文件，重启不丢。目录即
-//! 数据库：条目少（最多 200 条）、每条就是一段文本，用目录比引入任何存储
-//! 依赖都简单，用户还能直接用编辑器翻看。
-//!
-//! 刻意不做「后台自动监听」：那需要数据设备协议，退一步用轮询 `wl-paste`
-//! 则会在每次复制后拉起一个子进程、并让守护一直醒着。改成「打开面板或执行
-//! `yl clip refresh` 时抓取一次」，开销与收益才匹配。
+//! `yl-wayland` 目前没有数据设备协议，因此系统剪贴板走 `wl-paste` / `wl-copy`
+//! 子进程。
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -69,8 +60,6 @@ impl Store {
     }
 
     /// 把第 `index` 条放回系统剪贴板。
-    ///
-    /// 下标与 [`Store::previews`] 的顺序一致：面板选中的第 `n` 项直接传回来。
     pub fn paste(&self, index: usize) -> Result<String, String> {
         let entry = self
             .history
@@ -84,11 +73,9 @@ impl Store {
         Ok(format!("已放回剪贴板：{}", clipboard::preview(&entry.text)))
     }
 
-    /// 按内存里的历史重建目录。
-    ///
-    /// 每次抓取都整目录重写：条目可能因为去重合并或超出上限而整体错位，
-    /// 逐个追踪「哪个文件对应哪条」比重写 200 个小文件麻烦得多，而抓取本身
-    /// 是低频操作。文件名带上时间戳与下标，保证同一毫秒内也不会撞名。
+/// 按内存里的历史重建目录。
+///
+/// 每次抓取都整目录重写：条目可能因为去重合并或超出上限而整体错位，增量改会留下旧文件。
     fn persist(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         if let Ok(entries) = std::fs::read_dir(&self.dir) {
@@ -112,9 +99,6 @@ fn is_history_file(path: &Path) -> bool {
 }
 
 /// 读出目录里的全部条目。
-///
-/// 文件名形如 `1700000000123-000.txt`，时间戳在下标之前；解析失败的文件
-/// 直接跳过（可能来自手工创建或被别的版本写过），不让它挡住其余条目。
 fn read_entries(dir: &Path) -> Vec<Entry> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -135,16 +119,10 @@ fn read_entries(dir: &Path) -> Vec<Entry> {
 }
 
 /// 读一次剪贴板的上限。
-///
-/// `wl-paste` 要等剪贴板的持有者把数据送过来：持有者卡住或已经不在时它可
-/// 以一直等下去。守护进程是串行处理请求的，一次卡死就是所有组件跟着卡死，
 /// 所以这里必须有上限。
 const PASTE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// 写一次剪贴板的上限。
-///
-/// 老版本 `wl-clipboard` 的 `wl-copy` 会驻留前台当提供者、不退出，等它退出
-/// 就等于永久挂起。给个上限，超时就当写入失败。
 const COPY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 读取系统剪贴板；没有 `wl-clipboard` 或超时都返回 `None`。
@@ -159,10 +137,6 @@ fn paste_system() -> Option<String> {
 }
 
 /// 把文本放进系统剪贴板。
-///
-/// 用 `wl-copy` 的默认行为（读完 stdin 后驻留提供内容），所以要等它退出再
-/// 返回；新版会 fork 后立刻退出，老版驻留前台，这时靠 [`COPY_TIMEOUT`] 兜住，
-/// 免得整个守护被一个子进程拖住。
 fn copy_system(text: &str) -> bool {
     if text.is_empty() {
         return false;

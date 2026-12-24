@@ -1,12 +1,6 @@
 //! 音频输出：把解码好的交错 f32 样本流送进系统的 PipeWire / PulseAudio。
 //!
-//! 项目坚持零第三方库，因此这里不起音频线程、不绑 `libpipewire`，而是把
-//! `pw-cat`（PipeWire 官方命令行）当作播放器：样本以小端 f32 原始 PCM 的
-//! 形式从标准输入喂给它，由它负责混音、路由与重采样。没有 PipeWire 的机器
-//! 上退回 `paplay`，两者都缺时返回错误，界面照常工作、只是没有声音。
-//!
-//! 进程只在「正在播放」期间存在：暂停、切歌、跳转都直接结束旧进程再起一个，
-//! 这样管道里不会残留旧样本，暂停也能立刻静音。
+//! 项目坚持零第三方库，因此这里不起音频线程、不绑 `libpipewire`，而是把样本喂给外部播放器进程。
 
 use std::io::Write;
 use std::path::Path;
@@ -36,8 +30,6 @@ impl Output {
     }
 
     /// 以给定采样率与声道数起播；已有进程会先被结束。
-    ///
-    /// 参数按交错 f32 约定，`rate` 与 `channels` 来自 [`crate::wav::Pcm`]。
     pub fn start(&mut self, rate: u32, channels: u16) -> Result<(), String> {
         self.stop();
         let attempts = yl_core::audio::raw_pcm_players(rate, channels);
@@ -65,10 +57,9 @@ impl Output {
         Err(last_error)
     }
 
-    /// 把整个文件交给系统播放器解码（非 WAV 格式走这条路径）。
-    ///
-    /// 这类格式不经过本进程，因此不能跳转、也拿不到时长；音量在起播时定下，
-    /// 播放中调音量要等下一首生效。
+/// 把整个文件交给系统播放器解码（非 WAV 格式走这条路径）。
+///
+/// 这类格式不经过本进程，因此不能跳转、也拿不到时长，进度条按未知时长显示。
     pub fn play_file(
         &mut self,
         path: &Path,

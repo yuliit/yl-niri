@@ -1,33 +1,17 @@
 //! 剪贴板历史的纯逻辑：去重、限长、预览文本。
-//!
-//! 这里不读写文件、不碰 Wayland 数据设备。落盘与 `wl-copy` / `wl-paste` 都在
-//! `yld`，面板只拿 [`History::texts`] 的结果做过滤。把规则留在 `yl-core` 的
-//! 理由很实际：`yld` 要连上 Wayland 才能跑，而「重复复制同一段文本时该提到
-//! 最前还是保留原位」这类判断必须能单测。
+//! 这里不读写文件、不碰 Wayland 数据设备。
 
 /// 历史条目上限。
-///
-/// 剪贴板历史是「翻回去找刚才那段」的用途，200 条足够覆盖一天的复制量；
-/// 再多只会让落盘与面板过滤变慢，用户也翻不到那么深。
 pub const MAX_ENTRIES: usize = 200;
 
 /// 预览文本的最大字符数。
-///
-/// 面板一行放不下整段代码，列表里只显示开头；完整文本仍然留在条目里，
-/// 粘贴时用的是原文，不是预览。
 pub const PREVIEW_CHARS: usize = 120;
 
 /// 单条记录的最大字节数。
-///
-/// 复制一整张图片的 base64、或几百兆的日志，对「翻回去找刚才那段」毫无帮助，
-/// 却会一次性写出一个巨大的文件。超过上限的内容直接不进历史，代价只是那条
-/// 记录缺失，不会影响剪贴板本身。
+/// 却会一次性写出一个巨大的文件。
 pub const MAX_TEXT_BYTES: usize = 1 << 20;
 
 /// 这段文本是否值得写入历史：非空白且不超过上限。
-///
-/// [`History::push`] 只管去重与排序，是否接收由调用方决定——`yld` 需要知道
-/// 「这次抓取被跳过了」并给用户一句说明，而静默丢弃在历史里看不出区别。
 pub fn is_storable(text: &str) -> bool {
     !text.trim().is_empty() && text.len() <= MAX_TEXT_BYTES
 }
@@ -41,9 +25,6 @@ pub struct Entry {
 }
 
 /// 按「最新在前」维护的历史。
-///
-/// 顺序就是对外协议里的下标顺序：面板选中第 `n` 项、`yl clip paste n` 取第
-/// `n` 项，都直接拿 [`History::get`]，不需要再排序一次。
 #[derive(Clone, Debug)]
 pub struct History {
     entries: Vec<Entry>,
@@ -59,9 +40,6 @@ impl History {
     }
 
     /// 从落盘结果恢复：按时间倒序、去掉重复、按上限截断。
-    ///
-    /// 目录里的文件可能被手工改过或被旧版本写过，因此这里不信任输入顺序，
-    /// 统一重排一遍再交给上层。
     pub fn with_entries(entries: Vec<Entry>, limit: usize) -> Self {
         let mut history = Self::new(limit);
         let mut sorted = entries;
@@ -110,9 +88,6 @@ impl History {
     }
 
     /// 预览文本，最新在前，最多 `limit` 条。
-    ///
-    /// `limit = 0` 视为「不限制」而不是「返回空」：命令行里 `--limit 0` 通常
-    /// 是想看全部，返回空列表反而像是功能坏了。
     pub fn previews(&self, limit: usize) -> Vec<String> {
         let take = if limit == 0 {
             self.entries.len()
@@ -127,12 +102,6 @@ impl History {
     }
 
     /// 加入一条文本，返回是否真的写入了历史。
-    ///
-    /// 规则：
-    /// - 纯空白直接忽略（复制一个换行不值得占一格）；
-    /// - 与已有条目完全相同则提到最前并刷新时间，而不是插入重复项——重复
-    ///   复制同一段是最常见的操作，历史里出现五份一模一样的文本只会碍事；
-    /// - 超过上限时丢弃最旧的一条。
     pub fn push(&mut self, text: &str, at_millis: u64) -> bool {
         if text.trim().is_empty() {
             return false;

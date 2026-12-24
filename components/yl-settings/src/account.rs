@@ -88,9 +88,6 @@ impl Account {
     }
 
     /// 把选中的图片复制成 `~/.face`，并立刻重画头像。
-    ///
-    /// 先解码一次再落盘：复制过去才发现打不开，界面上只会剩一个换不掉的
-    /// 头像。系统图标目录归 root 所有，这里只写用户自己的 `~/.face`。
     pub fn set_avatar(&mut self, source: &Path) -> Result<(), String> {
         let bytes = std::fs::read(source)
             .map_err(|error| format!("读取图片失败：{error}"))?;
@@ -118,9 +115,6 @@ pub fn authenticate(user: &str, password: &str) -> Result<(), String> {
 }
 
 /// 在后台线程里改密码。
-///
-/// `chpasswd` 需要 root，`pkexec` 会弹系统认证框，可能要等好几秒；放在
-/// 界面线程里会把窗口卡住，所以交给线程，主循环每轮用 `try_recv` 收结果。
 pub fn spawn_change(user: String, password: String) -> PasswordJob {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
@@ -207,8 +201,6 @@ fn passwd_entry() -> (String, String, String, String, u32) {
 }
 
 /// 读 C 字符串；空指针与非法 UTF-8 都当作「没有这一项」。
-///
-/// SAFETY: 调用方保证 `ptr` 要么为空，要么指向一个以 NUL 结尾的有效串。
 unsafe fn cstr(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
@@ -217,9 +209,6 @@ unsafe fn cstr(ptr: *const c_char) -> Option<String> {
 }
 
 /// 头像文件的查找顺序。
-///
-/// `~/.face` 排在最前：用户自己能写，设置里换完立刻生效；AccountsService
-/// 里的图标归 root 所有，只作为「系统已经配置过头像」的来源。
 fn avatar_file(user: &str) -> Option<PathBuf> {
     let home = paths::home();
     let candidates = [
@@ -232,8 +221,7 @@ fn avatar_file(user: &str) -> Option<PathBuf> {
 
 /// 一次解码出两种尺寸：账户页要 72 的，侧栏头部要 56 的。
 ///
-/// 只解码一次是因为 PNG 解码比两次缩放贵得多，而两种尺寸都要圆裁，
-/// 直接从同一张源图重采样才能保持边缘锐利。
+/// 只解码一次是因为 PNG 解码比缩放贵得多，而两种尺寸都要圆裁，可直接从同一份位图缩放。
 fn avatar_canvases(path: &Path) -> Option<(Canvas, Canvas)> {
     let bytes = std::fs::read(path).ok()?;
     let image = yl_core::png::decode(&bytes).ok()?;
@@ -394,9 +382,9 @@ unsafe extern "C" fn conversation(
     PAM_SUCCESS
 }
 
-/// 验证密码。只做认证，不建会话：设置窗口不该顺手改系统登录状态。
+/// 验证密码。只做认证，不建会话：设置窗口不该顺带改系统登录状态。
 fn verify_password(user: &str, password: &str) -> Result<(), String> {
-    // 空密码交给 PAM 只是白白多一次失败尝试，这里先挡掉。
+    // 空密码交给 PAM 只是空多一次失败尝试，这里先挡掉。
     if password.is_empty() {
         return Err(String::from("密码不能为空"));
     }

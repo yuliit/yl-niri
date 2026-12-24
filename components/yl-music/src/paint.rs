@@ -87,9 +87,6 @@ pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 }
 
 /// 低音区平均能量（0..1）：律动的驱动量。
-///
-/// 取前四分之一柱的均值而不是整段平均：低音才是「节拍」的来源，中高频
-/// 只影响细节，用全段平均会让律动在高频乐器上乱跳。
 fn beat_energy(bars: &[f32]) -> f32 {
     let count = (bars.len() / 4).max(1);
     let sum: f32 = bars[..count].iter().sum();
@@ -195,12 +192,6 @@ fn draw_top(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 }
 
 /// 顶栏迷你均衡器：四根小柱，按低 / 中低 / 中高 / 高四段取平均能量。
-///
-/// 它不占布局、不接收输入，只做「有声音在动」的提示；暂停时柱高收到一条
-/// 基线并转成弱色，避免看起来像停在一个奇怪的姿势上。
-///
-/// 取「段平均」而不是「抽点」是关键：对数分桶下低频永远顶格，抽点会让几根
-/// 柱子长年一样高、一起抽搐；分段平均之后每根柱子对应一个频带，涨落才有层次。
 fn draw_rhythm(canvas: &mut Canvas, scene: &Scene, area: Rect) {
     let tokens = scene.tokens;
     widget::plate(
@@ -267,9 +258,6 @@ fn smooth_bar(bars: &[f32], index: usize) -> f32 {
 }
 
 /// 唱片外圈的径向频谱：把频谱柱绕圆盘折成一圈，左右镜像取样。
-///
-/// 每根「刺」从圆盘边缘向外伸，长度与亮度都跟该频段能量走；镜像取样让
-/// 左右两侧永远对称，读起来是一个完整的声场，而不是两段随机的锯齿。
 fn draw_radial_spectrum(
     canvas: &mut Canvas,
     scene: &Scene,
@@ -419,7 +407,7 @@ fn draw_vinyl(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 
     // 轴心：外面一道浅色环、里面一块强调色圆盘，正中留一个小孔当作唱片轴。
     // 三圈全部同心——之前的「高光点」是往左上偏了 3% 画上去的，在只有
-    // 一百来像素的轴心上偏了十几个像素，整圈看起来就是「歪的」。
+    // 一百来像素的轴心上偏了十几个像素，整圈看起来即「歪的」。
     canvas.fill_circle(cx, cy, radius * 0.17, tokens.surface_low);
     canvas.fill_circle(cx, cy, radius * 0.13, scene.accent);
     canvas.fill_ring(
@@ -457,13 +445,6 @@ fn draw_vinyl(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 }
 
 /// 把封面裁成圆盘贴到 `dst`，`spin` 是唱片当前转角（度，顺时针）。
-///
-/// 取样时按 `-spin` 反向旋转：盘面转了多少度，取样点就退回多少度，画出来
-/// 的封面就跟着一起转。圆盘是正方形的内切圆，正方形转任意角度都仍能盖满
-/// 这个圆，所以转动时盘面不会露出空洞。
-///
-/// `alpha` 是整张贴图的透明度，`scale` 是围绕圆心的等比缩放；切歌时旧封面
-/// 铺底、新封面淡入，两者靠这两个参数叠出交叉过渡。
 fn draw_cover(
     canvas: &mut Canvas,
     image: &Image,
@@ -561,7 +542,7 @@ fn draw_spectrum(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     if card.w < 8.0 || card.h < 8.0 {
         return;
     }
-    // 卡片本身就是一块浮起的表面，M3 不再叠磨砂颗粒。
+    // 卡片本身即一块浮起的表面，M3 不再叠磨砂颗粒。
 
     let caption_h = scene
         .scale

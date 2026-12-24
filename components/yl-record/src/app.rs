@@ -239,10 +239,6 @@ impl RecordApp {
     }
 
     /// IPC / 命令行入口：`show`、`toggle`、`start`、`stop`、`pause`、`resume`。
-    ///
-    /// 只有 `start` / `toggle` 会真正开始采集；`show` 以及任何不认识的视图
-    /// 都只是把 HUD 摆出来。启动器点「录屏」走的是 `show`，因此不会再出现
-    /// 「没点开始却自动录起来」。
     fn command(&mut self, view: &str) -> bool {
         match view.trim() {
             "toggle" => {
@@ -433,7 +429,7 @@ impl WindowState for RecordApp {
     }
 
     fn on_show(&mut self, view: &str) -> bool {
-        // IPC 指令就是录屏的开停命令，空串交给状态机自己判断。
+        // IPC 指令即录屏的开停命令，空串交给状态机自己判断。
         self.command(view)
     }
 

@@ -1,9 +1,7 @@
 //! 视频播放器组件：窗口生命周期、按键分发、解码调度与进度控制。
 //!
-//! 状态规则在 [`crate::timeline`]，字幕在 [`crate::subtitle`]，几何在
-//! [`crate::layout`]，绘制在 [`crate::paint`]；这里只把输入翻译成状态变化，
-//! 并调度 [`crate::decode`] 与 [`crate::audio`] 两条外部进程链路。窗口外壳由
-//! `yl-app` 统一提供。
+//! 状态规则在 [`crate::timeline`]，字幕在 [`crate::subtitle`]，几何在 [`crate::layout`]，
+//! 解码在 [`crate::decode`]。
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -436,9 +434,6 @@ impl VideoApp {
     }
 
     /// 指针按下：记录关闭按钮与控制条按钮的落点，松手清空。
-    ///
-    /// 返回是否请求拖动窗口：顶栏空白处是窗口唯一的拖动把手，命中时由调用方
-    /// 交给合成器接管（`xdg_toplevel.move`），组件自己不再处理这次按下。
     fn on_press(&mut self, button: PointerButton, x: f64, y: f64) -> bool {
         if button != PointerButton::Left {
             return false;
@@ -514,9 +509,6 @@ impl VideoApp {
     }
 
     /// 顶栏副标题：播放状态与分辨率。
-    ///
-    /// 和音乐播放器的「状态 · 副标题」同构：标题行讲「是什么」，副标题讲
-    /// 「现在怎么样」，不打开文件时只显示状态。
     fn header_info(&self) -> String {
         let state = self.timeline.state().label();
         match self.media {

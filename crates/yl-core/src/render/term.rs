@@ -49,9 +49,6 @@ fn tone(h: f64, s: f64, l: f64) -> Rgb {
 }
 
 /// 生成 16 个 ANSI 色位：0–7 常规，8–15 明亮。
-///
-/// 0 黑 / 7 白 / 8 暗灰 / 15 亮白用中性色并带轻微主题色相，保证在深浅主题
-/// 下都可用；1–6 与 9–14 保留语义色相，明度随主题偏移。
 pub fn ansi_colors(palette: &Palette) -> [Rgb; 16] {
     let hue = palette.primary.hsl().h;
     let dark = palette.dark;

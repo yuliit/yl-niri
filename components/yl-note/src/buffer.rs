@@ -1,10 +1,6 @@
 //! 文本缓冲：行数组 + 光标 + 选区 + 撤销栈。
 //!
-//! 列号按 **字符** 计数而不是字节，中文与 emoji 才能被正确切分；需要字节偏移
-//! 时统一走 [`byte_at`]，避免在多处手写 `char_indices` 造成越界。
-//!
-//! 刻意不做 rope：普通文本文件几十万行以内，行数组的插入删除已经足够快，
-//! 而实现简单意味着撤销、选区这些容易出错的逻辑能一眼看懂。
+//! 列号按**字符**计数而不是字节，中文与 emoji 才能被正确切分；只有与输入法打交道的接口按字节换算。
 
 use std::path::{Path, PathBuf};
 
@@ -309,13 +305,9 @@ impl Buffer {
         }
     }
 
-    /// 删掉光标前 / 后各多少 **字节** 的文本，用于输入法的改写请求。
-    ///
-    /// 协议里的 `delete_surrounding_text` 给的是字节数，缓冲按字符下标记账，
-    /// 必须先在当前行内把字节量折算成字符数再删——直接把字节数当字符数
-    /// 用，一个汉字会被多删两个字符。跨行的部分不折算：预编辑永远在当前
-    /// 行，跨行删除只可能来自第三方输入法改写整段，那种情形删少几个字
-    /// 比误删整行安全。
+/// 删掉光标前 / 后各多少**字节**的文本，用于输入法的改写请求。
+///
+/// 必须先在当前行内把字节量折算成字符数再删：直接把字节数当字符数会删掉半个汉字。
     pub fn delete_surrounding(&mut self, before: u32, after: u32) {
         if self.selection().is_some() {
             self.begin_edit();
@@ -466,8 +458,7 @@ pub fn byte_at(text: &str, col: usize) -> usize {
 
 /// 光标处 `bytes` 个字节最多覆盖多少个字符，不越过 `col` / 行尾。
 ///
-/// `backward` 为真时往光标左边数，否则往右边数；字节量凑不满一个字符就
-/// 不算它，宁可少删也不越界。
+/// `backward` 为真时往光标左边数，否则往右数；字节边界落在字符中间时按整个字符计。
 fn chars_within(text: &str, col: usize, bytes: usize, backward: bool) -> usize {
     if bytes == 0 {
         return 0;
@@ -623,7 +614,7 @@ mod tests {
         buffer.delete_surrounding(6, 0);
         assert_eq!(buffer.line(0), "世界");
 
-        // 字节量不足一个汉字时不删，宁可少删也不误伤。
+        // 字节量不足一个汉字时不删，宁愿少删也不误伤。
         let mut buffer = Buffer::from_text("你好世界");
         buffer.cursor = Pos::new(0, 2);
         buffer.delete_surrounding(2, 0);

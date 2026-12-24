@@ -1,10 +1,7 @@
 //! Linux evdev 键码到字符的最小映射。
 //!
 //! 完整做法是接 `xkbcommon`，但本项目坚持零额外依赖，且启动器只需要处理
-//! 搜索框里的 ASCII 输入，因此这里内置一份 US 布局表：字母、数字、标点，
-//! 以及 Shift 变体。非 US 布局下部分符号会错位，这一点在文档里写明。
-//!
-//! 表里不含大小写状态（CapsLock），上层自己决定是否翻转大小写。
+//! ASCII 与少量符号。
 
 /// 具名键：不可打印但需要响应（退格、回车、方向键等）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,18 +87,12 @@ pub struct Mods {
 
 impl Mods {
     /// 是否按住了一个「主修饰键」。
-    ///
-    /// 只有 Shift 不算：把裸字母键或 `Shift+A` 绑成全局快捷键，会把普通
-    /// 打字也吞掉，所以捕获时至少要 Mod / Ctrl / Alt 之一。
     pub fn has_base(self) -> bool {
         self.sup || self.ctrl || self.alt
     }
 }
 
 /// 拼成 niri 的键位写法，例如 `Mod+Alt+D`。
-///
-/// Super 一律写成 `Mod`：niri 的 `Mod` 别名跟随用户的 mod-key 设置，写死
-/// `Super` 在改过 mod-key 的机器上会直接失效。
 pub fn combo(mods: Mods, key: &str) -> String {
     let mut out = String::new();
     for (on, name) in [
@@ -121,9 +112,8 @@ pub fn combo(mods: Mods, key: &str) -> String {
 
 /// evdev 键码对应的 xkb keysym 名。
 ///
-/// niri 的 `binds` 段直接用 keysym 名写键位，所以设置页捕获到的键码必须
-/// 换算成这个名字才能写回 `[keys]`。表只覆盖快捷键用得上的键：字母、
-/// 数字、标点、功能键、编辑键与小键盘。
+/// niri 的 `binds` 段直接用 keysym 名写键位，所以设置页捕获到的键码必须翻译成
+/// keysym 名再写入配置。
 pub fn key_name(code: u32) -> Option<&'static str> {
     let name = match code {
         1 => "Escape",
@@ -229,8 +219,7 @@ pub fn text(code: u32, shift: bool) -> Option<char> {
 
 /// 与 [`text`] 相同，但 CapsLock 打开时翻转字母大小写。
 ///
-/// 大写锁定只影响字母：数字与符号仍然只看 Shift，所以不能简单地把
-/// `shift` 取反传进来。
+/// 大写锁定只影响字母：数字与符号仍只看 Shift，所以不能简单地交换两个字符表。
 pub fn text_with_caps(code: u32, shift: bool, caps: bool) -> Option<char> {
     let ch = match code {
         // 数字行
@@ -267,8 +256,6 @@ pub fn text_with_caps(code: u32, shift: bool, caps: bool) -> Option<char> {
 }
 
 /// 小键盘上的可打印字符。
-///
-/// 这些键码在 NumLock 打开时才是数字/符号，关掉时是方向与编辑键，
 /// 所以调用方必须先确认 NumLock 状态，不能无条件当成字符插入。
 pub fn numpad_text(code: u32) -> Option<char> {
     let ch = match code {

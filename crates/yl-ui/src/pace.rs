@@ -1,11 +1,7 @@
 //! 主循环的等待节拍。
 //!
-//! 每个窗口外壳的主循环（`yl-app` 的普通窗口、layer-shell 组件的
-//! `main_loop`）都要回答同一个问题：这次 `poll` 该等多久。答错了会有两种
-//! 后果——等太长，动画一格一格地跳；等太短，静止时白转一圈把 CPU 烧掉。
-//! 十来处循环曾各写一份 `match (dirty, animating, committed)`，分支顺序与
-//! 兜底值稍有出入就会出现「这个组件顺滑、那个组件卡顿」。判定收敛到这里，
-//! 常量也只有一份。
+//! 每个窗口外壳的主循环（`yl-app` 的普通窗口、layer-shell 组件的表面）都要算出
+//! 下一次唤醒的时间，规则收在这里统一。
 
 use crate::Frame;
 
@@ -17,13 +13,6 @@ pub const ANIM_WAIT_MS: u32 = 16;
 pub const IDLE_WAIT_MS: u32 = 500;
 
 /// 本次 `poll` 的等待时长。
-///
-/// 有内容要重画就立刻返回 0；反馈动画进行中跟着合成器节拍走——上一帧真的
-/// 提交上屏（`committed`）就等它回报帧事件再画下一帧，没提交出内容时退回
-/// 定时器节拍，免得等一个永远不会到来的帧事件；两者都不是就睡到 `idle`。
-///
-/// `frame_wait` 只在需要等帧事件时调用，调用方把自己的 `frame_wait` 传进来
-/// 即可，不用为「表面还不存在」之类的分支再写一遍。
 pub fn wait_ms(
     dirty: bool,
     animating: bool,
@@ -45,9 +34,6 @@ pub fn wait_ms(
 }
 
 /// 以 `base` 为上限的动画节拍。
-///
-/// 用于「本来就有别的唤醒理由」的循环（时钟跳变、下一帧画面时刻）：不在动画
-/// 里就照常睡到 `base`，动画中把等待压到一帧，上一帧提交过就等它回报上屏。
 pub fn cap_ms(
     base: u32,
     animating: bool,
@@ -65,9 +51,6 @@ pub fn cap_ms(
 }
 
 /// 等到画面该翻下一页的时刻，最多 `idle`。
-///
-/// 播放器按自己的帧时刻醒来（视频 30/60fps、音乐按播放位置），没有下一帧时
-/// 睡到兜底时长。
 pub fn next_frame_wait(frame: Option<&Frame>, idle: u32) -> u32 {
     frame
         .and_then(Frame::next_frame_in)

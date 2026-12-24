@@ -1,9 +1,7 @@
 //! 显示器模型的纯逻辑层。
 //!
-//! Wayland 客户端拿不到也无法修改显示模式，`yld` 只能通过 `wl_output` 与
-//! niri IPC 观察现状，再把「用户意图」写回 `config.toml` 交给 niri 执行。
-//! 这里因此只做三件事：解析模式串、描述输出、比较两份输出列表的差异。
-//! 全部是纯函数，不碰 Wayland，可以直接单测。
+//! Wayland 客户端拿不到也无法修改显示模式，`yld` 只能通过 `wl_output` 与 niri 的 IPC
+//! 读取现状，实际切换交给 niri。
 
 use serde::{Deserialize, Serialize};
 
@@ -38,11 +36,8 @@ impl Mode {
         }
     }
 
-    /// 解析 `宽x高@刷新率`。刷新率可省略（视为未指定）。
-    ///
-    /// 兼容 niri / `niri msg outputs` 的写法：`2560x1440@165.000`、
-    /// `1920x1080@59.951`、`3840x2160`。也接受大写 `X`，因为用户手写配置
-    /// 时经常不区分。
+    /// 解析 `宽x高@刷新率`。
+    /// `1920x1080@59.951`、`3840x2160`。
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
         if text.is_empty() {
@@ -137,9 +132,6 @@ impl OutputInfo {
     }
 
     /// 由实测 DPI 推荐缩放：低于 110 DPI 用 1.0，140 以上用 2.0，中间取 1.5。
-    ///
-    /// 只在用户没显式配置时作为建议，不自动写回配置——缩放是主观选择，
-    /// 自动改写会让人莫名其妙。
     pub fn suggested_scale(&self) -> f64 {
         let (width_mm, height_mm) =
             (self.physical_width_mm, self.physical_height_mm);
@@ -233,8 +225,6 @@ impl OutputChange {
     }
 
     /// 是否改变了可用绘制区域（接入、断开、分辨率或缩放变化）。
-    ///
-    /// 只有这类变化才需要重应用壁纸；单纯的刷新率变化不该重绘壁纸。
     pub fn affects_layout(&self) -> bool {
         matches!(
             self,
@@ -248,9 +238,6 @@ impl OutputChange {
 }
 
 /// 比较两份输出列表。
-///
-/// 顺序刻意稳定：先按 `after` 的顺序产出「新增 + 变化」，再按 `before` 的
-/// 顺序产出「移除」。这样同样的输入永远得到同样的输出，便于日志与快照测试。
 pub fn diff(before: &[OutputInfo], after: &[OutputInfo]) -> Vec<OutputChange> {
     let mut changes = Vec::new();
 
@@ -321,9 +308,6 @@ pub fn missing_outputs(
 }
 
 /// 配置了固定模式但实测不支持的输出，返回 `(名字, 模式)`。
-///
-/// 典型场景：换了显示器后旧配置里的分辨率不存在了。niri 会拒绝这个模式，
-/// 界面需要提前告诉用户，而不是让人对着黑屏排查。
 pub fn unsupported_modes(
     configured: &[Output],
     connected: &[OutputInfo],
@@ -351,9 +335,6 @@ pub fn unsupported_modes(
 }
 
 /// `niri msg --json outputs` 里单个输出的原始结构。
-///
-/// 字段全部可选：niri 在不同版本里增删过字段（`vrr_*`、`logical`），
-/// 硬要求某个字段存在会让升级 niri 后直接解析失败。
 #[derive(Debug, Deserialize)]
 struct NiriOutput {
     #[serde(default)]
@@ -400,13 +381,7 @@ fn default_scale() -> f64 {
 }
 
 /// 解析 `niri msg --json outputs` 的输出列表。
-///
-/// 这是 `yld` 与 `yl-settings` 拿到真实显示能力的唯一入口：Wayland 客户端
-/// 无权自行查询模式列表，只能读 niri IPC 的报告。解析结果按连接器名排序，
-/// 保证同样输入永远得到同样顺序，便于快照测试与稳定 diff。
-///
-/// 注意：niri IPC 目前不暴露 HDR 能力，`hdr_supported` 一律为 `false`，
-/// 界面据此显示「由合成器决定」而不是谎报支持。
+/// 无权自行查询模式列表，只能读 niri IPC 的报告。
 pub fn from_niri_json(
     json: &str,
 ) -> Result<Vec<OutputInfo>, serde_json::Error> {
@@ -467,10 +442,6 @@ impl NiriOutput {
 }
 
 /// 把 niri 的旋转名映射成本项目配置里的写法。
-///
-/// niri 侧写法在不同版本里出现过 `90`、`_90`、`rotate90`、`flipped-90`
-/// 等多种形式，统一归一化后再匹配，未知值退回 `normal`，绝不让一个
-/// 陌生字符串把整份输出列表解析失败。
 fn transform_from(text: &str) -> Transform {
     let normalized = text.trim().to_ascii_lowercase().replace('_', "-");
     match normalized.as_str() {

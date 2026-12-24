@@ -21,10 +21,7 @@ pub struct Tokens {
     pub on_surface: Color,
     pub on_surface_variant: Color,
     pub primary: Color,
-    /// 主色的「填充版」：RGB 与 [`Self::primary`] 相同，只有 alpha 跟随
-    /// 全局透明体系。文字、图标、描边继续用 `primary`（保持原样），
-    /// 铺整块底色的地方改用它，主色实心块才不会在透明界面上成为唯一
-    /// 透不出壁纸的元素。
+/// 主色的「填充版」：RGB 与 [`Self::primary`] 相同，只有 alpha 随表面不透明度变化。
     pub primary_fill: Color,
     pub on_primary: Color,
     pub primary_container: Color,
@@ -46,9 +43,6 @@ pub struct Tokens {
 
 impl Tokens {
     /// 由状态栏派生配置构造。
-    ///
-    /// 整窗底色默认不透明；要让窗口透出壁纸，构造完再调一次
-    /// [`Self::with_material`]。
     pub fn from_bar(colors: &BarColors) -> Self {
         let surface = Color::hex(&colors.surface);
         let container = Color::hex(&colors.surface_container);
@@ -111,10 +105,6 @@ impl Tokens {
     }
 
     /// 由终端派生配置构造。
-    ///
-    /// 终端只有一套前景 / 背景 + 16 个 ANSI 色位，没有完整的 M3 语义色；
-    /// 这里把「能映射的」映射过去（表面、前景、主色、错误色），剩下的按
-    /// 终端配色推导，保证滚动条、提示条这类 UI 部件与终端本身同调。
     pub fn from_term(colors: &TermColors) -> Self {
         let background = Color::hex(&colors.background);
         let foreground = Color::hex(&colors.foreground);
@@ -182,10 +172,6 @@ impl Tokens {
     }
 
     /// 套用材质：整窗底色变成「染色 + 配置里的透明度」，表面色阶也跟着透。
-    ///
-    /// 所有整窗组件构造完 [`Tokens`] 都调一次。除了 `window` 本身，整条
-    /// `surface_*` 色阶也按同一透明度分档收光：越靠前的层越厚，于是页头、
-    /// 侧栏、卡片在透明窗口上仍有清晰的层次，而不是整片糊成一块。
     pub fn with_material(self, material: &Material) -> Self {
         let alpha = material.alpha();
         let window = material.window(&self);
@@ -193,9 +179,6 @@ impl Tokens {
     }
 
     /// 由配置一次生成整套令牌：色板展开 → 材质投影。
-    ///
-    /// 组件初始化与配置重载都要这一份，顺序固定在库里，省得十来处各写一遍、
-    /// 将来调整链路时漏改其中几处。
     pub fn from_config(config: &Config) -> Self {
         let palette = crate::config::palette_from(config);
         Self::from_palette(&palette)
@@ -210,9 +193,6 @@ impl Tokens {
     }
 
     /// 把整条表面色阶还原成不透明。
-    ///
-    /// 透明底色画出来的像素是「色阶 × 窗口」的混合结果，无法再和令牌
-    /// 逐字节比色；需要精确比色的预览与测试先用它回到实心一版。
     pub fn opaque(self) -> Self {
         let solid = |color: Color| color.with_alpha(1.0);
         Self {
@@ -230,12 +210,6 @@ impl Tokens {
     }
 
     /// 表面色阶每层比下面那层多补多少「合成不透明度」。
-    ///
-    /// 数字是**叠完以后这一层看起来**的不透明度，不是这一层要画的 alpha。
-    /// 窗口、薄板、卡片是一层压一层画在同一片像素上的：如果每层都直接按
-    /// 配置值画，三层叠完就是 `1-(1-a)³`，`a=0.4` 也会到 0.78，看起来
-    /// 就跟不透明一样。按合成目标反推每层的 alpha，最深的一层也只到
-    /// `a + 0.60*(1-a)`，透明旋钮说什么就还是什么。
     const SURFACE_LIFTS: [f64; 4] = [0.15, 0.30, 0.45, 0.60];
 
     /// 把同一个透明度铺到整条表面色阶上：越靠前的层越厚。
@@ -295,9 +269,6 @@ impl Tokens {
     }
 
     /// M3 状态层：hover / press 时叠在组件底色上。
-    ///
-    /// 返回的是「已经混进底色的实色」，只适合本来就不透明的容器——它会连同
-    /// 底色一起再画一遍。没有自己底色可混的控件请用 [`Self::state_overlay`]。
     pub fn state_layer(&self, base: Color, state: InteractionState) -> Color {
         let Some(opacity) = layer_opacity(state) else {
             return base;
@@ -307,10 +278,7 @@ impl Tokens {
     }
 
     /// 半透明状态层：只给一层淡色，直接叠到已有像素上。
-    ///
-    /// 图标按钮、列表行这类「没有自己底色」的控件只能用这个。若用
-    /// [`Self::state_layer`] 预混表面色，会在已有底色上画出一块近乎不透明
-    /// 的色块，把下层内容整个盖住。
+    /// 图标按钮、列表行这类「没有自己底色」的控件只能用这个。
     pub fn state_overlay(&self, state: InteractionState) -> Color {
         match layer_opacity(state) {
             Some(opacity) => self.on_surface.with_alpha(opacity),
@@ -319,17 +287,14 @@ impl Tokens {
     }
 
     /// 按悬停 / 按下进度混合出一层状态覆盖色。
-    ///
-    /// 悬停走满时是 `Hover` 的浓度，再叠满按下时补到 `Press` 的浓度，
-    /// 因此中间进度也是连续变化的，不会出现「悬停 8% 忽然跳到 12%」的台阶。
     pub fn feedback_overlay(&self, hover: f32, press: f32) -> Color {
         self.feedback_layer(self.on_surface, hover, press)
     }
 
-    /// 以指定颜色为基的反馈覆盖色。
-    ///
-    /// 主色实心控件（磁贴、填充按钮）需要白色系的状态层，否则覆盖层会把
-    /// 主色压暗成脏色；其余控件用默认的表面色即可。
+/// 以指定颜色为基的反馈覆盖色。
+///
+/// 主色实心控件（磁贴、填充按钮）需要白色系的状态层，否则覆盖层会把底色压暗、
+/// 看起来像被禁用。
     pub fn feedback_layer(&self, base: Color, hover: f32, press: f32) -> Color {
         let hover = hover.clamp(0.0, 1.0) as f64;
         let press = press.clamp(0.0, 1.0) as f64;
@@ -340,13 +305,9 @@ impl Tokens {
         base.with_alpha(layer * hover + extra * press)
     }
 
-    /// 字母头像的「底色 + 前景色」。
-    ///
-    /// 没有应用图标时用首字母代替，但不能给每个条目随机上色——那会让列表
-    /// 变成一墙杂色。这里只取主色 / 次色 / 第三色三档，各自按固定比例混进
-    /// 表面色，得到三个同明度的淡色块，视觉上仍然是一套色系。
-    ///
-    /// 选中态的条目改用主色实心，与列表选中态保持同一套语义。
+/// 字母头像的「底色 + 前景色」。
+///
+/// 没有应用图标时用首字母代替，但不能给每个条目随机上色——那会让列表变成一块杂色拼盘。
     pub fn avatar_colors(&self, seed: usize, selected: bool) -> (Color, Color) {
         if selected {
             return (self.primary_fill, self.on_primary);
@@ -401,10 +362,6 @@ pub struct Shape {
 
 impl Shape {
     /// 由状态栏的 `island_radius` / `chip_radius` 派生。
-    ///
-    /// 两个配置值只锚定「小圆角」与「大圆角」两档，其余三档按 M3 规范的
-    /// 递增关系推出来：默认 8 / 16 正好得到 4 / 8 / 12 / 16 / 28 这一组
-    /// 标准值，用户调大调小时整套圆角一起按比例走。
     pub fn from_bar(island_radius: u32, chip_radius: u32) -> Self {
         let island = island_radius as f32;
         let chip = chip_radius as f32;
@@ -425,9 +382,6 @@ impl Shape {
 }
 
 /// 字号阶梯，以状态栏字号为基准推导。
-///
-/// 新增字段在末尾，`from_base` 是唯一构造入口，外部组件只读不建，因此扩展
-/// 不会破坏现有调用方。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TypeScale {
     pub label_small: f32,
@@ -443,10 +397,6 @@ pub struct TypeScale {
 
 impl TypeScale {
     /// 以正文为基准推导整套字号，比例取 M3 type scale。
-    ///
-    /// 基准对应 M3 的 body medium（14sp）：label small 12、label 14、
-    /// title large 22、headline medium 28、display small 36、caption 11。
-    /// 各档之间的跨度比原来的 1.15 / 1.35 更开，标题与正文一眼能分出层级。
     pub fn from_base(base: u32) -> Self {
         let base = base as f32;
         Self {
@@ -466,10 +416,6 @@ impl TypeScale {
     }
 
     /// 按文本角色取字号。
-    ///
-    /// 组件不该再按字段名自选字号：先说明这段文字「是什么」，由这里统一
-    /// 换算。要调某一档只改这张表，全桌面一起变，不会再出现同一个角色在
-    /// 两个窗口里字号不同。
     pub fn role(self, role: TypeRole) -> f32 {
         match role {
             TypeRole::WindowTitle | TypeRole::SectionTitle => self.title,
@@ -483,10 +429,6 @@ impl TypeScale {
 }
 
 /// 文本角色：一整套设计语言里「这段字是什么」的唯一答案。
-///
-/// 每个角色对应字号阶梯上的一档，组件只声明角色、不碰具体像素。同一个角色
-/// 在设置页、任务管理器、文件管理器、音乐播放器里必然同号，跨窗口才有一致
-/// 的阅读节奏。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeRole {
     /// 窗口标题栏的标题，以及标题下方的副标题。
@@ -532,9 +474,6 @@ impl Spacing {
     }
 
     /// 浮层内容留白：一档 `md`。
-    ///
-    /// 之前各组件分别写 12 / 14 / 16 / 18，同一个界面里留白宽窄不一，
-    /// 视觉上像拼起来的。统一取 `md` 之后，浮层边缘到内容永远是一档。
     pub const fn pad(self) -> f32 {
         self.md
     }
@@ -555,19 +494,12 @@ impl Spacing {
     }
 
     /// 工具栏 / 页头高度：`xxl + xs`。
-    ///
-    /// 之前文件管理器用 56、编辑器与看图用 48，同一种「顶栏」在两个组件里
-    /// 高度不同，切窗口时会明显跳一下。统一到一档之后高度只随间距刻度变。
     pub const fn toolbar(self) -> f32 {
         self.xxl + self.xs
     }
 }
 
 /// 动效时长令牌（毫秒），取自 Material 3 的 duration tokens。
-///
-/// 只保留组件真正会用到的几档：短过渡（悬停、按压）、中等（浮层进出）、
-/// 长过渡（大面积展开）。所有动画时长都应该从这里取，避免各组件各写一个
-/// 200 / 250 / 300，同一套界面里快慢不一。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Durations {
     /// 50ms：最小反馈，如按压回弹。
@@ -601,8 +533,6 @@ impl Durations {
     }
 
     /// 按倍率缩放整套时长，保持各档之间的比例。
-    ///
-    /// 倍率限制在 0.25～3 倍：再快用户看不清过渡，再慢会让人以为卡住。
     pub fn scaled(self, factor: f32) -> Self {
         let factor = if factor.is_finite() {
             factor.clamp(0.25, 3.0)
@@ -621,11 +551,9 @@ impl Durations {
         }
     }
 
-    /// 把 `config.toml` 的 `motion.durations` 三档映射成实际时长。
-    ///
-    /// 之前这个配置项在设置面板里能改、写进 `config.toml`，但没有任何组件
-    /// 读它——改了等于没改。现在它是唯一入口：`snappy` 整体压到 0.7 倍，
-    /// `gentle` 放到 1.5 倍，各档比例保持不变，所以曲线关系不会被打乱。
+/// 把 `config.toml` 的 `motion.durations` 三档映射成实际时长。
+///
+/// 三档必须真正影响动效：配置改了就换一套时长，否则设置项等于摆设。
     pub fn for_mode(mode: MotionDurations) -> Self {
         match mode {
             MotionDurations::Snappy => Self::standard().scaled(0.7),
@@ -647,10 +575,7 @@ pub struct Shadow {
 }
 
 /// 层级令牌：把 M3 elevation 映射成可绘制的投影参数。
-///
 /// M3 本身用「色调叠加」表达层级，但那在深色主题上几乎看不出层次。
-/// 这里保留 `Tokens::elevated` 的色调叠加，同时补一层真实投影，让浮层与
-/// 背景能拉开距离。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Elevation {
     pub level0: Shadow,
@@ -663,10 +588,6 @@ pub struct Elevation {
 
 impl Elevation {
     /// 标准投影刻度，取 M3 elevation 的柔和值。
-    ///
-    /// M3 的投影只负责「和背景拉开一点距离」，真正的层级由
-    /// [`Tokens::elevated`] 的色调叠加表达。所以这里的透明度比常见
-    /// 拟物投影低得多：0.14 ~ 0.18，再高就会在深色主题上糊成一圈黑边。
     pub const fn standard() -> Self {
         Self {
             level0: Shadow {

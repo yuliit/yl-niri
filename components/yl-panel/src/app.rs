@@ -1,11 +1,6 @@
 //! 面板的主循环：七个视图共用一套浮层骨架。
 //!
-//! 慢操作（扫网卡、调音量、读状态图标、列应用）都交给后台线程，主循环只收
-//! 结果；键盘输入先进私有的 `KeyGate` 过一遍——输入法正在组字时不抢键，方向键与
-//! 回车只在视图真的需要时才消费。
-//!
-//! 面板有两种身份：常驻实例持有表面与 IPC 监听，被 `yl panel <view>` 拉起时
-//! 若发现常驻实例已在跑，就把请求转发过去后自己退出，避免两块面板叠在一起。
+//! 慢操作（扫网卡、调音量、读状态图标、列应用）都交给后台线程，主循环只收结果快照。
 
 use crate::{layout, net, paint};
 use std::process::{Command, ExitCode};
@@ -49,18 +44,10 @@ const NOTICE_MS: u64 = 2500;
 /// 音量视图里滚轮一格调整的百分比。
 const AUDIO_STEP: i32 = 5;
 /// 列表视图里滚轮一格滚动的行数。
-///
-/// 一格只走一行太磨蹭：启动器动辄几十项，滚到底要转很多圈；两行正好能看清
-/// 中间的应用，又不会一下甩到列表尽头。
 const WHEEL_ROWS: f64 = 2.0;
 /// 滚轮一格在 Wayland 里的原始值。
-///
-/// libinput 把鼠标滚轮一格归一化成 15.0，触控板则给出连续的小数值；按这个
-/// 刻度换算成行数，两种设备的手感才能一致。
 const AXIS_NOTCH: f64 = 15.0;
 /// 单次滚轮事件最多换算成几行。
-///
-/// 触控板快速划一下的原始值可以到几十，不设上限的话一滑就到底，正是原来
 /// 「滚一下直接到底」的原因。
 const MAX_WHEEL_ROWS: f64 = 4.0;
 
@@ -87,14 +74,7 @@ struct PanelApp {
     /// 最近一次呼出的时刻，用来驱动光标闪烁相位。
     shown_at: Instant,
     /// 浮层当前是否握着键盘焦点。
-    ///
-    /// 收起规则按 M3 菜单语义：弹层一出现就主动拿走键盘焦点，于是「焦点被
-    /// 拿走」只可能是用户点了别的窗口，据此收起；而还没
-    /// 拿到焦点时收到的 `FocusLost` 只是合成器在表面映射阶段的重分配噪声，
     /// 不能当用户操作。
-    ///
-    /// 这比按时间算稳定期可靠：冷启动建层要几百毫秒，时间窗该开多久纯凭
-    /// 经验，而焦点归属是合成器给出的确定状态。
     focused: bool,
     /// 指针当前悬停的结果行，`None` 表示不在任何行上。
     hover_row: Option<usize>,
@@ -105,9 +85,6 @@ struct PanelApp {
     /// 指针按下时落在的快捷磁贴，松手清空。
     press_tile: Option<usize>,
     /// 正在拖动的音量行；`None` 表示没在拖动。
-    ///
-    /// 音量滑块只记「按在哪一行」而不复用 `press_row`：按下反馈与拖动是
-    /// 两件事，混用一个字段会让别的行也跟着进入拖动。
     drag_audio: Option<usize>,
     /// 结果行的悬停 / 按下进度，让高亮平滑过渡而不是瞬间变色。
     rows: FeedbackSet,
@@ -119,10 +96,9 @@ struct PanelApp {
     tile_targets: Vec<f32>,
     /// 磁贴动作的结果，短暂显示在快捷视图的说明行上。
     notice: Option<(String, Instant)>,
-    /// 面板进出场的抽屉进度：整块内容沿垂直方向滑进滑出。
-    ///
-    /// 收起时不立刻销毁表面，等这一路退场跑完再拆，否则抽屉会在半路上被
-    /// 整块抹掉，看起来像闪了一下。
+/// 面板进退场的抽屉进度：整块内容沿垂直方向滑进滑出。
+///
+/// 收起时不立刻销毁表面，等这一路退场跑完再拆，否则抽屉会在半路被截断。
     drawer: DrawerTransition,
     /// 浮层贴靠点；`None` 表示交给合成器居中。
     anchor: Option<Anchor>,
@@ -143,10 +119,6 @@ struct PanelApp {
 }
 
 /// 一次后台执行的 WiFi 连接。
-///
-/// `nmcli device wifi connect` 要等关联和 DHCP，实测常要好几秒。同步跑会把
-/// 整个面板冻住，用户连「正在连接」都看不到；放到独立线程里跑，主循环每轮
-/// 顺手看一眼结果，面板照常响应输入。
 struct WifiTask {
     ssid: String,
     /// 从密码表单发起的连接：失败时把原因写回表单，而不是说明行。
@@ -155,10 +127,6 @@ struct WifiTask {
 }
 
 /// 一次后台热点扫描。
-///
-/// `nmcli ... --rescan yes` 要等网卡把每个信道扫过一遍，实测几秒。同步跑会把
-/// 面板冻住，用户点进无线网卡后看不到任何反馈；放到线程里跑，列表先显示
-/// 「正在扫描」，扫完了再换成热点。
 struct WifiScan {
     iface: usize,
     device: String,
@@ -166,18 +134,11 @@ struct WifiScan {
 }
 
 /// 一次后台网络快照采集。
-///
-/// 采集要跑 `ip` 与 `nmcli`：NetworkManager 忙的时候 `nmcli` 会等上好几秒，
-/// 同步跑就等于把面板冻住，而这正是「点了几次以后再也点不开」的成因——
-/// 主循环卡在命令上，后面排队的显示指令一条都处理不了。
 struct NetTask {
     result: std::sync::mpsc::Receiver<net::Network>,
 }
 
 /// 一次后台音量状态采集。
-///
-/// `wpctl` 走 PipeWire 的 socket，音频服务卡住时同样会一直等；放到线程里
-/// 跑，打开音量视图的那一下永远不会被它拖住。
 struct AudioTask {
     result: std::sync::mpsc::Receiver<AudioState>,
 }
@@ -191,17 +152,7 @@ enum AudioWrite {
 }
 
 /// 音量写入的后台队列。
-///
-/// `wpctl` 一次调用实测 20–23ms（起进程 + 连 PipeWire socket + 往返），而
-/// 指针一秒能发上百个移动事件。在输入→绘制这条路径上同步执行它，一轮事件
-/// 攒几条就要几十毫秒，等于每拖一下都掉好几帧——这才是拖动「肉眼可见地卡」
 /// 的原因，和滑块换算无关。
-///
-/// 成熟实现（GTK / Qt 的 scale 控件、Waybar 的滑块模块）都是同一条规矩：
-/// 控件只改本地值并立刻重绘，把真正的写操作丢给后台线程，并且只保留最新
-/// 值——音量这种状态只有最后一个值有意义，中间值写多少遍都没人看得到。
-/// 所以这里按「取走整批、音量只留最后一个、静音按收到次数翻转」合并，写入
-/// 频率自动被 `wpctl` 自己的速度限制住，UI 线程一次都不等。
 fn audio_writer() -> &'static std::sync::mpsc::Sender<AudioWrite> {
     static WRITER: std::sync::OnceLock<std::sync::mpsc::Sender<AudioWrite>> =
         std::sync::OnceLock::new();
@@ -245,10 +196,6 @@ fn audio_writer() -> &'static std::sync::mpsc::Sender<AudioWrite> {
 }
 
 /// 一次后台向 `yld` 取状态快照。
-///
-/// `yld` 的主循环可能正卡在壁纸生成、剪贴板读取或 NetworkManager 上；同步
-/// 取会把面板主循环一起拖住（客户端等应答的上限是 30 秒）。放到线程里跑，
-/// 界面永远不等 IPC。
 struct StatusTask {
     result: std::sync::mpsc::Receiver<Result<Quick, String>>,
 }
@@ -314,7 +261,7 @@ impl PanelApp {
             View::Launcher => {
                 // 每次呼出都从空查询开始，避免上次的输入残留
                 self.panel.launcher.clear();
-                // 顺手重扫一遍应用目录：面板是常驻进程，装完新应用（比如
+                // 顺带重扫一遍应用目录：面板是常驻进程，装完新应用（比如
                 // `yl render` 刚写下的套件条目）不重启也能立刻搜到。
                 self.entries = load_entries();
                 self.panel.refilter(&self.entries);
@@ -379,14 +326,9 @@ impl PanelApp {
         }
     }
 
-    /// 收起面板：启动退场动画，表面等这一路跑完再销毁。
-    ///
-    /// `visible` 立刻置 `false`（后续输入、焦点判定都按「已收起」走），但
-    /// 表面留到 [`DrawerTransition::is_gone`] 为真才拆：抽屉要在屏幕上把退场
-    /// 演完，中途拆掉就是「闪一下消失」。
-    ///
-    /// `track_caller` 让日志能写出「到底是谁调用了收起」：只看到收起、
-    /// 看不到触发原因时，这一行就是唯一的线索。
+/// 收起面板：启动退场动画，表面等这一路跑完再销毁。
+///
+/// `visible` 立刻置 `false`（后续输入与焦点判定都按「已收起」走），但表面仍保留到动画结束。
     #[track_caller]
     fn hide(&mut self) {
         if self.visible {
@@ -415,38 +357,25 @@ impl PanelApp {
     }
 
     /// 指针离开浮层：只清掉悬停，不收起。
-    ///
-    /// 浮层就是这样：鼠标挪开面板照旧留着，要用户点了别处（或再点一次
-    /// 同一个入口）才收起。鼠标一飘就走，反而会误伤
-    /// 「想去点面板里另一个位置」的人。
     fn on_leave(&mut self) -> bool {
         self.hover_row.take().is_some() | self.hover_tile.take().is_some()
     }
 
-    /// 把屏幕上的指针坐标换回面板的逻辑坐标。
-    ///
-    /// 抽屉滑动的整段过程里，整块内容是平移下去的，指针坐标必须把这段位移
-    /// 减回去，逻辑坐标才与静止时一致。这样格子位置与命中逻辑一个像素都
-    /// 不用改，动画期间点下去仍落在看到的那一格上。
-    ///
-    /// 只在动画期间修正：停稳在展开态时位移本来就是 0，停稳在收起态时
-    /// 面板根本没在屏幕上，两种静止情况都不该动坐标。
+/// 把屏幕上的指针坐标换回面板的逻辑坐标。
+///
+/// 抽屉滑动的整段过程里整块内容是平移下去的，命中换算必须扣掉这段位移。
     fn local_point(&self, x: f32, y: f32) -> (f32, f32) {
         self.drawer.local_point(x, y, self.drawer_travel())
     }
 
-    /// 抽屉的行程：整个表面高度。
-    ///
-    /// 与绘制层取同一个量（[`layout::height`]），否则命中换算与画出来的位置
-    /// 会差一个阴影的量，滑到一半时点下去就会偏。
+/// 抽屉的行程：整个表面高度。
+///
+/// 与绘制层取同一个量（[`layout::height`]），否则命中换算与画出来的位置会对不上。
     fn drawer_travel(&self) -> f32 {
         layout::height(&self.panel) as f32
     }
 
     /// 按时间翻转搜索框光标，返回是否发生了变化。
-    ///
-    /// 面板可见时本来就每 [`TICK_VISIBLE_MS`] 醒一次，这里只借这次唤醒算相位，
-    /// 不额外增加唤醒次数。
     fn sync_caret(&mut self, now: Instant) -> bool {
         let lit = caret_lit(now.duration_since(self.shown_at).as_millis());
         if self.panel.caret_on == lit {
@@ -457,9 +386,6 @@ impl PanelApp {
     }
 
     /// 输入法下发的一批结果：落到当前视图的搜索框里。
-    ///
-    /// 预编辑只影响画面，正文变化才要重算结果集——拼写途中每按一个键就把
-    /// 选中项弹回第一行，用户会以为方向键失灵。
     fn on_text_input(&mut self, event: &TextInputEvent) -> bool {
         let change = match self.panel.view {
             View::Launcher => apply(&mut self.panel.launcher.query, event),
@@ -598,10 +524,6 @@ impl PanelApp {
     }
 
     /// 拖动中的音量滑块按指针横坐标取值，返回是否变了。
-    ///
-    /// 拖动期间只做「乐观更新」：`wpctl set-volume` 调完就把内存里的百分比
-    /// 改掉，不顺手回读。回读一次要起两个 `wpctl` 进程，每个移动事件都来
-    /// 一遍，拖一下就卡成幻灯片；真实值在松手时回读一次即可。
     fn drag_audio_to(&mut self, x: f32) -> bool {
         let Some(row) = self.drag_audio else {
             return false;
@@ -626,7 +548,7 @@ impl PanelApp {
         // 滑块拽回去，看起来像「拖不动」。
         self.audio_task = None;
         self.panel.audio_loading = false;
-        // 滑块当场跟着指针走，`wpctl` 丢给后台：一次 20ms 压在帧里就是卡顿。
+        // 滑块当场跟着指针走，`wpctl` 丢给后台：一次 20ms 压在帧里即卡顿。
         let slot = match row {
             0 => &mut self.panel.audio.sink,
             _ => &mut self.panel.audio.source,
@@ -690,10 +612,6 @@ impl PanelApp {
     }
 
     /// 指针松手：清掉按下状态。
-    ///
-    /// 这里故意不回读：滑块上的值就是刚才排进队列的最后一个值，而回读要和
-    /// 后台写入抢时序——写入还没落地时读回来的是上一格，滑块会自己往回跳
-    /// 一下，比不回读更糟。真实状态在下次打开音量视图时读。
     fn on_release(&mut self) -> bool {
         let dragged = self.drag_audio.take().is_some();
         self.press_row.take().is_some()
@@ -727,9 +645,6 @@ impl PanelApp {
     }
 
     /// 让磁贴的启用进度立刻落到当前状态。
-    ///
-    /// 面板收起期间状态可能被别处改过（快捷键、命令行），再呼出时若沿用旧进度
-    /// 就会看到磁贴「自己滑一下」，属于纯粹的视觉噪音。
     fn reset_tile_active(&mut self) {
         let mut targets = std::mem::take(&mut self.tile_targets);
         targets.clear();
@@ -766,9 +681,6 @@ impl PanelApp {
     }
 
     /// 起一个后台线程向 `yld` 取一次状态快照。
-    ///
-    /// 同步取会把面板主循环拖住：`yld` 正卡在壁纸生成或剪贴板上时，客户端
-    /// 等应答最长 30 秒，面板就是 30 秒不动。放到线程里跑，主循环永远不等。
     fn refresh_status(&mut self) {
         let (sender, result) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -811,13 +723,9 @@ impl PanelApp {
         true
     }
 
-    /// 起一个后台线程读音量状态。
-    ///
-    /// `wpctl` 正常只要几毫秒，但音频服务卡住时会一直等 socket；主循环不能
-    /// 陪它一起等，否则界面与 IPC 全停。
-    ///
-    /// 上一次采集还没回来时直接跳过：连续切视图会连着起好几个线程，每个都
-    /// 打两次 `wpctl`，结果还互相覆盖。等前一次回来就够了，它读的就是当前值。
+/// 起一个后台线程读音量状态。
+///
+/// `wpctl` 正常只要几毫秒，但音频服务卡住时会一直等 socket，不能放在主循环里。
     fn refresh_audio(&mut self) {
         self.spawn_audio_read(true);
     }
@@ -859,10 +767,6 @@ impl PanelApp {
     }
 
     /// 起一个后台线程读网卡与地址快照。
-    ///
-    /// 只在打开网络视图时取一次：地址会随 DHCP 续租变，面板不该拿着旧快照。
-    /// 采集期间先把标记立起来，视图画「正在读取」，而不是把上一次的快照当
-    /// 成当前状态。
     fn refresh_network(&mut self) {
         let (sender, result) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -893,10 +797,6 @@ impl PanelApp {
     }
 
     /// 改音量：本地先算好新值，写入排队给后台。
-    ///
-    /// 说明行是唯一的用户可见反馈：终端日志用户看不到，滑块自己动一下又
-    /// 容易被当成「没生效」。这里不再同步回读——两个 `wpctl` 要 40ms，
-    /// 滚一格轮子就卡一下，比数字慢半拍更难接受。
     fn set_audio(&mut self, row: usize, percent: Option<u8>, delta: i32) {
         let label = AudioState::label(row);
         let device = self.panel.audio.device(row);
@@ -957,11 +857,9 @@ impl PanelApp {
         true
     }
 
-    /// 滚轮：音量视图调音量，列表视图滚列表。
-    ///
-    /// 列表类视图原来完全不吃滚轮，鼠标悬停滚两圈毫无反应，只能靠方向键或
-    /// 拖滚动条——但滚动条只有 4px，拖起来几乎抓不住。这里把滚轮接到滚动
-    /// 偏移上，和方向键是同一条路径。
+/// 滚轮：音量视图调音量，列表视图滚列表。
+///
+/// 列表类视图原先不吃滚轮，悬停滚两圈毫无反应，只能靠方向键或拖动滚动条。
     fn on_axis(&mut self, value: f64) -> bool {
         if value == 0.0 {
             return false;
@@ -1215,7 +1113,7 @@ impl PanelApp {
                         match self.panel.net_stage() {
                             // 光标停在分段控件上时，回车只是切换分配方式；
                             // 停在字段行才是「应用」。Win11 的编辑页也是这个
-                            // 分工，不会在选自动/手动时顺手把配置写下去。
+                            // 分工，不会在选自动/手动时顺带把配置写下去。
                             NetStage::Address => {
                                 match self.panel.net_edit.as_ref() {
                                     Some(edit)
@@ -1312,7 +1210,7 @@ impl PanelApp {
                     }
                     true
                 }
-                // 分段控件上左右键就是选段：左自动、右手动。字段行里的左右
+                // 分段控件上左右键即选段：左自动、右手动。字段行里的左右
                 // 键没有意义，直接吞掉，免得切到别的视图上去。
                 Some(NamedKey::Left)
                     if self.panel.view == View::Network
@@ -1540,7 +1438,7 @@ impl PanelApp {
                         self.panel.clipboard.selected = index;
                         self.activate();
                     }
-                    // 音量视图的行没有「选中」概念：点在哪里，音量就是多少。
+                    // 音量视图的行没有「选中」概念：点在哪里，音量即多少。
                     View::Audio => {
                         // 与拖动共用同一套换算：点击位置换算出的音量，拇指
                         // 正好落在指针下方，而不是整体偏一个半径。
@@ -1716,10 +1614,6 @@ impl PanelApp {
     }
 
     /// 起一个后台线程去连 WiFi，面板照常转。
-    ///
-    /// `nmcli` 的连接耗时主要花在等 DHCP，几秒内面板要是被冻住，用户会以为
-    /// 按键没生效，又按一次 Enter，于是连发两遍。放到线程里跑，主循环只轮询
-    /// 结果，期间还能响应 Esc 与继续输入。
     fn start_wifi_connect(
         &mut self,
         device: String,
@@ -1744,8 +1638,6 @@ impl PanelApp {
     }
 
     /// 收后台连接的结果；返回是否处理了结果（用来标脏重绘）。
-    ///
-    /// 连接成功后回网卡列表并重读快照：用户要看到的不只是「连上了」，而是
     /// 这块网卡现在拿到的地址，否则还得自己再开一次面板确认。
     fn poll_wifi(&mut self) -> bool {
         let outcome = match self.wifi_task.as_ref() {
@@ -1879,9 +1771,7 @@ impl PanelApp {
     }
 
     /// 执行壁纸菜单里的一行：切到该内置风格。
-    ///
-    /// 点名风格发给守护进程，而不是走「下一张」：菜单上点的是哪一张，
-    /// 落到屏幕上的就必须是哪一张。切完立刻退回磁贴，菜单只是选择入口。
+    /// 落到屏幕上的就必须是哪一张。
     fn perform_wall(&mut self, index: usize) {
         let Some(style) = yl_core::wallgen::Style::ALL.get(index) else {
             return;
@@ -1907,11 +1797,7 @@ impl PanelApp {
     }
 
     /// 执行电源菜单里的一行：锁屏、重启、关机。
-    ///
-    /// 三个动作都是「拉起一个进程就结束」：锁屏交给 `yl-lock`（和
-    /// `yl lock` 走同一个二进制），重启与关机交给 `systemctl`（和守护
-    /// 的休眠动作同一套路径）。拉起失败要留在面板里说明原因——这时候
-    /// 收起面板，用户会以为「点了但什么都没发生」。
+    /// 的休眠动作同一套路径）。
     fn perform_power(&mut self, index: usize) {
         let (program, args, label) = match index {
             0 => ("yl-lock", Vec::new(), "已锁屏"),
@@ -1937,14 +1823,8 @@ impl PanelApp {
 
 /// 按键门控：把「自动重复」挡在面板外面。
 ///
-/// 按住一个键时，合成器会以约 25Hz 连续重发「按下」直到收到「松开」。
-/// 这类重复对文字键、退格、方向键正是用户要的（连续输入、连续删除、连续
-/// 移动），但 Esc / 回车 / Tab 是一次性命令：按住不放只会变成「一秒关掉
-/// 二十次面板」或「一秒打开二十个应用」。所以只对这三个键做去重。
-///
-/// 跨表面记录没有意义：面板收起时表面随即销毁，之后那次「松开」根本不会
-/// 送到我们这里，按住的键会永远留在记录里，Esc 从此失效。所以每次拿到
-/// 键盘焦点都清空一次，一个表面之内只记一个会话的按键。
+/// 方向键的自动重复要放过（列表需长按移动），但 Esc / 回车 / Tab 是一次性命令，
+/// 按住不放只会让面板反复开关。
 #[derive(Default)]
 struct KeyGate {
     /// 已经按下、还没松开的命令键。
@@ -1980,12 +1860,12 @@ impl KeyGate {
 
 fn main_loop() -> Result<(), String> {
     // `yl panel <view>` 在组件未常驻时直接拉起本进程并透传视图名与锚点，
-    // 因此首个位置参数就是初始视图，`--right/--top/--screen` 是贴靠点。
+    // 因此首个位置参数即初始视图，`--right/--top/--screen` 是贴靠点。
     let (view, anchor) = parse_args(std::env::args().skip(1).collect());
     let listener = Listener::spawn(Component::Panel);
     // 标准路径上已经有实例在监听：这次只是「又开了一个进程」，把视图转交
     // 过去然后退出。两层浮层同时存在时各自抓着键盘，焦点会在两者之间来回
-    // 跳，表现就是「点一下闪一下」或干脆点不开。
+    // 跳，表现即「点一下闪一下」或直接点不开。
     if !listener.listening() && forward_to_resident(&view, anchor) {
         return Ok(());
     }
@@ -1996,7 +1876,7 @@ fn main_loop() -> Result<(), String> {
     state.refresh_audio();
     if let Some(name) = &view {
         state.show(View::from_name(name));
-        // 冷启动这一层也要顺手收走状态栏的托盘浮层：它可能正开着，
+        // 冷启动这一层也要顺带收走状态栏的托盘浮层：它可能正开着，
         // 而两块浮层各自独占键盘。
         dismiss(Component::Bar);
     }
@@ -2041,7 +1921,7 @@ fn main_loop() -> Result<(), String> {
         dirty |= state.poll_net();
         dirty |= state.poll_audio();
         dirty |= state.poll_status();
-        // 可见时顺手推进光标相位，灭掉的那一下要重绘才看得见。
+        // 可见时顺带推进光标相位，灭掉的那一下要重绘才看得见。
         if state.visible {
             dirty |= state.sync_caret(now);
         }
@@ -2075,7 +1955,7 @@ fn main_loop() -> Result<(), String> {
                 ComponentRequest::Show { view } => {
                     let target = View::from_name(&view);
                     // 与贴靠入口同一条规矩：再点一次就收起。M3 菜单由触发它
-                    // 的控件负责开关，第二次点击就是关闭，不必再去点别处。
+                    // 的控件负责开关，第二次点击即关闭，不必再去点别处。
                     if state.visible && state.panel.view == target {
                         trace("同一入口再点一次，按 transient 语义收起");
                         state.hide();
@@ -2092,7 +1972,7 @@ fn main_loop() -> Result<(), String> {
                 }
                 ComponentRequest::ShowAnchored { view, anchor } => {
                     let target = View::from_name(&view);
-                    // 同一个入口再点一次就是收起：M3 菜单由触发它的控件负责
+                    // 同一个入口再点一次即收起：M3 菜单由触发它的控件负责
                     // 开关，用户不必为了关掉它去点别的窗口。
                     if state.visible && state.panel.view == target {
                         trace("同一入口再点一次，按 transient 语义收起");
@@ -2161,7 +2041,7 @@ fn main_loop() -> Result<(), String> {
                     state.text.forget();
                     // 表面没了就必须同步收起状态。否则 `visible` 还留着 true，
                     // 下一次点同一入口会命中「再点一次就收起」分支：用户点一下
-                    // 什么都没出现（因为表面本来就不存在），看起来就是点不开。
+                    // 什么都没出现（因为表面本来就不存在），看起来即点不开。
                     state.hide();
                     dirty = true;
                 }
@@ -2367,9 +2247,6 @@ fn main_loop() -> Result<(), String> {
 }
 
 /// 建一个浮层：有锚点时贴边，没有时交给合成器居中。
-///
-/// 横向把面板中线对准锚点记的目标中线：点哪个图标，面板就从哪个图标正
-/// 下方掉出来，和 Win11 / macOS / DMS 的状态栏弹出位置一致。
 fn create_layer(
     app: &mut App,
     bar: &BarFile,
@@ -2395,40 +2272,23 @@ fn create_layer(
 }
 
 /// 锚点给的是面板本体上缘的屏幕坐标，layer 边距却不是从屏幕顶缘量起的。
-///
-/// 状态栏报了 exclusive zone 之后，合成器先把它连同栏自己的边距一起从
-/// 可用区里切走（见 [`BarFile::usable_inset`]），再按 layer 的边距往里摆。
-/// 于是同一个 3px 边距，浮层会整体比应用窗口多缩进一整个栏厚，和状态栏
-/// 之间凭空多出一道几十像素的空档——这正是「设成 3px 却像隔了 30px」的
-/// 来源。这里把切口减掉，本体上缘才真正落在锚点要的位置。
-///
-/// 表面顶部不再为投影留白（[`layout::SHADOW_TOP`]），因此不用再补那一圈。
 fn anchored_margin_top(top: i32, bar: &BarFile) -> i32 {
     (top - bar.usable_inset() - layout::SHADOW_TOP as i32).max(0)
 }
 
 /// 视图该用哪种键盘交互。
-///
-/// 一律独占键盘：M3 菜单弹出时直接接管键盘，Esc 立刻生效，
-/// Tab 能走遍弹层里的控件。更关键的是，只有独占键盘，
-/// 「焦点被拿走」才是确定的用户动作——点别的窗口才会拿走焦点，指针划过
-/// 状态栏不会。按需抓取（`OnDemand`）做不到这一点：合成器会在映射阶段
-/// 自行重分配焦点，面板刚出现就收到一条 `FocusLost`，看起来就是闪一下。
 fn keyboard_for(_panel: &Panel) -> Keyboard {
     Keyboard::Exclusive
 }
 
-/// 把面板左缘夹进屏幕：面板比屏幕还宽或图标贴着边缘时，宁可让面板贴住
+/// 把面板左缘夹进屏幕：面板比屏幕还宽或图标贴着边缘时，宁愿让面板贴住
 /// 屏幕边，也不能让半截跑到屏幕外。
-///
-/// 锚点记的是目标中线，先减半个面板宽得到左缘，再夹进 `0..屏幕宽-面板宽`。
 fn clamp_left(anchor: Anchor, width: u32) -> i32 {
     let max = (anchor.screen - width as i32).max(0);
     (anchor.center - width as i32 / 2).clamp(0, max)
 }
 
 /// 解析命令行：位置参数是视图名，`--center/--top/--screen` 组成贴靠点。
-///
 /// 三个数缺一不可：只给一部分算不出完整锚点，按居中处理更安全。
 fn parse_args(args: Vec<String>) -> (Option<String>, Option<Anchor>) {
     let mut view = None;
@@ -2460,14 +2320,6 @@ fn parse_args(args: Vec<String>) -> (Option<String>, Option<Anchor>) {
 }
 
 /// 诊断埋点：给每一次状态切换打上「距进程启动」的毫秒数。
-///
-/// 「点一下闪一下」有三个互斥的可能：点击根本没到面板、面板被收起、表面被
-/// 重建。三件事都在这里留痕，复现一次就能从时间轴读出是哪一条，而不是再
-/// 改一次代码去赌。
-///
-/// 默认关闭，需要复现时用 `YL_PANEL_TRACE=1 yl-panel launcher` 打开：面板是
-/// 常驻进程，日志由 niri 的 `spawn-at-startup` 重定向进文件，一直开着会把
-/// 磁盘写满。
 fn trace(message: impl std::fmt::Display) {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*ENABLED.get_or_init(|| std::env::var_os("YL_PANEL_TRACE").is_some()) {
@@ -2483,8 +2335,7 @@ fn trace(message: impl std::fmt::Display) {
 
 /// 把面板的进退场告诉状态栏。
 ///
-/// 状态栏看不到另一块表面上的抽屉动画，只能靠这条消息决定什么时候把被
-/// 挂载的那块岛屿收成实心。状态栏没在跑时这条消息没有意义，失败就当没有。
+/// 状态栏看不到另一块表面上的抽屉动画，只能靠这条消息同步进退场状态。
 fn notify_bar_attach(attached: bool, anchor: Option<Anchor>) {
     let request = ComponentRequest::Attach { attached, anchor };
     if let Err(error) =
@@ -2495,8 +2346,6 @@ fn notify_bar_attach(attached: bool, anchor: Option<Anchor>) {
 }
 
 /// 把这次启动的视图转交给已经在跑的实例；返回是否交接成功。
-///
-/// 只有带着视图参数的启动才有意义：不带参数的那份是 `spawn-at-startup`
 /// 拉起的常驻实例，重复启动时直接退出，不能再让屏幕上冒出一块面板。
 fn forward_to_resident(view: &Option<String>, anchor: Option<Anchor>) -> bool {
     let Some(name) = view else {
@@ -2509,7 +2358,7 @@ fn forward_to_resident(view: &Option<String>, anchor: Option<Anchor>) -> bool {
         },
         None => ComponentRequest::Show { view: name.clone() },
     };
-    // 转交失败说明对端其实连不上（例如 socket 权限不对），这时不能什么都不
+    // 转交失败说明对端事实上连不上（例如 socket 权限不对），这时不能什么都不
     // 显示，还是自己开一层浮层，至少点得开。转交本身是单向的：本进程接下来
     // 就退出，没有理由再等一份用不到的应答。
     match yl_ipc::transport::send_component_now(Component::Panel, &request) {
@@ -2641,10 +2490,6 @@ fn launch(entry: &AppEntry) {
 }
 
 /// 进入某块网卡的 IP 设置页。
-///
-/// 先问 NetworkManager 这条连接的现有配置（自动还是手动、地址网关 DNS），
-/// 读不到才退回网卡上的实时地址与路由表里的网关：预填出来的表才是「现在
-/// 是什么」，而不是一张让人猜的空表。
 fn begin_net_edit(app: &mut PanelApp, index: usize) {
     let Some(iface) = app.panel.net.interfaces.get(index) else {
         app.set_notice(String::from("没有可配置的网卡"));
@@ -2672,7 +2517,6 @@ fn begin_net_edit(app: &mut PanelApp, index: usize) {
 }
 
 /// 提交表单：先校验，再交给 NetworkManager 执行。
-///
 /// 失败原因写回表单的说明行，面板不关，用户可以直接改数字重试。
 fn apply_net_edit(app: &mut PanelApp) {
     let Some(edit) = app.panel.net_edit.clone() else {
@@ -2726,9 +2570,6 @@ fn apply_net_edit(app: &mut PanelApp) {
 }
 
 /// 展开某块无线网卡的热点列表。
-///
-/// 每次进入都重扫一遍：用户点进这一页就是想看「现在周围有什么网」，
-/// 拿上一次的缓存列表等于让他对着几分钟前的状态做决定。
 fn begin_wifi(app: &mut PanelApp, index: usize) {
     let Some(device) = app
         .panel
@@ -2745,9 +2586,6 @@ fn begin_wifi(app: &mut PanelApp, index: usize) {
 }
 
 /// 连接 WiFi 列表里选中的热点。
-///
-/// 已连接的热点按 Enter 不是「重连」，而是「改这块网卡的地址」：用户点回
-/// 自己正在用的网络，多半是想改静态 IP，重连一次只会断网几秒。
 fn connect_selected_wifi(app: &mut PanelApp) {
     let Some(selected) = app.panel.wifi.get(app.panel.wifi_selected).cloned()
     else {
@@ -2784,9 +2622,6 @@ fn connect_selected_wifi(app: &mut PanelApp) {
 }
 
 /// 提交密码表单：连上就回网卡列表，连不上把原因写回表单。
-///
-/// 失败不关面板、不清密码：多半只是打错一个字符，用户改一位就能重试，
-/// 让他从头再输入一遍是纯粹的惩罚。
 fn apply_wifi_edit(app: &mut PanelApp) {
     let Some(edit) = app.panel.wifi_edit.clone() else {
         return;

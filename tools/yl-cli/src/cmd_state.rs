@@ -1,10 +1,7 @@
 //! 壁纸、夜间色温、守护通信与面板唤起。
 //!
-//! 需要持久化的状态一律「先改 `config.toml`，再通知 `yld`」：壁纸路径写回配置
-//! 之后才发 `SetWallpaper`，组件不各自记一份。这样 `yl` 命令行、状态栏菜单与
-//! 手改文件三条路径落在同一份真相源上。
-//!
-//! 读类命令（状态、输出、电源）直接向 `yld` 要一份应答，不缓存也不猜。
+//! 需要持久化的状态一律「先改 `config.toml`，再通知 `yld`」：写回配置后由守护
+//! 热重载，命令行不保留第二份状态。
 
 use anyhow::Context;
 use yl_core::paths;
@@ -50,9 +47,6 @@ pub fn wall_next() -> anyhow::Result<()> {
 }
 
 /// 让守护重新铺一次当前壁纸。
-///
-/// 与快捷面板「重新应用」磁贴走同一个请求：画面本身不会变，作用是把
-/// 缓存里的图像重新提交一遍，修复输出重连、分辨率变化后的空白。
 pub fn wall_reapply() -> anyhow::Result<()> {
     let response = transport::send_request(&Request::ReapplyWallpaper)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -65,9 +59,6 @@ pub fn wall_reapply() -> anyhow::Result<()> {
 }
 
 /// 列出壁纸目录中受支持的图片。
-///
-/// 扩展名过滤统一走 `yl_core::wallpaper`，避免 CLI 与轮播逻辑各维护一份
-/// 白名单——两处不一致会出现「列表里有、轮播选不到」的诡异现象。
 pub fn wall_list() -> anyhow::Result<()> {
     let config = support::load_config()?;
     let dir = paths::expand_tilde(&config.wallpaper.dir);
@@ -100,9 +91,6 @@ pub fn wall_rotate(enabled: bool) -> anyhow::Result<()> {
 }
 
 /// 设置轮播间隔（分钟）。
-///
-/// 上限 1440 分钟（一天）与配置层钳位保持一致：再长的间隔在桌面场景里
-/// 已经没有意义，而写回一个会被钳掉的值会让用户困惑。
 pub fn wall_interval(minutes: u32) -> anyhow::Result<()> {
     if !(1..=1440).contains(&minutes) {
         anyhow::bail!("轮播间隔需在 1–1440 分钟之间");
@@ -128,8 +116,6 @@ pub fn wall_order(order: &str) -> anyhow::Result<()> {
 }
 
 /// 把用户输入的轮播顺序归一化成配置里的取值。
-///
-/// 抽成纯函数是为了可测：命令本身要读写文件，没法在单测里跑，
 /// 但「哪些输入合法、映射成什么」必须能断言。
 fn rotate_order_value(order: &str) -> Option<&'static str> {
     match order.trim() {
@@ -140,10 +126,6 @@ fn rotate_order_value(order: &str) -> Option<&'static str> {
 }
 
 /// 生成一张程序化简约壁纸。
-///
-/// 输出固定是 PNG：`png::encode` 用的是存储模式（不压缩），所以文件比常见
-/// 壁纸大不少——换来的是零依赖。要更小的文件，拿别的工具压一下即可，像素
-/// 内容不受影响。
 pub fn wall_generate(
     style: &str,
     size: Option<&str>,
@@ -221,9 +203,6 @@ fn parse_wall_size(text: &str) -> anyhow::Result<(u32, u32)> {
 }
 
 /// 当前最大显示器的逻辑分辨率，作为缺省生成尺寸。
-///
-/// 取逻辑而不是物理尺寸：`yld` 按逻辑坐标提交壁纸缓冲区，两者一致时
-/// 生成出来的图和屏幕是 1:1，不用缩放。
 fn current_output_size() -> anyhow::Result<(u32, u32)> {
     let outputs = query_niri_outputs()?;
     let mut width = 0;
@@ -325,9 +304,6 @@ pub fn ipc_status() -> anyhow::Result<()> {
 }
 
 /// 让守护在深色 / 浅色之间切换主题。
-///
-/// 与快捷面板「主题」磁贴走同一个请求，切换后会重渲染派生配置并广播重载，
-/// 因此命令行验证的结果与点磁贴完全一致。
 pub fn ipc_theme() -> anyhow::Result<()> {
     let response = transport::send_request(&Request::ToggleTheme)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -342,9 +318,6 @@ pub fn ipc_theme() -> anyhow::Result<()> {
 }
 
 /// 打印电源状态，台式机与笔记本分别显示不同字段。
-///
-/// `yld` 没跑时退回 sysfs 直读：读到的数值与守护完全同源（都走
-/// `yl_core::power::sysfs`），只是没有 logind 上报的盖子状态与外接屏信息。
 pub fn ipc_power() -> anyhow::Result<()> {
     let response = match transport::send_request(&Request::PowerStatus) {
         Ok(response) => response,
@@ -381,9 +354,6 @@ pub fn ipc_power() -> anyhow::Result<()> {
 }
 
 /// 不经守护，直接从 sysfs 组装一份电源状态。
-///
-/// 盖子与外接屏是 logind / niri 才有的信息，这里按「盖子打开、无外接屏」
-/// 处理——不会影响电量与供电来源这两个用户真正关心的字段。
 fn local_power_state() -> anyhow::Result<PowerState> {
     use yl_core::power::sysfs;
     let config = support::load_config()?;
@@ -395,10 +365,6 @@ fn local_power_state() -> anyhow::Result<PowerState> {
 }
 
 /// 打印当前连接的显示器与支持的模式。
-///
-/// 与电源同理：守护没跑就直接问 niri。`niri msg --json outputs` 是
-/// 客户端唯一能拿到模式列表的途径，这条回退让 `yl display list` 在
-/// 只跑 niri 的精简环境里也能用。
 pub fn ipc_outputs() -> anyhow::Result<()> {
     let response = match transport::send_request(&Request::Outputs) {
         Ok(response) => response,
@@ -434,9 +400,6 @@ pub fn ipc_outputs() -> anyhow::Result<()> {
 }
 
 /// 调用 `niri msg --json outputs` 并解析。
-///
-/// niri 不在 PATH 里时给出明确提示，而不是把「命令找不到」这种底层错误
-/// 直接抛给用户。
 fn query_niri_outputs() -> anyhow::Result<Vec<yl_core::display::OutputInfo>> {
     if support::which("niri").is_none() {
         anyhow::bail!(
@@ -469,9 +432,6 @@ fn print_outputs(outputs: &[yl_core::display::OutputInfo]) {
 }
 
 /// 列出系统中已安装的光标主题。
-///
-/// 光标主题由合成器按 `XCURSOR_THEME` 选择，所以这里只负责「有什么可选」，
-/// 具体切换靠写回 `config.toml` 再让 niri 重载。
 pub fn cursor_list() -> anyhow::Result<()> {
     let themes =
         yl_core::cursor::list_themes(&yl_core::cursor::default_roots());
@@ -495,9 +455,6 @@ pub fn cursor_list() -> anyhow::Result<()> {
 }
 
 /// 切换光标主题：校验存在性后写回配置。
-///
-/// 只允许已安装的主题，避免配置里写一个不存在的名字导致光标直接退回默认箭头，
-/// 用户却以为设置生效了。
 pub fn cursor_set(theme: &str) -> anyhow::Result<()> {
     if !yl_core::cursor::is_valid_name(theme) {
         anyhow::bail!("非法的主题名：{theme}");
@@ -536,9 +493,6 @@ pub fn display_list() -> anyhow::Result<()> {
 }
 
 /// 为某个显示器指定模式，写回 `[[display.outputs]]` 对应条目。
-///
-/// 若该显示器还没有配置条目，会在 `display` 段内新建一条，其余键保持默认，
-/// 这样 `yl display set DP-1 2560x1440@165` 一条命令就能让新显示器进入配置。
 pub fn display_set(name: &str, mode: &str) -> anyhow::Result<()> {
     let name = require_output_name(name)?;
     let parsed = yl_core::display::Mode::parse(mode).ok_or_else(|| {
@@ -580,9 +534,6 @@ pub fn display_scale(name: &str, scale: f64) -> anyhow::Result<()> {
 }
 
 /// 校验并规整缩放值：范围 0.5–4.0，保留三位小数。
-///
-/// 三位小数是 niri 的实际精度上限；写更多位只会在渲染出的 KDL 里
-/// 出现浮点尾巴，对用户没有意义。
 fn round_scale(scale: f64) -> Option<f64> {
     if !scale.is_finite() || !(0.5..=4.0).contains(&scale) {
         return None;
@@ -591,9 +542,6 @@ fn round_scale(scale: f64) -> Option<f64> {
 }
 
 /// 设置 HDR：`auto` 交回硬件判断，`on` / `off` 显式指定。
-///
-/// `auto` 是默认值且不写进渲染结果，所以这条命令的语义是「把决定权还给 yl」，
-/// 而不是「关闭 HDR」——后者要用 `off`。
 pub fn display_hdr(name: &str, state: &str) -> anyhow::Result<()> {
     let name = require_output_name(name)?;
     let value = hdr_state_value(state).ok_or_else(|| {
@@ -632,8 +580,7 @@ fn require_output_name(name: &str) -> anyhow::Result<&str> {
 
 /// 写回配置 → 重新渲染派生文件 → 通知守护热重载。
 ///
-/// 三步缺一不可：只写配置的话 niri 与各组件都不会感知；只渲染不重载的话
-/// 运行中的组件仍用旧配色。守护没跑时降级为提示，不算失败。
+/// 三步缺一不可：只写配置的话 niri 与各组件都不会感知，只通知不写配置则重启后状态丢失。
 fn apply_config_patch(
     patch: impl FnOnce(&str) -> String,
 ) -> anyhow::Result<()> {
@@ -730,8 +677,6 @@ fn print_status(status: &Status) {
 }
 
 /// 唤起面板：优先让常驻的 `yl-panel` 显示，否则直接拉起进程。
-///
-/// `anchor` 为 `Some` 时浮层贴着状态栏被点的图标弹出，`None` 交给合成器居中。
 pub fn panel(
     view: Option<String>,
     anchor: Option<yl_ipc::Anchor>,
@@ -780,7 +725,6 @@ pub fn lock() -> anyhow::Result<()> {
 }
 
 /// 打开文件管理器。
-///
 /// 已有实例时通过 IPC 把它唤到前台并跳到目标目录；否则拉起新进程。
 pub fn files(path: Option<String>) -> anyhow::Result<()> {
     if let Some(path) = &path {
@@ -962,9 +906,6 @@ pub fn record(action: &str) -> anyhow::Result<()> {
 }
 
 /// 把 `[wallpaper]` 段里的 `path` 替换为新值，并把来源切成 `file`。
-///
-/// 只写 `path` 是不够的：`source` 还是 `builtin` 时守护会继续按内置风格铺图，
-/// 用户刚选的图片就永远看不到。
 pub fn patch_wallpaper_path(text: &str, new_path: &str) -> String {
     let normalized = new_path.replace('\\', "/");
     let patched =

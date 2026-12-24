@@ -1,14 +1,6 @@
 //! 输入法接线：把合成器转发的 `zwp_text_input_v3` 事件落到 [`Field`] 上。
 //!
-//! 组件侧只剩两件事：
-//!
-//! 1. 每帧算一次光标矩形（[`Field::caret_rect`]），交给 [`TextBinding::bind`]，
-//!    由它负责 enable / 挪光标 / disable；
-//! 2. 收到 [`TextInputEvent`] 时调 [`apply`]，把预编辑、上屏、删除写进输入框。
-//!
-//! 这样每个带输入框的组件都不必自己判「什么时候该向合成器申请文本输入」，
-//! 也不会漏掉「输入框收起来要解绑」这一步——不解绑的话，输入法会以为用户
-//! 还在打字，候选窗一直挂在屏幕上。
+//! 组件侧只剩两件事：把预编辑串交给输入框，并在提交后取走结果。
 
 use yl_ui::field::Field;
 use yl_ui::Rect;
@@ -16,8 +8,8 @@ use yl_wayland::{App, CursorRect, SurfaceId, TextInputEvent};
 
 /// 一次输入法事件对输入框造成的影响。
 ///
-/// 只改预编辑不算文本变化：结果列表、过滤条件都不该跟着重算，否则拼写的
-/// 每一个按键都会把选中项弹回第一行。
+/// 只改预编辑不算文本变化：结果列表与过滤条件都不该跟着重算，
+/// 否则每敲一个拼音列表就要重建一次。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
     /// 输入框没有变化。
@@ -56,9 +48,6 @@ pub fn cursor_rect(rect: Rect) -> CursorRect {
 }
 
 /// 一个表面与输入法的绑定状态。
-///
-/// 组件主循环里存一份，每帧调一次 [`TextBinding::bind`]；表面销毁或输入框
-/// 收起时 [`bind`](TextBinding::bind) 收到 `None` 会自己解绑。
 #[derive(Debug, Default)]
 pub struct TextBinding {
     /// 已经向合成器申请过文本输入的表面。
@@ -69,9 +58,6 @@ pub struct TextBinding {
 
 impl TextBinding {
     /// 让文本输入跟随「当前有没有在编辑」。
-    ///
-    /// 只在状态真正变化时发请求：`enable` 之后每帧重复发一次会让合成器反复
-    /// 重置输入法状态，正在拼写的字会被打断。光标挪位单独走
     /// `set_cursor_rectangle`，代价很小。
     pub fn bind(
         &mut self,

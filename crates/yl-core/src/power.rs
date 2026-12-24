@@ -1,11 +1,5 @@
 //! 电源策略的纯决策层。
-//!
 //! 这里不读 sysfs、不碰 D-Bus、不调 logind，只接收一份「机器能力 + 当前状态」
-//! 的快照，返回「该做什么」。真正的副作用（挂起、锁屏、写背光）由 `yld::power`
-//! 执行。这样台式机与笔记本的分岔可以在任何平台上用单测验证。
-//!
-//! 设计前提：同一份 `config.toml` 要能同时喂给台式机和笔记本，所以默认
-//! `profile = "auto"`，由 [`Capabilities`] 探测结果决定走哪套策略。
 
 use serde::{Deserialize, Serialize};
 
@@ -29,10 +23,9 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
-    /// 探测结果按能力推断机型：有电池或盖子即视为笔记本。
-    ///
-    /// 不看 DMI 型号名，因为「一体机 / NUC / 带 UPS 的台式」这些边界情况
-    /// 型号名判断必然出错，而能力探测是直接的。
+/// 探测结果按能力推断机型：有电池或盖子即视为笔记本。
+///
+/// 不看 DMI 型号名：「一体机 / NUC / 带 UPS 的台式」这些边界情况靠名字判断只会误判。
     pub fn form_factor(&self) -> PowerProfile {
         if self.battery || self.lid {
             PowerProfile::Laptop
@@ -56,9 +49,6 @@ pub struct Snapshot {
 }
 
 /// 对外暴露给 `yl-settings` / `yl-bar` 的完整电源状态。
-///
-/// 与 [`Snapshot`] 的区别：这里带上探测到的硬件能力与「实际生效的策略」，
-/// 界面才能把不适用的开关灰掉（例如台式机上不显示充电上限）。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PowerState {
     pub snapshot: Snapshot,
@@ -103,8 +93,7 @@ pub fn effective_profile(power: &Power, caps: &Capabilities) -> PowerProfile {
 
 /// `yld` 从 logind / sysfs 收到的一次变化。
 ///
-/// 与 [`Snapshot`] 的区别：`PrepareForSleep` 无法从快照推导，只能由
-/// logind 的 `PrepareForSleep` 信号直接注入，所以单独成为一种信号。
+/// 与 [`Snapshot`] 的区别：`PrepareForSleep` 无法从快照推导，只能由信号得知。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Signal {
@@ -121,9 +110,6 @@ pub enum Signal {
 }
 
 /// 比较两份快照，只返回真正变化的部分。
-///
-/// `yld` 每秒轮询 sysfs 会拿到大量重复值，若每次都触发策略就会反复弹通知；
-/// 先过这一层差异，策略只在状态真的变了时才跑。
 pub fn detect(before: Option<&Snapshot>, after: &Snapshot) -> Vec<Signal> {
     let Some(before) = before else {
         return Vec::new();
@@ -153,10 +139,7 @@ pub fn detect(before: Option<&Snapshot>, after: &Snapshot) -> Vec<Signal> {
 }
 
 /// 电量是否刚跌破阈值，只在「越界的那一刻」返回动作。
-///
-/// 与 [`decide_battery`] 的区别：后者是幂等的（只要还在低电量就返回），
 /// 适合渲染状态；本函数用于触发通知，必须防重复，所以只在跨越阈值时返回。
-/// 若一步从 20% 掉到 3%，只返回极低电量动作，不会先弹一次低电量。
 pub fn entering_thresholds(
     power: &Power,
     before: Option<&Snapshot>,
@@ -200,10 +183,8 @@ pub enum Decision {
 
 /// 合盖该做什么。
 ///
-/// `Auto` 的规则（对齐主流笔记本的实际体验）：
-/// - 接电 + 有外接显示器 → 不挂起（把笔记本当台式主机用，这是最常见的桌面替代场景）；
-/// - 接电但没外接显示器 → 锁屏不挂起（合盖后可能还要用，直接睡会打断编译等长任务）；
-/// - 用电池 → 挂起（省电是第一优先级）。
+/// 自动模式下：用电池则挂起；接电则只锁屏不挂起——合盖后可能还要用，
+/// 直接睡会打断编译这类长任务；接了外接显示器则什么都不做。
 pub fn decide_lid(
     power: &Power,
     caps: &Capabilities,
@@ -250,10 +231,6 @@ pub fn decide_battery(power: &Power, snap: &Snapshot) -> Decision {
 }
 
 /// 空闲超时是否允许挂起。
-///
-/// 台式机默认不允许：`[idle].suspend_after` 即使被填上也不生效，避免
-/// 「照抄笔记本配置后台式机莫名睡过去」。要允许就把 `desktop_allow_suspend`
-/// 打开。
 pub fn suspend_allowed(power: &Power, caps: &Capabilities) -> bool {
     match power.profile {
         PowerProfile::Laptop => true,
@@ -266,8 +243,6 @@ pub fn suspend_allowed(power: &Power, caps: &Capabilities) -> bool {
 }
 
 /// 电池模式下把空闲时长按比例缩短，返回实际生效的秒数。
-///
-/// 只有按笔记本策略运行的机器才缩短：台式机即使接了 UPS 上报电池，
 /// 也不该因为「电池模式」把空闲超时砍半。
 pub fn effective_idle(
     seconds: u32,
@@ -297,9 +272,7 @@ pub fn charge_limit_supported(power: &Power, caps: &Capabilities) -> bool {
 
 /// sysfs 读取层：只负责把文件内容变成结构体。
 ///
-/// 放在 `yl-core` 而不是 `yld` 的原因是 `yl-bar` 也要显示电量：两处各自
-/// 解析一遍迟早会不一致（例如一处把 `Full` 当充电、另一处不当），所以
-/// 统一到这里。真正的副作用只有读文件，路径可注入，便于测试。
+/// 放在 `yl-core` 而不是 `yld` 的原因是 `yl-bar` 也要显示电量：两处各自实现会出现两套解析口径。
 pub mod sysfs {
     use super::{Capabilities, Snapshot};
     use std::path::{Path, PathBuf};
@@ -346,10 +319,9 @@ pub mod sysfs {
         pub status: ChargeStatus,
     }
 
-    /// 从 `capacity` 与 `status` 两个文件的内容解析一块电池。
-    ///
-    /// `capacity` 不可解析时返回 `None`：宁可当没有这块电池，也不要显示
-    /// 一个 0% 的假电量去触发关机策略。
+/// 从 `capacity` 与 `status` 两个文件的内容解析一块电池。
+///
+/// `capacity` 不可解析时返回 `None`：宁愿当没有这块电池，也不要显示一个错的电量。
     pub fn parse_battery(
         name: &str,
         capacity: &str,
@@ -364,9 +336,6 @@ pub mod sysfs {
     }
 
     /// 把多块电池与 AC 状态合成一份快照。
-    ///
-    /// 多电池机型（部分 ThinkPad）按算术平均：两块 50% 与 100% 得 75%，
-    /// 比取最低值更接近真实可用时长。
     pub fn summarize(
         batteries: &[Battery],
         ac_online: Option<bool>,
@@ -385,7 +354,7 @@ pub mod sysfs {
         Snapshot {
             on_battery: match ac_online {
                 Some(online) => !online,
-                // AC 状态未知但有电池时按「用电池」处理：宁可保守省电，
+                // AC 状态未知但有电池时按「用电池」处理：宁愿保守省电，
                 // 也不要在真的掉电时还开着高性能模式。
                 None => !batteries.is_empty(),
             },

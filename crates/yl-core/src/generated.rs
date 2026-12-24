@@ -1,10 +1,5 @@
 //! `generated/` 派生文件的读取契约。
-//!
-//! `render/*` 负责「写」，本模块负责「读」。两边共用同一套字段名，任何一侧
-//! 改动字段都会让另一侧的往返测试失败，从而避免契约悄悄漂移。
-//!
-//! 这里只放数据结构，不碰文件系统；真正读盘由上层组件调用
-//! [`crate::paths::generated_dir`] 后自行 `toml::from_str`。
+//! `render/*` 负责「写」，本模块负责「读」。
 
 use serde::{Deserialize, Serialize};
 
@@ -127,50 +122,32 @@ impl BarFile {
         self.position == "right"
     }
 
-    /// layer-shell 的 exclusive zone 能表达的整数预留高度。
-    ///
-    /// 边距收小数（1.5px），而预留只能报整数，因此向上取整：宁可让工作区
-    /// 多让开半像素，也不能让窗口压到栏上。
+/// layer-shell 的 exclusive zone 能表达的整数预留高度。
+///
+/// 边距收小数（1.5px），而预留只能报整数，因此向上取整：宁可让工作区多缩 1px，
+/// 也不能让窗口压到表面。
     pub fn reserved_height(&self) -> u32 {
         self.height + self.margin_top.ceil() as u32
     }
 
     /// 工作区边缘的目标位置：栏到屏幕边缘一档，窗口到栏另一档。
-    ///
-    /// 栏与屏幕边缘的间距是 `margin_top`，窗口与栏的间距是 `window_gap`，
-    /// 因此从屏幕边缘算到窗口的总距离是「边距 + 厚度 + 窗口间距」。niri 的
-    /// struts 按它把工作区收回来，窗口才不会离栏空出一道 `gaps`。
     pub fn content_top(&self) -> f64 {
         self.height as f64 + self.margin_top + self.window_gap
     }
 
     /// 浮层本体上缘距屏幕顶缘的距离（像素），与栏之间的留白是 `window_gap`。
-    ///
-    /// 浮层与窗口顶缘对齐，弹出时离栏的距离和应用窗口一致。layer-shell 的
-    /// 边距只收整数，这里就近取整：浮层自己还有一圈阴影留白，半像素的差
-    /// 落在透明区域里，看不出来。
     pub fn panel_top(&self) -> i32 {
         self.content_top().round() as i32
     }
 
     /// 栏的 exclusive zone 把可用区切掉的那一圈厚度。
-    ///
-    /// 合成器按「表面外缘 + 厚度 + 同一侧边距」把这一圈从可用区里切走，再
-    /// 让别的 layer 从切口开始按自己的边距往里摆。别的浮层若把屏幕坐标直接
-    /// 当边距，就会整体多缩进这一圈：状态栏设了 3px 间距，浮层却像隔了
-    /// 三十几像素。实测顶栏 `margin_top = 2`、厚 30 时切口在 34，改成 22 后
-    /// 在 74，两处都等于 `2 × 边距 + 厚度`。
-    ///
-    /// 竖条同理，切的是左右那一侧，厚度换成栏宽。
     pub fn usable_inset(&self) -> i32 {
         self.surface_thickness() as i32 + self.layer_margin() * 2
     }
 
-    /// 表面厚度：可见厚度加上为小数边距让出的那 1px。
-    ///
-    /// layer-shell 的边距只收整数，1.5px 只能拆成「整数边距 + 表面内部
-    /// 半像素留白」。表面因此比可见内容高 1px，多出来的透明部分在另一端，
-    /// 由绘制层按 `margin_top` 的小数部分内缩。
+/// 表面厚度：可见厚度加上为小数边距让出的那 1px。
+///
+/// layer-shell 的边距只收整数，1.5px 只能拆成「整数边距 + 表面内部补足」两部分。
     pub fn surface_thickness(&self) -> u32 {
         self.height + u32::from(self.margin_top.fract() > 0.0)
     }

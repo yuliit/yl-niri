@@ -89,9 +89,6 @@ pub struct Scene<'a> {
 }
 
 /// 拖动浮标的绘制输入：指针位置与「拖了几项」。
-///
-/// 拖动本身由合成器与事件层完成，绘制层只负责在指针旁边挂一个小卡片，
-/// 让用户确认自己拖的是哪一批条目。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DragView {
     /// 指针位置，窗口坐标。
@@ -127,9 +124,6 @@ pub struct MenuItemView {
 }
 
 /// 绘制时算出的、事件层需要复用的几何。
-///
-/// 面包屑的落点依赖实测文字宽度，只有绘制层知道每一段多宽；事件层拿这份
-/// 结果做命中测试，「画在哪」与「点到哪」因此永远是同一份数据。
 #[derive(Clone, Debug, Default)]
 pub struct Geometry {
     pub crumbs: Vec<layout::Crumb>,
@@ -147,9 +141,6 @@ pub struct Thumb {
 }
 
 /// 当前目录的缩略图缓存。
-///
-/// 目录切换时整批重建：只解 PNG、体积在 `limit` 以内、最多 `THUMB_LIMIT`
-/// 张，长边超过 `max_px` 时先按最近邻缩小再上屏，避免把 4K 原图塞进画布。
 #[derive(Default)]
 pub struct ThumbCache {
     items: HashMap<PathBuf, Option<Thumb>>,
@@ -180,7 +171,7 @@ impl ThumbCache {
             if budget == 0 {
                 break;
             }
-            // 只认 PNG：解码器零依赖，其他格式宁可退回图标也不引第三方库。
+            // 只认 PNG：解码器零依赖，其他格式宁愿退回图标也不引第三方库。
             if entry.kind != EntryKind::Image || entry.ext != "png" {
                 continue;
             }
@@ -338,7 +329,7 @@ fn draw_toolbar(
         field.h,
     );
     // 三点按钮是搜索框的一部分：贴在框内右端，悬停时在框里浮出一枚圆形底，
-    // 展开的菜单就是它自己的动作清单。
+    // 展开的菜单即它自己的动作清单。
     let menu_feedback = Button::SearchMenu
         .index()
         .map(|index| scene.buttons.get(index))
@@ -354,7 +345,7 @@ fn draw_toolbar(
         false => t.on_surface_variant,
     };
     icon::more_vertical(canvas, menu_content, menu_color);
-    // 没在输入、也没有过滤词时，搜索框就是地址栏：里面直接铺当前路径的
+    // 没在输入、也没有过滤词时，搜索框即地址栏：里面直接铺当前路径的
     // 面包屑，点任意一级就能跳回去。一旦聚焦或敲了字，路径让位给输入态。
     let (crumbs, caret) = if !scene.focus_search && nav.filter.is_empty() {
         (draw_crumbs(canvas, text, scene), None)
@@ -399,9 +390,6 @@ fn draw_toolbar(
 }
 
 /// 视图切换：列表 / 网格两个等分格，选中块随切换在格间滑过去。
-///
-/// 轨道与选中块都来自分段控件原语，播放器的标签栏、任务管理器的过滤器
-/// 用的也是这一份，整桌面的互斥控件因此手感一致。
 fn draw_view_toggle(canvas: &mut Canvas, scene: &Scene) {
     let t = scene.tokens;
     let layout = &scene.layout;
@@ -448,9 +436,6 @@ fn draw_view_toggle(canvas: &mut Canvas, scene: &Scene) {
 }
 
 /// 工具栏对应的外壳几何：内边距、关闭按钮、标题右边界都与 `layout` 对齐。
-///
-/// 图标从 `PAD` 起画，标题紧接其后，整段宽度落在 [`layout::TITLE_SLOT`] 之内；
-/// 右侧四个操作按钮通过 `right_inset` 让出位置，标题不会压到按钮上。
 fn toolbar_chrome(layout: &Layout, scale: &TypeScale) -> Chrome {
     let right = layout.close.x - layout::CHROME_PAD;
     let right_inset = (right - layout.sort_menu.x + layout::GAP).max(0.0);
@@ -484,9 +469,6 @@ fn nav_button(
 }
 
 /// 搜索框里的面包屑：每一级目录都能一键跳回去。
-///
-/// 宽度按实测文字算，放不下时从中间省略，根与最后几级始终保留：
-/// 深层目录里真正有信息量的是「我在哪」和「我从哪来」这两头。
 fn draw_crumbs(
     canvas: &mut Canvas,
     text: &mut TextEngine,
@@ -545,9 +527,6 @@ fn draw_crumbs(
 }
 
 /// 标签栏：压在右边内容列顶部的纸片，每个打开的目录一张。
-///
-/// 当前标签用更亮的容器色浮起来，其余标签只有文字；标签宽度依赖实测
-/// 文字，所以矩形在这里算出来，再交回事件层做命中测试。
 fn draw_tabs(
     canvas: &mut Canvas,
     text: &mut TextEngine,
@@ -615,7 +594,7 @@ fn draw_tabs(
         text.draw_ellipsized(canvas, &labels[index], label_rect, size, fg);
 
         // 关闭键平时退一档，当前标签上的与文字同亮，免得一栏全是叉号抢眼。
-        // 标签窄到放不下关闭键时干脆不画，画出来只是一团糊。
+        // 标签窄到放不下关闭键时直接不画，画出来只是一团糊。
         if close.w > 0.0 {
             let feedback = scene.tab_close_fb.get(index);
             let lift = feedback.hover.max(feedback.press);
@@ -721,9 +700,6 @@ fn draw_sidebar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 }
 
 /// 列头：名称 / 大小 / 修改时间三列，点一下按该列排序。
-///
-/// 列头与行共用 [`layout::columns`] 的 x 坐标，视觉上的分栏和点击落点
-/// 是同一份数据，因此永远不会出现「字在左、点在右」。
 fn draw_header(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     if matches!(scene.view, FilesView::Grid) {
         return;
@@ -952,9 +928,6 @@ fn draw_list(
 }
 
 /// 多选时给「焦点行」补一圈细描边。
-///
-/// 高亮块回答「哪些被选中」，描边回答「键盘现在落在哪一行」。单选时两者
-/// 重合，不画描边，免得同一处叠两层视觉重量。
 fn draw_focus_ring(canvas: &mut Canvas, rect: Rect, scene: &Scene) {
     canvas.stroke_rounded_rect(
         rect.shrink(1.0),
@@ -1081,10 +1054,6 @@ fn draw_entry_icon(
 }
 
 /// 画缩略图：底板 + 按比例内嵌的位图 + 一圈细描边。
-///
-/// 底板让图片与行底、格子底拉开层次；图片按原始长宽比塞进方框，
-/// 不拉伸、不裁切，照片和截图都不会变形。圆角与全桌面同一条曲线，
-/// 按缩略图自身宽高算出，和它所在的列表行、网格格同一种拐角。
 fn draw_thumb(canvas: &mut Canvas, thumb: &Thumb, area: Rect, tokens: &Tokens) {
     let radii = radius_all(widget::radius_rect(area));
     canvas.fill_rounded_rect(area, radii, tokens.surface_highest);
@@ -1172,8 +1141,6 @@ fn draw_status(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 }
 
 /// 拖动浮标：贴在指针右下角的小卡片，写「正在拖几项」。
-///
-/// 卡片贴着指针走，所以每帧重新定位；越出窗口时向内收，不让它被裁掉半截。
 fn draw_drag(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let Some(ref drag) = scene.drag else {
         return;
@@ -1199,9 +1166,6 @@ fn draw_drag(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 }
 
 /// 右键菜单：投影 + 卡片 + 若干可点项。
-///
-/// 菜单画在窗口内部，是同一张画布上的浮层，因此不需要额外的子表面，
-/// 也就不必处理焦点转移与点击穿透。
 fn draw_menu(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let Some(ref view) = scene.menu else {
         return;
@@ -1210,7 +1174,7 @@ fn draw_menu(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let shape = scene.shape;
     let geometry = view.geometry;
     // 抽屉：整块沿 y 轴平移，超出去的那些像素被卡片自身裁掉，看到的
-    // 就是从按钮那一侧被拉开的过程，而不是原地淡入。
+    // 即从按钮那一侧被拉开的过程，而不是原地淡入。
     let shift = drawer_shift(geometry.card.h, view.progress);
     let previous_clip = canvas.clip();
     canvas.set_clip(Some(previous_clip.intersect(geometry.card)));
@@ -1287,9 +1251,6 @@ pub fn sort_slot(hit: layout::SortHit) -> usize {
 }
 
 /// 排序菜单：投影 + 卡片 + 图标大小一行 + 分割线 + 六档排序。
-///
-/// 排序是「就地生效」的菜单：点完不收起，加减图标大小也能连点，
-/// 结果直接反映在底下的列表上，因此不需要确认步骤。
 fn draw_sort_menu(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let Some(ref view) = scene.sort_menu else {
         return;
@@ -1411,8 +1372,6 @@ fn sort_step(
 }
 
 /// 确认框：遮罩 + 卡片 + 输入框 + 两个按钮。
-///
-/// 遮罩把焦点收拢到框上，点击卡片外的区域由事件层处理成取消。
 fn draw_dialog(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let Some(prompt) = scene.prompt else {
         return;

@@ -292,9 +292,6 @@ impl Grid {
     }
 
     /// 丢掉全部回滚历史，屏幕内容原样保留。
-    ///
-    /// 屏幕上的行不搬进历史：清历史的意图是「把这些旧输出扔掉」，把当前
-    /// 可见的几行又塞进历史，等于清完还剩一屏。
     pub fn clear_scrollback(&mut self) {
         self.scrollback.clear();
     }
@@ -309,8 +306,6 @@ impl Grid {
     }
 
     /// 视图第 `display_row` 行对应哪一段格子。
-    ///
-    /// `scroll` 表示向上滚进历史的行数：0 时视图底端贴着光标行，越大越靠历史。
     pub fn display_line(
         &self,
         display_row: usize,
@@ -789,9 +784,6 @@ impl Grid {
 }
 
 /// 把一块格子重排成新尺寸，多出来的顶部整行推进回滚缓冲。
-///
-/// 缩小高度时先剪掉光标行以下的尾部空行，再从顶部推进历史。真实终端
-/// （alacritty、xterm）也是这个顺序：屏幕没写满时缩小窗口只收掉多余的
 /// 空白，不会把上面已有内容挤进历史——否则新开的终端一拆分就只剩滚动条。
 #[allow(clippy::too_many_arguments)]
 fn reflow(

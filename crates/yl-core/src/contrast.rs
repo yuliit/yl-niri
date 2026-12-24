@@ -1,7 +1,7 @@
 //! WCAG 2.1 对比度校验。
 //!
-//! 色板生成后，所有「前景 / 背景」配对都会过一遍 `ensure_contrast`，不足
-//! 4.5:1 时沿亮度轴逐步逼近，保证文字在任意壁纸下都清晰可读。
+//! 色板生成后所有前景 / 背景配对都经 `ensure_contrast`：不足 4.5:1 时沿亮度轴逼近，
+//! 保证文字在任意壁纸下清晰可读。
 
 use crate::color::Rgb;
 
@@ -21,10 +21,7 @@ pub fn meets(a: Rgb, b: Rgb, min: f64) -> bool {
     contrast_ratio(a, b) >= min
 }
 
-/// 保证 `fg` 在 `bg` 上达到 `min` 对比度。
-///
-/// 策略与 GAMUT 一致：先原样尝试，再回退到纯白/近黑，最后沿亮度轴以 0.04
-/// 为步长做 24 次逼近。返回最终可用的前景色。
+/// 保证 `fg` 在 `bg` 上达到 `min` 对比度：先试黑 / 白极值，仍不足再沿亮度轴逐步逼近。
 pub fn ensure_contrast(bg: Rgb, fg: Rgb, min: f64) -> Rgb {
     if meets(bg, fg, min) {
         return fg;

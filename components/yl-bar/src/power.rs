@@ -13,9 +13,6 @@ pub struct Battery {
 }
 
 /// 读电池状态，没有电池（台式机）返回 `None`。
-///
-/// 多电池机型由 `summarize` 取平均，和 `yld` 用的是同一份逻辑，
-/// 避免状态栏与电源策略对「当前电量」各说各话。
 pub fn read() -> Option<Battery> {
     let batteries = sysfs::scan_batteries();
     if batteries.is_empty() {

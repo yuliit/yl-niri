@@ -69,9 +69,6 @@ fn head_slot(hit: &Hit) -> Option<usize> {
 }
 
 /// 展开中的多选行菜单。
-///
-/// 只存「哪一行、选中第几项」，几何由绘制层按当前滚动位置现算，
-/// 因此窗口缩放或行滚动时菜单会跟着控件走，不需要额外同步。
 struct ChoiceMenu {
     /// 展开菜单的设置行下标。
     row: usize,
@@ -100,9 +97,6 @@ struct SettingsApp {
     /// 上一帧画出的搜索框光标位置：输入法要拿它贴住正在拼写的字。
     search_caret: Option<Rect>,
     /// 搜索框光标：锚点定相位，`caret_on` 是这一帧的相位快照。
-    ///
-    /// 相位由「距锚点多久」直接算，不靠每帧累加：等待间隔被空闲上限截断
-    /// 时，累加式相位会越走越慢，最后停在同一侧不闪。
     caret_anchor: Instant,
     caret_on: bool,
     /// 导航栏实际显示的行：空搜索时是「分组头 + 页项」，搜索时是平铺的命中项。
@@ -110,9 +104,6 @@ struct SettingsApp {
     /// 一级分组的展开状态，按 `NAV_GROUPS` 的下标索引。
     expanded: Vec<bool>,
     /// 每个一级分组一条抽屉：布尔状态只决定「往哪走」，行高走这条弹簧。
-    ///
-    /// 点下分组头之后，整组像抽屉一样平滑推回去 / 拉出来，而不是整列一步
-    /// 跳变；行程就是整组的高度，进度 `0` 时整组收没了。
     nav_open: Vec<DrawerTransition>,
     /// 侧栏头部的悬停 / 按下：0 头像、1 搜索框。
     head: FeedbackSet,
@@ -121,9 +112,6 @@ struct SettingsApp {
     /// Shift 是否按下：可打印字符要靠它换算大小写与符号。
     shift: bool,
     /// 其余修饰键是否按住：捕获快捷键时要把它们拼进组合键。
-    ///
-    /// 与 `shift` 一样由主循环按 evdev 按下 / 松开事件维护，松手即清零，
-    /// 因此不会出现「上一次的组合键残留到下一次捕获」。
     ctrl: bool,
     alt: bool,
     sup: bool,
@@ -140,9 +128,6 @@ struct SettingsApp {
     press_tile: Option<usize>,
     press_close: bool,
     /// 正在拖动的滑块行；`None` 表示没在拖动。
-    ///
-    /// 拖动期间只改内存里的值、松手才落盘：滑块一秒能走几十个像素，每一步
-    /// 都写配置并通知守护进程重渲染，等于把磁盘和 CPU 一起拖垮。
     drag_row: Option<usize>,
     /// 四组控件的悬停 / 按下进度，驱动平滑过渡。
     pages: FeedbackSet,
@@ -314,8 +299,6 @@ impl SettingsApp {
     }
 
     /// 把抽屉的当前进度写回导航行：页项行高与高亮块都按它连续缩放。
-    ///
-    /// 搜索结果是一列平铺的页项，没有可折叠的分组，因此跳过。
     fn apply_nav_reveal(&mut self) {
         if !self.search.trim().is_empty() {
             return;
@@ -335,11 +318,10 @@ impl SettingsApp {
         self.nav_scroll = self.nav_scroll.clamp(0.0, max);
     }
 
-    /// 行里记的展开进度是否已经和抽屉对不上。
-    ///
-    /// 弹簧停稳的那一帧会把进度直接吸到目标，但 `sync` 此时返回的是
-    /// 「没有动画了」，只看返回值的调用方会漏掉这次变化。这里逐行比对，
-    /// 收尾那一帧才能把行高写回成整整齐齐的 0 或 1。
+/// 行里记的展开进度是否已经和抽屉对不上。
+///
+/// 弹簧停稳的那一帧会把进度直接吸到目标，而 `sync` 此时返回的仍是未收敛的值，
+/// 两者会短暂不一致，需要再同步一次。
     fn nav_reveal_stale(&self) -> bool {
         self.nav.iter().any(|entry| {
             if entry.page.is_none() {
@@ -354,9 +336,6 @@ impl SettingsApp {
     }
 
     /// 抽屉进度直接落到布尔状态上。
-    ///
-    /// 首次打开、重载配置时行下标换了含义，沿用旧进度会看到整列从别的位置
-    /// 滑过来，属于纯粹的视觉噪音。
     fn reset_nav_open(&mut self) {
         for (drawer, open) in self.nav_open.iter_mut().zip(&self.expanded) {
             if *open {
@@ -370,9 +349,6 @@ impl SettingsApp {
     }
 
     /// 当前页在页项里的位置（分组头不占位）。
-    ///
-    /// 折叠的分组也照样占位（只是行高收成 0），因此这里始终能给出槽位：
-    /// 高亮块因此可以跟着那一行原地收缩，而不是跳到别的行上去。
     fn nav_slot(&self) -> Option<usize> {
         self.nav
             .iter()
@@ -387,19 +363,11 @@ impl SettingsApp {
     }
 
     /// 结构变化后把高亮块直接落到目标槽位。
-    ///
-    /// 改搜索词会让整列在「分组 + 页项」与「平铺命中项」之间换形，槽位下标
-    /// 随之整体跳变；此时若还按弹簧滑动，高亮块会从旧槽位一路滑过别的行再
-    /// 落到新位置，看起来像是「选错了页」。结构变化本来就没有可插值的起点，
-    /// 直接落位更符合直觉。折叠分组不算结构变化：行序不变，只有行高在变。
     fn snap_nav_pill(&mut self) {
         self.nav_pill.snap_to(self.nav_pill_target());
     }
 
     /// 展开 / 收起一级分组。
-    ///
-    /// 这里只翻转布尔目标，行高交给抽屉的弹簧：点下分组头的同一帧整组开始
-    /// 收缩，而不是整列一步跳到新布局。
     fn toggle_group(&mut self, group: usize) {
         let Some(open) = self.expanded.get(group).copied() else {
             return;
@@ -471,9 +439,6 @@ impl SettingsApp {
     }
 
     /// 当前壁纸来自本地图片时的路径；内置风格时返回 `None`。
-    ///
-    /// 画廊只为内置风格留格子，来源是文件时一张都不会高亮，绘制层据此
-    /// 在标题行右侧补一句说明。
     fn current_file(&self, text: &str) -> Option<String> {
         let page = &PAGES[self.page];
         if page.id != "wallpaper" {
@@ -655,7 +620,7 @@ impl SettingsApp {
         };
         let text = read_config();
         let mut updated = model::apply(&text, def, &value);
-        // 改内置风格等于声明「用内置壁纸」：不顺手切回来，旧图片会一直压着它。
+        // 改内置风格等于声明「用内置壁纸」：不顺带切回来，旧图片会一直压着它。
         if def.section == "wallpaper" && def.key == "generate" {
             updated = yl_core::toml_patch::set_str(
                 &updated,
@@ -763,8 +728,6 @@ impl SettingsApp {
     }
 
     /// 「用户」页的账户卡片；其它页返回 `None`。
-    ///
-    /// 头像来源与 [`Account`] 完全一致，绘制层只拿到借用，不做任何解码。
     fn user_view(&self) -> Option<paint::UserView<'_>> {
         if PAGES[self.page].id != "user" {
             return None;
@@ -932,10 +895,6 @@ impl SettingsApp {
     }
 
     /// 用合成器下发的修饰键掩码同步状态。
-    ///
-    /// 焦点切换时合成器会丢掉按键的「松开」事件，只靠按键事件跟踪会留下
-    /// 幽灵 Shift，捕获出来的组合键就会凭空多出一项。掩码是 xkb 的修饰键
-    /// 状态：bit0 Shift、bit2 Ctrl、bit3 Alt(Mod1)、bit6 Super(Mod4)。
     fn on_modifiers(&mut self, depressed: u32) -> bool {
         self.shift = depressed & (1 << 0) != 0;
         self.ctrl = depressed & (1 << 2) != 0;
@@ -1130,9 +1089,6 @@ impl SettingsApp {
     }
 
     /// 指针是否落在可拖动的页头空白处。
-    ///
-    /// 弹窗（选择器 / 下拉菜单）打开时它们铺在页头之上，此时不拖动，
-    /// 免得点弹窗空白处把窗口拖走。
     fn drag_handle(&self, x: f64, y: f64) -> bool {
         self.picker.is_none()
             && !self.menu_interactive()
@@ -1213,9 +1169,6 @@ impl SettingsApp {
     }
 
     /// 光标相位从「亮」重新计时。
-    ///
-    /// 聚焦、敲键之后光标要立刻出现：相位继续沿用旧锚点的话，最坏要等
-    /// 一秒才亮，看起来像没响应。
     fn restart_caret(&mut self) {
         self.caret_anchor = Instant::now();
         self.caret_on = true;
@@ -1235,8 +1188,6 @@ impl SettingsApp {
     }
 
     /// 静止时的唤醒上限：搜索框聚焦就掐在光标翻转点上醒一次。
-    ///
-    /// 不把整窗抬到 60fps：光标一秒才翻一次，中间那些帧画出来完全一样。
     fn idle_wait(&self, now: Instant) -> u32 {
         if !self.focus_search {
             return pace::IDLE_WAIT_MS;
@@ -1353,9 +1304,6 @@ impl SettingsApp {
     }
 
     /// 让开关进度立刻落到当前页的真实取值。
-    ///
-    /// 首次打开、换页、重载配置时行下标换了含义，沿用旧进度会看到滑块
-    /// 从上一个页面的状态滑过来，属于纯粹的视觉噪音。
     fn reset_switches(&mut self) {
         let mut targets = std::mem::take(&mut self.switch_targets);
         targets.clear();
@@ -1367,8 +1315,6 @@ impl SettingsApp {
     }
 
     /// 当前页每行的开关目标值：开关行取 0/1，其余行恒为 0。
-    ///
-    /// 所有行都占一个槽位，绘制层就能直接用行下标取进度，不必再维护一份映射。
     fn switch_targets(&self) -> Vec<f32> {
         let page = &PAGES[self.page];
         let mut targets = Vec::with_capacity(page.rows.len());
@@ -1558,7 +1504,7 @@ impl SettingsApp {
         if self.picker.is_some() {
             return self.scroll_picker(value);
         }
-        // 菜单贴着控件展开，滚动会把两者拉开，干脆先收起菜单。
+        // 菜单贴着控件展开，滚动会把两者拉开，直接先收起菜单。
         if self.menu_interactive() {
             self.close_choice_menu();
             return true;
@@ -1637,7 +1583,6 @@ impl SettingsApp {
     }
 
     /// 菜单是否正在接受交互。
-    ///
     /// 退场期间菜单仍然存在（要画动画），但它已经不该再响应悬停与点击。
     fn menu_interactive(&self) -> bool {
         self.menu.as_ref().is_some_and(|menu| menu.drawer.is_open())
@@ -1659,8 +1604,6 @@ impl SettingsApp {
     }
 
     /// 选中菜单第 `index` 项：先收起菜单再写回配置。
-    ///
-    /// 写回会触发 `refresh` 重读整页，先收菜单可以避免重读后菜单还挂在旧行上。
     fn choose_menu_entry(&mut self, index: usize) -> bool {
         let Some(menu) = self.menu.as_ref() else {
             return false;
@@ -1976,9 +1919,6 @@ impl SettingsApp {
     }
 
     /// 卸载应用页第 `row` 项。
-    ///
-    /// 只删除用户数据目录里的 `.desktop`；系统条目归包管理器管，删文件只会
-    /// 让菜单里少一项而程序还装着，因此只提示不动作。
     fn uninstall(&mut self, row: usize) -> bool {
         let Some(entry) = self.apps.get(row) else {
             return false;
@@ -2009,7 +1949,7 @@ pub fn run() -> ExitCode {
     let listener = Listener::spawn(Component::Settings);
     // 标准路径上已经有实例在监听：这次只是「又开了一个窗口」。设置窗口读写
     // 同一份 `config.toml`，两块窗口同时开着时一边改了另一边不会跟着刷新，
-    // 用户看到的就是「改完没生效」。把这次的页转交过去然后退出，只留一个。
+    // 用户看到的即「改完没生效」。把这次的页转交过去然后退出，只留一个。
     if !listener.listening() && forward_to_resident(page.as_deref()) {
         return ExitCode::SUCCESS;
     }
@@ -2031,9 +1971,8 @@ pub fn run() -> ExitCode {
 
 /// 把这次启动的页转交给已经在跑的实例；返回是否交接成功。
 ///
-/// 转交是单向的：本进程接下来就退出，没有理由再等一份用不到的应答。
-/// 失败说明对端其实连不上（例如 socket 权限不对），这时不能什么都不显示，
-/// 还是自己开一个窗口，至少点得开。
+/// 失败说明对端事实上连不上（例如 socket 权限不对），这时不能什么都不显示，
+/// 必须退回本地新开一个实例。
 fn forward_to_resident(page: Option<&str>) -> bool {
     let request = ComponentRequest::Show {
         view: page.unwrap_or_default().to_string(),
@@ -2139,7 +2078,7 @@ impl WindowState for SettingsApp {
     fn paint(&mut self, canvas: &mut Canvas, text: &mut TextEngine) {
         let scene = self.scene();
         paint::draw(canvas, text, &scene);
-        // 光标位置只有绘制时才知道（要量字宽），这里顺手记下来，输入法绑定
+        // 光标位置只有绘制时才知道（要量字宽），这里顺带记下来，输入法绑定
         // 每帧读它去贴候选窗。
         let caret = match self.focus_search {
             true => Some(self.search.caret_rect(
@@ -2246,9 +2185,6 @@ fn corner_coverage(
 }
 
 /// 列出 `dir` 里可以点的东西：先文件夹，后 PNG 图片，各自按名字排序。
-///
-/// 文件夹排在前面是为了「逐级往下找」时不至于翻过一堆图片才看到目录；
-/// 隐藏项直接略过，配置目录与缓存目录混进来只会让列表变噪音。
 fn picker_entries(dir: &Path) -> Vec<PickerEntry> {
     let Ok(read) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -2299,9 +2235,6 @@ fn write_config(text: &str) -> std::io::Result<()> {
 }
 
 /// 启动子进程并交给独立线程 `wait`，返回是否启动成功。
-///
-/// 启动的应用窗口由用户关闭，进程退出时如果不回收就会在进程表里留下
-/// `<defunct>`；设置窗口可能长期开着，攒多了会占满 PID 表。
 fn spawn_reaped(command: &mut std::process::Command) -> bool {
     match command.spawn() {
         Ok(mut child) => {
@@ -2315,10 +2248,6 @@ fn spawn_reaped(command: &mut std::process::Command) -> bool {
 }
 
 /// 让运行中的 Dock 立刻跟上 `bar.dock`。
-///
-/// 关掉时 `yld` 的重载广播本身会让 Dock 自己退出，这里再补一次 `Quit`，
-/// 是为了 `yld` 没在跑的时候也能马上收走；打开时若 Dock 不在就拉起来，
-/// 不必等下一次登录。
 fn sync_dock() -> Option<String> {
     if matches!(load_config().bar.dock, DockMode::Hidden) {
         let _ = transport::send_component_now(
@@ -2352,9 +2281,6 @@ fn sync_dock() -> Option<String> {
 }
 
 /// 让 `yld` 重新渲染派生配置并广播给所有组件。
-///
-/// 守护没在跑时退回到本地渲染：派生文件不更新的话，设置里改了档位，
-/// 状态栏与抽屉读到的还是旧配置，看起来就是「改了没反应」。
 fn notify_daemon() {
     match transport::send_request(&Request::Reload) {
         Ok(Response::Ok { .. }) => {}
@@ -2377,9 +2303,6 @@ fn notify_daemon() {
 }
 
 /// 没有守护时自己重渲染一遍派生文件。
-///
-/// 色板走与组件相同的 [`palette_from`]：它读 `yld` 落下的壁纸采样，
-/// 因此这里算出的颜色和守护在跑时一致，不会切档时跳色。
 fn render_derived() -> std::io::Result<()> {
     let mut config = load_config();
     yl_core::render::resolve_key_mode(&mut config);
@@ -2924,7 +2847,7 @@ mod tests {
             app.sync_feedback(now);
             heights.push(layout::nav_total(&app.nav));
         }
-        // 高度必须单调变小，且中途真的停在 0 与满高之间：这就是抽屉的
+        // 高度必须单调变小，且中途真的停在 0 与满高之间：这即抽屉的
         // 平滑收起，而不是硬切。
         assert!(
             heights.windows(2).all(|pair| pair[1] <= pair[0]),

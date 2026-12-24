@@ -1,13 +1,6 @@
 //! Material 3 色阶调色板（tonal palette）。
 //!
-//! 这是 Material You / Material Theme Builder 里「一组种子色展开成 0–100 的
-//! 13 级色阶」的那套调色板。每个色阶叫一个 tone：0 为黑、100 为白，tone 的
-//! 数值就是 CIE L* 明度，因此不同色相的同号 tone 看起来「一样亮」，这正是
-//! 调色板能直接选色、且任意前景/背景组合对比度稳定的原因。
-//!
-//! 本模块只做数学，不读文件、不碰 GUI：把 tone 换算成相对亮度，再用二分法
-//! 求出满足该亮度的 HSL 明度。色相与饱和度沿整条色阶保持不变（对应 HCT 的
-//! 恒定 chroma），因此色阶看起来是同一颜色的明暗梯度，而不是逐级变色。
+//! 这是 Material You / Material Theme Builder 里「一组种子色展开成 0–100 色阶」那一步。
 
 use crate::color::{Hsl, Rgb};
 
@@ -16,8 +9,6 @@ pub const TONES: [u8; 13] =
     [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 99, 100];
 
 /// 错误色固定色相（M3 的 error 色板为固定红）。
-///
-/// 用 HSL 色相 6°（偏橙的纯红），对应 Material 的 `#B3261E` 一档。
 pub const ERROR_HUE: f64 = 6.0;
 /// 错误色饱和度。
 pub const ERROR_SAT: f64 = 0.78;
@@ -29,10 +20,6 @@ pub const MONOCHROME_MAX_SAT: f64 = 0.06;
 pub const MONOCHROME_SEED_SAT: f64 = 0.10;
 
 /// tone → 目标相对亮度。
-///
-/// CIE L* 到相对亮度 Y 的换算是 `Y = ((L*+16)/116)^3`；这里再减去 tone 0 的
-/// 基线并归一化，使 tone 0 精确为 0、tone 100 精确为 1，避免出现「近黑却
-/// 不是黑」的边界误差。
 pub fn luminance_for_tone(tone: f64) -> f64 {
     let t = tone.clamp(0.0, 100.0);
     if t <= 0.0 {
@@ -47,9 +34,6 @@ pub fn luminance_for_tone(tone: f64) -> f64 {
 }
 
 /// 求某一色相/饱和度在指定 tone 上的颜色。
-///
-/// 相对亮度随 HSL 明度单调递增，所以用 14 次二分即可把误差压到 1e-4 量级，
-/// 比逐级查表更平滑（允许 tone 取 6、12、17 这类非标准节点）。
 pub fn tone_color(hue: f64, sat: f64, tone: f64) -> Rgb {
     let target = luminance_for_tone(tone);
     if target <= 0.0 {
@@ -136,14 +120,9 @@ pub struct TonalSet {
 }
 
 impl TonalSet {
-    /// 由三个种子色构建。
-    ///
-    /// 饱和度按 M3 的角色比例缩放：主色最高、次色最低、第三色居中；中性色阶
-    /// 只带一点主题色相（`surface_tint`），对应「表面色随壁纸偏色」。
-    ///
-    /// 三个种子都接近灰阶时走 Material 的 monochrome 方案：不再给主色补足
-    /// 到 32% 饱和度，否则一张黑白壁纸会得到一套「红色主题」——色相来自
-    /// 灰度像素那个没有意义的 0°，饱和度却是硬加上去的。
+/// 由三个种子色构建。
+///
+/// 种子色接近灰色时整套强调色压低饱和度，否则一张黑白壁纸会被放大成一套彩色主题。
     pub fn build(
         seeds: [Rgb; 3],
         chroma_boost: f64,

@@ -155,12 +155,6 @@ fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 }
 
 /// 标题栏搜索框：进程一多就靠它按名称、PID 或命令行筛出目标。
-///
-/// 与文件管理器、启动器共用同一份搜索框原语，填充色与圆角同源；聚焦时
-/// 底下压一条主色横线，正文、预编辑与光标都由 [`Field`] 画。
-///
-/// [`search_text_rect`] 是文字实际占用的矩形，绘制与输入法光标上报共用这一
-/// 份几何，光标才会贴在最后一个字后面。
 pub fn search_text_rect(field: Rect) -> Rect {
     let content = widget::content_inset(field, field.h * 0.30);
     let icon = Rect::new(content.x, field.center_y() - 9.0, 18.0, 18.0);

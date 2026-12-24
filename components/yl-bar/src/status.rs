@@ -1,14 +1,6 @@
 //! 右岛状态图标的采样：输入法、音量、网络、蓝牙。
 //!
-//! 网络与蓝牙直接读 sysfs / procfs；音量问 `wpctl`（读写逻辑在
-//! `yl_core::audio`，与快捷设置的音量行共用一份实现）；输入法读 yl-ime
-//! 写下的状态文件（见 [`crate::ime`]），不启任何外部进程。读不到时按
-//! 「不可用」画，而不是让状态栏整块消失；采样结果带 `PartialEq`，没变化
-//! 就不重绘。
-//!
-//! 音量与麦克风合并成一个扬声器图标（与 Win11 一致）：状态栏上只留一个
-//! 「当前放多大」的读数，麦克风音量在点开音量面板后单独调，两个图标并排
-//! 只会让右岛变宽而信息量不变。
+//! 网络与蓝牙直接读 sysfs / procfs；音量与输入法状态来自各自的状态文件或 IPC。
 
 use std::path::Path;
 
@@ -30,9 +22,6 @@ pub enum TrayKind {
     /// 面板入口：点击唤起快捷设置。
     Tray,
     /// 应用托盘入口：一个折叠箭头，点开才是第三方应用的图标。
-    ///
-    /// 不由 [`read`] 产出：只有系统托盘里真的收到了第三方图标才值得占一格，
-    /// 所以由主循环按快照决定是否追加。
     TrayMore,
 }
 
@@ -49,9 +38,6 @@ pub struct TrayItem {
 }
 
 /// 按模块开关采样一帧内置图标。
-///
-/// 顺序即右岛的排列顺序：输入法、音量、网络、蓝牙、快捷设置入口。应用托盘的
-/// 折叠箭头由主循环插在最前面（见 `main`），第三方应用图标不进状态栏。
 pub fn read(modules: &BarModules) -> Vec<TrayItem> {
     let mut items = Vec::with_capacity(6);
     if modules.ime {
@@ -93,10 +79,6 @@ fn volume() -> TrayItem {
 }
 
 /// 只重采输入法那一格。
-///
-/// 切换中英文是「立刻就该看到」的小事件，不值得为它重跑一次 `wpctl` 那种
-/// 要启进程的采样，所以主循环收到输入法的唤醒后走这条；其余图标照旧按
-/// 3 秒周期走。
 pub fn refresh_ime(items: &mut Vec<TrayItem>, modules: &BarModules) {
     if !modules.ime {
         return;
@@ -115,9 +97,6 @@ pub fn refresh_ime(items: &mut Vec<TrayItem>, modules: &BarModules) {
 }
 
 /// 输入法图标：yl-ime 在跑就显示，没在跑就不占位。
-///
-/// 只读一个状态文件，不启任何外部进程：采样每几秒一次，启进程的成本和
-/// 卡住的风险都省掉了。
 fn ime() -> Option<TrayItem> {
     let active = crate::ime::state()?;
     Some(TrayItem {

@@ -62,9 +62,6 @@ impl Pcm {
     }
 
     /// 混成单声道并写入复用缓冲区。
-    ///
-    /// 频谱每帧都要取一段样本，`mono` 每次都新建一个 `Vec`，播放时就是每秒
-    /// 六十次小分配。写进调用方自带的缓冲区后，稳定播放期间不再触发分配。
     pub fn mono_into(&self, start: usize, end: usize, out: &mut Vec<f32>) {
         let channels = self.channels.max(1) as usize;
         let frames = self.slice_frames(start, end);

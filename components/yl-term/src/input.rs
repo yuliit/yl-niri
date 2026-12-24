@@ -1,12 +1,7 @@
 //! 键盘输入到终端字节的编码。
 //!
-//! 终端要的是「应用期望的字节」，不是「字符」：方向键在普通模式下是
-//! `ESC [ A`，在应用光标模式（DECCKM）下是 `ESC O A`；Ctrl+A 是 0x01 而不是
-//! 字符 `A`。这些规则集中在这里，主循环只需要把 evdev 码和按下状态交进来。
-//!
-//! 修饰键组合按 xterm 的 `CSI 1;mod` 约定编码，mod = 1 + Shift(1) +
-//! Alt(2) + Ctrl(4)，这样 vim / emacs / readline 都能正确识别
-//! Shift+方向键、Ctrl+方向键这类组合。
+//! 终端要的是「应用期望的字节」而不是「字符」：方向键在普通模式下是 `ESC [ A`，
+//! 在应用模式（DECCKM）下是 `ESC O A`，必须按当前模式分别编码。
 
 use crate::vt::Modes;
 use yl_core::keymap::{self, NamedKey};

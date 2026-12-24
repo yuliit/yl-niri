@@ -41,8 +41,6 @@ pub struct Nav {
     /// 以为操作出了问题。
     pub message_error: bool,
     /// 多选：一组「可见条目」行号，升序去重，与光标同一坐标系。
-    ///
-    /// 光标是「焦点」，选中集是「要操作的那批条目」，两者可以不一致：
     /// 用 Ctrl 点掉最后一行之后焦点仍在原地，但已经没有可操作的条目了。
     selected: Vec<usize>,
     /// Shift 连选的锚点：最近一次不带修饰的选中落在哪一行。
@@ -279,9 +277,6 @@ impl Nav {
     }
 
     /// 直接换到某个目录，不动返回栈：切换标签页时用。
-    ///
-    /// 标签之间的跳转不是「历史」，压进返回栈会让 Back 键跳进另一个标签的
-    /// 目录里，看起来像走了回头路。
     pub fn jump_to(&mut self, dir: PathBuf) -> bool {
         if dir == self.dir {
             return false;

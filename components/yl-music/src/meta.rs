@@ -39,9 +39,6 @@ pub fn parse(bytes: &[u8]) -> Tags {
 }
 
 /// 定位 ID3 标签的起始位置。
-///
-/// 普通 MP3 的标签就在文件开头；WAV 则把 ID3 塞在 RIFF 的 `id3 ` 块里——
-/// 这是 WAV 唯一能带封面和歌词的方式（`LIST INFO` 块只放纯文本）。既然
 /// 播放器只出声 WAV，标签读取就必须覆盖这条路，否则 WAV 永远是一张白盘。
 fn id3_offset(bytes: &[u8]) -> Option<usize> {
     if bytes.starts_with(b"ID3") {
@@ -249,9 +246,6 @@ fn apic_frame(data: &[u8]) -> Option<Cover> {
 }
 
 /// USLT 帧：编码字节、3 字节语言码、内容描述、正文。
-///
-/// 正文可能是 LRC（带 `[mm:ss.xx]` 时间戳）也可能只是纯文本，这里原样返回，
-/// 由 [`crate::lyrics`] 决定怎么解析。
 fn uslt_frame(data: &[u8]) -> Option<String> {
     let (&encoding, rest) = data.split_first()?;
     let rest = rest.get(3..)?;

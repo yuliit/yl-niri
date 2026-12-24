@@ -1,11 +1,6 @@
 //! 状态栏的交互状态：悬停、按下与反馈动画。
 //!
-//! 数据部分（时钟、电池、窗口、工作区、托盘）由主循环按采样结果填；
-//! 交互部分只记「指针在哪个区域」，反馈进度交给 [`FeedbackSet`] 插值。动画
-//! 收敛后 [`BarState::sync`] 返回 `false`，主循环立刻回到阻塞，静止零 CPU。
-//!
-//! 反馈分成四组独立集合：两端岛屿固定三个槽位，窗口胶囊、工作区胶囊与托盘
-//! 图标各占一组，数量随内容伸缩，这样开关窗口不会打乱岛屿的动画进度。
+//! 数据部分（时钟、电池、窗口、工作区、托盘）由主循环按采样结果填入，这里只管交互与动画进度。
 
 use std::time::Instant;
 
@@ -45,33 +40,21 @@ pub struct BarState {
     /// 应用托盘浮层是否展开：折叠箭头据此决定朝上还是朝下。
     pub tray_open: bool,
     /// 有抽屉挂在这一层上的进度：`0` 没有、`1` 完全附着。
-    ///
-    /// 玻璃档据此把岛屿收成实心，与抽屉合成一整块；抽屉收起后再放回玻璃。
-    /// 由主循环每帧从浮层或面板的进度取来填。
     pub attached: f32,
     /// 抽屉挂在主轴上的哪个位置（表面坐标）：只有盖住这一点的岛屿收光。
-    ///
     /// 同样由主循环每帧填好：有浮层时取浮层的挂点，否则取面板的挂点。
-    /// 只记主轴一个坐标，横竖条共用同一套判断。
     pub attach_at: Option<f32>,
     /// 浮层的挂点：展开浮层时记下，浮层拆掉后清空。
     pub flyout_at: Option<f32>,
     /// 面板的挂点：收起动画跑完才清空。
-    ///
-    /// 提前清掉的话，岛屿会在抽屉还在退场时就弹回玻璃，两块看着像互不相干
-    /// 的东西。
     panel_at: Option<f32>,
-    /// 面板是否挂在这一层上（弹簧的目标值）。
-    ///
-    /// 面板是独立进程，进退场只能靠 IPC 消息驱动，所以这条进度得单独存一份
-    /// 弹簧，不能借用浮层那条。
+/// 面板是否挂在这一层上（弹簧的目标值）。
+///
+/// 面板是独立进程，进退场只能由 IPC 消息驱动，因此该进度需单独保存，无法从面板侧状态推导。
     panel_attached: bool,
     /// 面板的附着进度：与浮层的进度一起喂给 [`Self::attached`]。
     panel_attach: ValueSet,
     /// 折叠箭头的翻转进度：`0` 指向抽屉方向，`1` 指回去。
-    ///
-    /// 走弹簧而不是直接按 `tray_open` 换朝向：箭头是旋转 180° 过去的，
-    /// 中间几帧要能看到它扫过侧面，直接跳变看着很僵硬。
     tray_flip: ValueSet,
     /// 指针当前悬停的区域。
     pub hover: Option<Region>,
@@ -124,8 +107,6 @@ impl BarState {
     }
 
     /// 记录面板的附着状态与挂点；返回是否需要重画。
-    ///
-    /// 挂点只在收到新的锚点时更新：收起消息里带的那份锚点跟展开时是同一个，
     /// 但即便没带，也要把旧挂点留到收起动画跑完。
     pub fn set_panel_attach(
         &mut self,
@@ -156,16 +137,11 @@ impl BarState {
     }
 
     /// 替换天气快照；返回是否真的变了。
-    ///
-    /// 天气由后台线程定时拉取，主循环只在通道里有新快照时才更新这里，
-    /// 因此绘制时没有任何网络或子进程开销。
     pub fn set_weather(&mut self, weather: Option<Report>) -> bool {
         change::set_if_changed(&mut self.weather, weather)
     }
 
     /// 替换窗口列表；返回是否真的变了。
-    ///
-    /// 窗口关掉后旧的悬停下标可能已经不存在，同样要清掉，避免残影。
     pub fn set_windows(&mut self, windows: Vec<Window>) -> bool {
         if self.windows == windows {
             return false;
@@ -176,17 +152,13 @@ impl BarState {
     }
 
     /// 替换窗口图标；返回是否真的变了。
-    ///
-    /// 图标由主循环在窗口列表变化时重新查表得到，状态栏自身不读文件，
-    /// 因此重绘一次的成本只有比较长度与像素。
     pub fn set_window_icons(&mut self, icons: Vec<Option<Image>>) -> bool {
         change::set_if_changed(&mut self.window_icons, icons)
     }
 
-    /// 替换工作区列表；返回是否真的变了。
-    ///
-    /// 列表变短时旧的悬停下标可能已经不存在，必须清掉，否则反馈集合里会
-    /// 留下一格永远亮着的残影。
+/// 替换工作区列表；返回是否真的变了。
+///
+/// 列表变短时旧的悬停下标可能越界，必须清掉，否则反馈集合会残留指向已消失工作区的项。
     pub fn set_workspaces(&mut self, workspaces: Vec<WorkspaceInfo>) -> bool {
         if self.workspaces == workspaces {
             return false;
@@ -519,7 +491,7 @@ mod tests {
 
     #[test]
     fn panel_attach_without_a_point_keeps_the_old_one() {
-        // 收起消息可能不带锚点：这时要沿用展开时记下的挂点，不能顺手清掉。
+        // 收起消息可能不带锚点：这时要沿用展开时记下的挂点，不能顺带清掉。
         let mut state = state();
         assert!(state.set_panel_attach(true, Some(88.0)));
         assert!(state.set_panel_attach(false, None));

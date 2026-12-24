@@ -1,17 +1,6 @@
 //! niri 控制接口（IPC）的最小封装。
 //!
-//! niri 把控制通道放在 `$NIRI_SOCKET`：连上去、发一行 JSON 请求、读一行
-//! JSON 回复。请求与回复的类型直接用 `niri-ipc` 提供的定义，不自己拼 JSON
-//! 也不自己解析 —— 那套类型由 niri 本体维护，字段名永远和合成器一致，合成器
-//! 加了新字段也不会让我们这边解析失败。
-//!
-//! 两条通道：
-//!
-//! - **请求/回复**：一次性查询（[`all_windows`]）或动作（[`focus_window`]）。
-//!   每次新建连接、发一行、读一行、关掉，不保留长连接。
-//! - **事件流**：连上后发 [`Request::EventStream`]，此后 niri 每行推一条
-//!   [`Event`]。[`Watcher`] 把它搬到独立线程，[`Tracker`] 在内存里维护窗口
-//!   与工作区，组件因此不必按秒轮询 —— 窗口一开一关，下一帧就能看到。
+//! niri 把控制通道放在 `$NIRI_SOCKET`：连上去、发一行 JSON 请求、读一行 JSON 回复。
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::{AsRawFd, RawFd};
@@ -24,15 +13,9 @@ use std::time::Duration;
 use niri_ipc::{Action, Event, Reply, Request, Response};
 
 /// 单次请求/回复的等待上限。
-///
-/// niri 正常都是毫秒级回复；等这么久还没动静说明对端已经不健康了，与其让
-/// 调用方一直挂着，不如报错让上层退回缓存值。
 const REPLY_TIMEOUT_MS: u64 = 200;
 
 /// 事件流断开后的重连间隔。
-///
-/// niri 重启、会话切换都会断流；隔一会儿再连上就能自动恢复，事件流开头
-/// 总会带一份完整状态，因此重连后不需要额外补数据。
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 
 /// 与 niri 通信时的错误。
@@ -119,9 +102,6 @@ pub fn request(request: &Request) -> Result<Response, Error> {
 }
 
 /// 从工作区列表里挑出「用户正看着的那一个」。
-///
-/// 多 output 时每块屏都有自己的活动工作区，`is_active` 会有好几个；`is_focused`
-/// 才是全局唯一的那一个。优先用后者，退回前者，保证单屏场景行为不变。
 fn active_workspace(workspaces: &[niri_ipc::Workspace]) -> Option<u64> {
     workspaces
         .iter()
@@ -131,9 +111,6 @@ fn active_workspace(workspaces: &[niri_ipc::Workspace]) -> Option<u64> {
 }
 
 /// 全部窗口，不限工作区。
-///
-/// 应用栏要给「开了几个窗口」画小圆点，跨工作区的窗口同样算数；状态栏的
-/// 窗口胶囊则只关心当前这一屏，用 [`windows`]。
 pub fn all_windows() -> Result<Vec<Window>, Error> {
     match request(&Request::Windows)? {
         Response::Windows(windows) => {
@@ -144,10 +121,6 @@ pub fn all_windows() -> Result<Vec<Window>, Error> {
 }
 
 /// 当前工作区上的窗口列表。
-///
-/// 先问 `Workspaces` 找出活动工作区，再按 `workspace_id` 过滤 `Windows`，
-/// 这样状态栏只显示「现在这一屏」的窗口，行为接近 Win11 的任务栏。任何
-/// 一步失败都退回全部窗口，宁可多显示也不要整块消失。
 pub fn windows() -> Result<Vec<Window>, Error> {
     let windows = all_windows()?;
     let active = match request(&Request::Workspaces) {
@@ -183,19 +156,12 @@ pub fn focus_window(id: u64) -> Result<(), Error> {
 }
 
 /// 关闭指定窗口。
-///
-/// 和 `niri msg action close-window` 只关焦点窗口不同，这里带窗口 ID，
-/// 状态栏上右键点哪个胶囊就关哪个，不依赖窗口当前是否在前台。
 pub fn close_window(id: u64) -> Result<(), Error> {
     request(&Request::Action(Action::CloseWindow { id: Some(id) }))?;
     Ok(())
 }
 
 /// 事件流监听器。
-///
-/// 独立线程读 socket，把 [`Event`] 塞进通道，再往唤醒管道写一个字节；组件
-/// 把 [`Self::wake_fd`] 并进自己的 `poll`，于是「静止时完全阻塞」与「窗口
-/// 一变化就立刻重画」两件事同时成立。
 pub struct Watcher {
     events: Receiver<Event>,
     /// 唤醒管道读端。没有它，事件到了也要等到下一次兜底超时才会被看到。
@@ -204,9 +170,6 @@ pub struct Watcher {
 
 impl Watcher {
     /// 订阅 niri 事件流。
-    ///
-    /// 不在 niri 会话里（没有 `NIRI_SOCKET`）时返回一个空监听器：组件照常
-    /// 显示，只是没有窗口数据，也不会报错。
     pub fn spawn() -> Self {
         let (events, rx) = mpsc::channel();
         let mut wake = None;
@@ -298,10 +261,6 @@ fn stream(
 }
 
 /// 事件流在内存里的投影。
-///
-/// niri 的事件语义是「开头一份完整状态 + 之后增量」：`WindowsChanged` /
-/// `WorkspacesChanged` 整份替换，其余事件只动一个窗口或一个工作区。这里
-/// 照这个语义维护，[`Self::apply`] 是纯函数式的状态推进，可以直接写单测。
 #[derive(Debug, Clone, Default)]
 pub struct Tracker {
     windows: Vec<Window>,
@@ -314,10 +273,10 @@ impl Tracker {
         Self::default()
     }
 
-    /// 用一次性查询的结果做起点。
-    ///
-    /// 事件流开头本来就有一份完整状态，但那一份要等到线程连上才到；先拿
-    /// 查询结果垫着，第一帧就不会闪出空的任务栏。
+/// 用一次性查询的结果做起点。
+///
+/// 事件流开头本来就有一份完整状态，但那一份要等到线程连上才到，
+/// 而首帧就要有内容可画，所以先用查询结果垫底。
     pub fn seed(windows: Vec<Window>, active: Option<u64>) -> Self {
         Self { windows, active }
     }
@@ -333,9 +292,6 @@ impl Tracker {
     }
 
     /// 把一条事件并进状态；返回「可见结果是否可能变了」。
-    ///
-    /// 返回 `false` 时调用方可以完全跳过重绘，例如别的 output 上的工作区
-    /// 被激活、或者窗口布局变化 —— 这些都不影响任务栏上的胶囊。
     pub fn apply(&mut self, event: &Event) -> bool {
         match event {
             Event::WindowsChanged { windows } => {
@@ -377,7 +333,7 @@ impl Tracker {
                     None => self.windows.push(next),
                 }
                 if focused {
-                    // niri 保证同时最多一个焦点窗口，整表扫一遍顺手把旧的清掉。
+                    // niri 保证同时最多一个焦点窗口，整表扫一遍顺带把旧的清掉。
                     self.windows
                         .iter_mut()
                         .filter(|old| old.id != window.id)
@@ -528,7 +484,7 @@ mod tests {
                 ..Window::default()
             },
         ];
-        // 活动工作区上一个窗口都没有：宁可全显示，也别整块消失。
+        // 活动工作区上一个窗口都没有：宁愿全显示，也别整块消失。
         let filtered = filter_by_workspace(windows.clone(), Some(1));
         assert_eq!(filtered.len(), 2);
         let filtered = filter_by_workspace(windows.clone(), Some(9));

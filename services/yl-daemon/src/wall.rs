@@ -1,12 +1,7 @@
 //! 壁纸服务：为每个 output 维护一张 BACKGROUND 层表面。
 //!
 //! 这一层只做「读文件 → 解码 → `raster::cover` → `commit_frame`」的串联，
-//! 所有算术都在 `yl-core` 里，因此这里没有像素格式转换，也没有缩放逻辑需要
-//! 重复实现。PNG 走内置解码器（无第三方依赖），JPEG / WebP / BMP / GIF
-//! 首帧交给 `image`，两者都输出非预乘 RGBA8。
-//!
-//! 解码结果是**非预乘** RGBA，`raster::cover` 负责铺满与预乘；`commit_frame`
-//! 拿到的字节可以直接上传 `wl_shm`。
+//! 不参与取色与配置决策。
 
 use std::path::{Path, PathBuf};
 
@@ -65,10 +60,6 @@ impl Wall {
     }
 
     /// 从缓存图像采样种子色，供派生配置重渲染。
-    ///
-    /// 先把原图按最近邻缩到 [`palette::SAMPLE`] 网格再采样：`sample_pixels`
-    /// 是逐像素统计，直接喂一张 4K 图要跑八百万次 HSV 转换，而色板只需要
-    /// 「大致是哪几个色相」，64×64 已经足够，还与 `yl render` 的口径一致。
     pub fn sample(&self) -> Option<palette::Sample> {
         let image = self.image.as_ref()?;
         if image.width == 0 || image.height == 0 {
@@ -87,9 +78,6 @@ impl Wall {
     }
 
     /// 按当前 output 列表重建全部壁纸表面。
-    ///
-    /// 输出插拔时直接推倒重来：layer 表面与 output 是一对一绑定的，增量维护
-    /// 反而要处理「哪个下标对应哪张旧表面」的错位，得不偿失。
     pub fn rebuild(&mut self, app: &mut App) {
         for surface in self.surfaces.drain(..) {
             app.destroy_surface(surface.id);
@@ -105,10 +93,6 @@ impl Wall {
     }
 
     /// 输出变化时同步表面数量。
-    ///
-    /// 只有输出**数量**变了才推倒重建。分辨率或缩放变化同样会发
-    /// `OutputsChanged`，此时销毁再重建会让壁纸黑一帧；保持表面不动、
-    /// 等合成器下发新的 configure 再重铺即可。
     pub fn sync(&mut self, app: &mut App) {
         if self.surfaces.len() == app.outputs().len() {
             return;
@@ -156,12 +140,6 @@ impl Wall {
     }
 
     /// 用程序化生成的壁纸兜底：不写盘，直接留在内存里铺上。
-    ///
-    /// 之所以不落盘：PNG 编码器是「存储模式」，一张 4K 图要 33 MB，为一个
-    /// 随时能再算一遍的派生图占这么多磁盘并不划算。真要文件就用
-    /// `yl wall generate`，那条路径会把 PNG 写到 `generated/` 目录。
-    ///
-    /// 返回实际生成的像素尺寸，供日志说明。
     pub fn set_generated(
         &mut self,
         app: &mut App,
@@ -180,8 +158,6 @@ impl Wall {
     }
 
     /// 重新应用当前壁纸（分辨率或缩放变化后）。
-    ///
-    /// 复用缓存：这里只发生在输出插拔时，不需要重新读盘解码。
     pub fn reapply(&mut self, app: &mut App) -> Result<(), String> {
         if self.image.is_none() {
             let Some(path) = self.current.clone() else {
@@ -212,8 +188,6 @@ impl Wall {
 }
 
 /// 是否属于当前解码器能处理的格式。
-///
-/// 直接转发 `wallpaper::is_decodable`：`yld` 不该自己再维护一份格式清单，
 /// 否则补格式时很容易漏改其中一处。
 pub fn is_decodable(path: &Path) -> bool {
     wallpaper::is_decodable(path)
@@ -233,10 +207,6 @@ fn load(path: &Path) -> Result<Image, String> {
 }
 
 /// PNG 之外的格式交给 `image`，统一成非预乘 RGBA8。
-///
-/// 只有这一条路径依赖 `image`：PNG 既是程序化壁纸与 `yl wall generate` 的
-/// 输出格式，也是静态壁纸里最常见的一种，继续走内置解码器——少一次
-/// `DynamicImage` 包装，也少一次可能的通道补齐拷贝。
 fn decode_generic(bytes: &[u8], path: &Path) -> Result<Image, String> {
     let decoded = image::load_from_memory(bytes)
         .map_err(|error| format!("解码 {} 失败：{error}", path.display()))?;
@@ -265,9 +235,6 @@ fn commit(
 }
 
 /// 生成兜底壁纸时参考的像素尺寸：取所有输出里最大的逻辑尺寸。
-///
-/// 用逻辑尺寸而不是物理尺寸：壁纸表面按逻辑坐标提交缓冲区，按逻辑尺寸
-/// 生成刚好 1:1，只有输出比例不同时 `raster::cover` 才需要缩放。
 fn reference_size(app: &App) -> (u32, u32) {
     let mut width = 0;
     let mut height = 0;
@@ -283,10 +250,6 @@ fn reference_size(app: &App) -> (u32, u32) {
 }
 
 /// 按固定步长抽样求平均相对亮度。
-///
-/// 采样放在 `palette::average_luma` 里：亮度决定深浅主题，属于纯计算，留在
-/// `yl-core` 才能在开发机上单测。这里只负责把步长定下来——目标是让最长边
-/// 最多采 64 个点，和色板采样分辨率一致。
 fn average_luma(image: &Image) -> f64 {
     let step = (image.width.max(image.height) / palette::SAMPLE).max(1);
     palette::average_luma(&image.pixels, image.width, image.height, step)

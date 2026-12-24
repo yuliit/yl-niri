@@ -146,19 +146,15 @@ impl Document {
     }
 
     /// 拖动中的临时预览：只重算像素，不压撤销点。
-    ///
-    /// 拖动时每一帧都压一次撤销点，撤销栈会被中间值塞满，整条拖动也没法一次
-    /// 撤回；所以拖动期间走这条路径，松手再用 [`Self::commit_adjust`] 记一步。
     pub fn preview_adjust(&mut self, adjust: Adjust) {
         self.adjust = adjust.clamped();
         self.rebuild();
     }
 
-    /// 提交一次调整，撤销点记成拖动开始前的 `origin`。
-    ///
-    /// 拖动过程中预览已经把 `adjust` 改过很多次了，直接走 [`Self::set_adjust`]
-    /// 要么重复压栈、要么因为「值没变」而一步都不记；这里显式把撤销点钉在
-    /// 起点，整条拖动在撤销栈里始终只是一步。
+/// 提交一次调整，撤销点记成拖动开始前的 `origin`。
+///
+/// 必须用拖动开始前的值入栈：拖动中每次移动都提交的话，要么重复压栈，
+/// 要么因为「值没变」而一步都不记。
     pub fn commit_adjust(&mut self, adjust: Adjust, origin: Adjust) {
         let adjust = adjust.clamped();
         if adjust == origin {

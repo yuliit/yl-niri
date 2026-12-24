@@ -199,7 +199,7 @@ fn render_layout(out: &mut String, input: &RenderInput<'_>) {
     // 状态栏的 exclusive zone 让出的是整数预留，而窗口顶缘还会再加一道
     // `gaps`；此外 niri 算可用区时把 layer 的 margin 也算进去，那一像素
     // 边距要一起收掉。struts 正好补这几截：按「窗口顶缘 = 边距 + 厚度 +
-    // 窗口间距」倒推，写成负数就是把工作区顶缘收回来。收小数是 niri 独有
+    // 窗口间距」倒推，写成负数即把工作区顶缘收回来。收小数是 niri 独有
     // 的能力，半像素才落得下去。
     let reserved = cfg.bar.height + cfg.bar.margin_top.ceil() as u32;
     let strut = cfg.bar.margin_top + cfg.bar.window_gap + cfg.bar.height as f64
@@ -238,11 +238,6 @@ fn render_layout(out: &mut String, input: &RenderInput<'_>) {
 }
 
 /// 窗口打开着色器。
-///
-/// niri 26.04 起 `window-open` 支持 `custom-shader`：只要定义 `open_color`，
-/// 窗口内容的采样就完全由它接管，uniform 由 niri 提供。默认动画是「绕窗口
-/// 中心从 0.5 倍放大 + 淡入」，这里改成「绕窗口底边中点从 0.6 倍长出来」，
-/// 观感是先快速撑开、再慢慢贴合，落在 M3 Expressive 的空间动效节奏上。
 const OPEN_SHADER: &str = r"vec4 open_color(vec3 coords_geo, vec3 size_geo) {
     float p = clamp(niri_progress, 0.0, 1.0);
     float f = 0.60 + 0.40 * (1.0 - pow(1.0 - p, 3.0));
@@ -267,9 +262,6 @@ const CLOSE_SHADER: &str = r"vec4 close_color(vec3 coords_geo, vec3 size_geo) {
 }";
 
 /// 把着色器写成 KDL 原样字符串。
-///
-/// 用 `r"..."` 而不是文件路径：派生配置是唯一真相源，把着色器放在里面就
-/// 不会出现「配置引用了不存在的文件」这种半套状态，也不用额外维护生成文件。
 fn render_custom_shader(out: &mut String, source: &str) {
     let mut lines = source.lines();
     let first = lines.next().unwrap_or_default();
@@ -367,8 +359,6 @@ fn render_input(out: &mut String, input: &RenderInput<'_>) {
 }
 
 /// 会话启动：把常驻组件交给 niri 拉起。
-///
-/// 用 `sh -lc` 包一层，让登录 shell 的 PATH（含 `~/.local/bin`）生效，
 /// 因为显示管理器直接拉起 niri 时不一定读过 `/etc/profile`。
 fn render_startup(out: &mut String, input: &RenderInput<'_>) {
     let cfg = input.config;
@@ -399,7 +389,7 @@ fn render_startup(out: &mut String, input: &RenderInput<'_>) {
     let log_dir = "$HOME/.local/state/yl-niri-shell/logs";
     for name in binaries {
         // 输入法要常驻：候选窗、中英切换全在它进程里，退了就没法打字，所以外面
-        // 套一层重启循环，无论因何退出都自己回来。别的组件退出通常就是真该退出
+        // 套一层重启循环，无论因何退出都自己回来。别的组件退出通常即真该退出
         // （被用户换掉、被卸载），重启反而碍事，仍旧一次 `exec` 了事。
         // 循环里记退出前的存活时长：撑不过 3 秒说明起不来，歇久一点再试，
         // 免得把日志刷满。开头那次 `pgrep` 防重复：niri 崩掉重来时旧输入法
@@ -475,9 +465,7 @@ const MEDIA_BINDS: &[(&str, &[&str])] = &[
     ("XF86PowerOff", &["spawn", "yl", "lock"]),
 ];
 
-/// 键位段。分两组：yl 自己的动作（键位来自 `[keys]`，默认挂在 `Mod+Alt` 下，
-/// 避开原厂配置占用的 `Super+Alt+L` / `Super+Alt+S`），以及窗口 / 工作区 /
-/// 媒体键——后者与原厂配置完全重合，只在接管整份配置时写。
+/// 键位段。
 fn render_binds(out: &mut String, input: &RenderInput<'_>) {
     let keys = &input.config.keys;
 

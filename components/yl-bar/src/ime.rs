@@ -1,10 +1,6 @@
 //! 与输入法进程之间的通道。
 //!
-//! 状态栏这边只做两件事：读状态文件决定图标长什么样，往 socket 里写一条
-//! 指令。全是「写完就走」，一个字都不等——之前用 `fcitx5-remote` 时每次
-//! 都要等它回话，输入法一卡，整条状态栏就跟着冻住，点哪儿都没反应。
-//!
-//! 状态文件不存在就说明输入法没在跑，图标干脆不占位。
+//! 状态栏这边只做两件事：读状态文件决定图标外观，往 socket 写指令切换输入法。
 
 use std::ffi::CString;
 use std::io::Write;
@@ -21,7 +17,7 @@ use std::time::Duration;
 const SOCKET_NAME: &str = "yl-ime.sock";
 const STATE_NAME: &str = "yl-ime.state";
 
-/// 写指令的上限。对端要是不读，宁可丢掉这条指令也不能把状态栏拖住。
+/// 写指令的上限。对端要是不读，宁愿丢掉这条指令也不能把状态栏拖住。
 const WRITE_TIMEOUT: Duration = Duration::from_millis(50);
 
 fn runtime_dir() -> PathBuf {
@@ -32,10 +28,6 @@ fn runtime_dir() -> PathBuf {
 }
 
 /// 盯着状态文件的小线程。
-///
-/// 输入法一切中英文就改写这个文件，inotify 立刻能看到。没有它，状态栏要等到
-/// 下一个 3 秒采样周期才换字，看着像「点了没反应」。线程只做两件事：把
-/// 「变了」记成一个标记，往唤醒管道写一个字节把主循环叫醒。
 pub struct Watcher {
     /// 唤醒管道读端，交给主循环并进 `poll`。
     wake: Option<UnixStream>,
@@ -75,9 +67,6 @@ impl Watcher {
 }
 
 /// 监听线程主体：盯着运行时目录，只看状态文件那一项。
-///
-/// 盯目录而不是文件：输入法退出时会把文件删掉、启动时重新创建，盯文件本身
-/// 的话换一个 inode 就再也收不到事件了。
 fn serve(changed: &AtomicBool, mut wake: UnixStream) {
     let Some(fd) = watch(runtime_dir()) else {
         return;
@@ -116,9 +105,6 @@ fn watch(dir: PathBuf) -> Option<RawFd> {
 }
 
 /// 事件缓冲里有没有状态文件的那一条。
-///
-/// `inotify_event` 是「16 字节头 + 变长名字」，这里只关心名字：目录里还有
-/// socket 之类的文件，它们的变化不该让状态栏重画。
 fn touched(events: &[u8]) -> bool {
     const HEAD: usize = 16;
     let mut offset = 0;
@@ -193,10 +179,6 @@ pub fn toggle() -> bool {
 }
 
 /// 让输入法在图标旁弹出外观设置浮层。
-///
-/// `x` / `y` 是「距 `edge` 那条边多远」：上下栏里 `x` 是图标中心的横坐标、
-/// `y` 是浮层离边多远；左右栏反过来。屏幕尺寸交给输入法自己换算——竖条
-/// 只知道屏幕有多高，硬算另一边只会算错。
 pub fn menu(x: i32, y: i32, edge: Edge) -> bool {
     send(&format!("menu {x} {y} {}\n", edge.as_str()))
 }

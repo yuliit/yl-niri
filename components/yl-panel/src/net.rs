@@ -1,9 +1,6 @@
 //! 网络快照：网卡名、连接状态、IP 地址。
 //!
-//! 网卡与连接状态读 sysfs，和状态栏的采样用同一份事实来源；地址走
-//! `ip -o addr show`——IPv4 地址不在 sysfs 里，而面板只在打开时取一次
-//! 快照，一次 exec 比再绑一套 netlink 划算。`ip` 不在时只是少了地址，
-//! 网卡列表照常显示。
+//! 网卡与连接状态读 sysfs，与状态栏采样共用同一份事实来源，避免两处口径不一致。
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -16,9 +13,6 @@ use yl_core::proc;
 const IP_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// `nmcli` 查询的上限。
-///
-/// NetworkManager 忙的时候 `nmcli` 会一直等 D-Bus 回应，没有上限的话面板
-/// 的主循环就陪着它一起卡住——用户看到的是「点哪个组件都没反应」。
 const NMCLI_READ_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// 写入连接配置的上限：modify 只是写一份 profile，很快。
@@ -133,9 +127,6 @@ impl Wifi {
 }
 
 /// 扫描某块无线网卡的周边热点。
-///
-/// 强制重扫（`--rescan yes`）：用户打开面板就是想看「现在有什么网」，
-/// 拿缓存列表等于让他对着几分钟前的状态做决定。
 pub fn scan_wifi(device: &str) -> Vec<Wifi> {
     let mut command = Command::new("nmcli");
     command.args([
@@ -160,8 +151,6 @@ pub fn scan_wifi(device: &str) -> Vec<Wifi> {
 }
 
 /// 连接一个热点。
-///
-/// 开放网络不带 `password` 参数：给 nmcli 传空密码反而会被当成密钥错误。
 pub fn connect_wifi(
     device: &str,
     ssid: &str,
@@ -183,8 +172,6 @@ pub fn connect_wifi(
 }
 
 /// 把 `nmcli -t` 的一行切成字段。
-///
-/// `-t` 模式下字段用冒号分隔，字段内的冒号与反斜杠会被转义成 `\:` `\\`，
 /// SSID 里带冒号（例如「公司:5G」）必须按转义切，否则会把名字切碎。
 fn nmcli_fields(line: &str) -> Vec<String> {
     let mut fields = Vec::new();
@@ -207,8 +194,6 @@ fn nmcli_fields(line: &str) -> Vec<String> {
 }
 
 /// 解析 `nmcli ... device wifi list` 的输出。
-///
-/// 同一个 SSID 往往对应多个 BSSID（一台路由器的 2.4G 与 5G），列表里
 /// 只留一条：取最强信号、已连接优先，否则用户会看到一串同名热点。
 fn parse_wifi(text: &str) -> Vec<Wifi> {
     let mut out: Vec<Wifi> = Vec::new();
@@ -297,8 +282,6 @@ pub fn read() -> Network {
 }
 
 /// `nmcli -t -f DEVICE,CONNECTION device status` 的「网卡 → 连接名」映射。
-///
-/// 没装 NetworkManager 或查询失败时返回空表，面板照样显示地址，只是改配置
 /// 那一步会提示不可用。
 fn nmcli_links() -> Vec<(String, String)> {
     let mut command = Command::new("nmcli");
@@ -328,9 +311,6 @@ fn parse_links(text: &str) -> Vec<(String, String)> {
 }
 
 /// 解析 `ip route show default`：`default via 10.0.2.2 dev enp0s3 ...`。
-///
-/// 一块网卡可能有多条默认路由（策略路由），取第一条，和 `ip addr` 只报
-/// 主地址的口径一致。
 fn parse_gateways(text: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for line in text.lines() {
@@ -359,9 +339,6 @@ fn parse_gateways(text: &str) -> Vec<(String, String)> {
 }
 
 /// 应用一份 IPv4 配置：改 NetworkManager 连接，再重新激活它。
-///
-/// 走 `nmcli` 而不是直接 `ip addr`：前者由 polkit 授权，普通用户点一下就
-/// 生效，后者要 root。字段格式由调用方校验过。
 pub fn apply(connection: &str, change: &IpChange<'_>) -> Result<(), String> {
     let mut modify = Command::new("nmcli");
     modify.args(["connection", "modify", connection]);
@@ -447,10 +424,6 @@ impl Default for IpSettings {
 }
 
 /// 读一条连接的现有 IPv4 配置。
-///
-/// 编辑页要从这里预填，用户才看得到「现在是自动还是手动、地址网关 DNS 各是
-/// 什么」，而不是对着一张空表猜。查询失败返回 `None`，调用方退回用网卡上
-/// 的实时地址预填。
 pub fn settings(connection: &str) -> Option<IpSettings> {
     let mut command = Command::new("nmcli");
     command.args([
@@ -559,7 +532,7 @@ pub fn snapshot(
             addrs,
         });
     }
-    // 已连上的排前面：面板第一行就是当前在用的那块网卡。
+    // 已连上的排前面：面板第一行即当前在用的那块网卡。
     interfaces
         .sort_by(|a, b| b.up.cmp(&a.up).then_with(|| a.name.cmp(&b.name)));
     Network {

@@ -1,12 +1,7 @@
 //! 主题预设。
 //!
-//! 预设只提供三个种子色，之后仍走 [`crate::palette::generate`] 的 M3 色阶
-//! 展开：对比度校验、深浅模式与 `chroma_boost` 等调整项对预设一样生效，不
-//! 存在「预设走另一条渲染路径」的分叉。
-//!
-//! 深色与浅色各给一组种子：Catppuccin 的深/浅对应官方的 Mocha / Latte 两套
-//! 调色板；Nord 与 Gruvbox 没有独立的浅色版本，浅色取同色系里更深的强调色，
-//! 这样在浅色主题的 tone 40 主色上不会褪成一片粉彩。
+//! 预设只提供三个种子色，之后仍走 [`crate::palette::generate`] 的 M3 色阶展开，
+//! 因此预设之间不会出现结构性差异。
 
 use crate::color::Rgb;
 use crate::config::{Config, ThemePreset};
@@ -118,16 +113,11 @@ pub fn explicit_seeds(config: &Config) -> Option<[Rgb; 3]> {
 }
 
 /// 是否真的需要读壁纸取色。
-///
-/// 调用方据此跳过壁纸采样：设了预设或显式种子时，采样结果必然被丢弃，
-/// 解码与缩放都成了白做的活。
 pub fn uses_wallpaper(config: &Config) -> bool {
     config.theme.preset == ThemePreset::Auto && explicit_seeds(config).is_none()
 }
 
 /// 按优先级解出种子色。
-///
-/// 显式三色 > 预设 > 壁纸采样 > 内置默认。
 pub fn resolve_seeds(
     config: &Config,
     dark: bool,
@@ -154,11 +144,7 @@ pub fn palette_input(
 }
 
 /// 程序化壁纸的基准色。
-///
-/// 只看「显式种子 / 预设 / 内置默认」，**不看当前壁纸的采样结果**：拿采样当基准
-/// 会形成反馈——切一次内置风格，色相就跟着上一张壁纸漂一次，设置里的缩略图和
-/// 锁屏（都按配置复现壁纸）也就和桌面上的画面对不上了。基准色必须是配置的纯函数，
-/// `yld`、`yl wall generate`、设置缩略图与锁屏才能画出同一张图。
+/// 锁屏（都按配置复现壁纸）也就和桌面上的画面对不上了。
 pub fn wallpaper_base(config: &Config) -> Rgb {
     resolve_seeds(config, true, None)[0]
 }

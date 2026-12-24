@@ -232,10 +232,10 @@ impl Queue {
         }
     }
 
-    /// 手动下一首：随机时随机挑，否则顺序前进，到底按循环模式回头。
-    ///
-    /// 名字与 `Iterator::next` 同形，但语义是「按用户指令换一首」而不是迭代器
-    /// 推进：它会改游标、按循环模式回头，还返回借用的曲目。
+/// 手动下一首：随机时随机挑，否则顺序前进，到底按循环模式回头。
+///
+/// 名字与 `Iterator::next` 同形，但语义是「按用户指令换一首」而不是迭代器推进，
+/// 因此不要实现 `Iterator`。
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Option<&Track> {
         if self.tracks.is_empty() {

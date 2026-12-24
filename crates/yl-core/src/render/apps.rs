@@ -1,12 +1,7 @@
 //! 启动器条目的渲染。
 //!
-//! 桌面套件里的每个窗口组件都在 `$XDG_DATA_HOME/applications/` 下写一份
-//! `.desktop`，这样启动器（以及任何遵循 XDG 的应用菜单）都能直接列出来，
-//! 不必让用户去背快捷键。
-//!
-//! 显示名统一带 `YL-` 前缀：在启动器里搜 `yl` 就能一次看全套件，名字之间
-//! 也天然排在一起，不会和系统里其它应用混着。`Keywords` 里也留了一份小写
-//! `yl`，因为搜索框按小写输入的场合更多。
+//! 桌面套件里的每个窗口组件都在 `$XDG_DATA_HOME/applications/` 下写一份 `.desktop`，
+//! 启动器靠它们列出套件组件。
 
 use std::io;
 use std::path::PathBuf;
@@ -48,9 +43,6 @@ struct Component {
 }
 
 /// 全部可在启动器里打开的组件。
-///
-/// 顺序是声明顺序；`scan` 之后仍会按名字重排，这里保持「窗口应用在前、
-/// 面板类在后」方便阅读。
 const COMPONENTS: &[Component] = &[
     Component {
         file: "yl-launcher.desktop",
@@ -172,9 +164,8 @@ const COMPONENTS: &[Component] = &[
 
 /// `yl` 可执行文件的绝对路径。
 ///
-/// 启动器用 `Command::new` 直接 exec，不经过 shell，因此 `Exec` 里不能只写
-/// `yl` 再指望 PATH 展开。安装脚本默认把它放到 `~/.local/bin`；那一份不存在
-/// 时退回裸名字，交给启动器进程继承的 PATH。
+/// 启动器用 `Command::new` 直接 exec，不经过 shell，因此 `Exec` 里不能只写命令名，
+/// 必须给绝对路径。
 fn launcher_command() -> String {
     let installed = paths::home().join(".local/bin/yl");
     match installed.is_file() {
@@ -229,8 +220,6 @@ fn body(component: &Component) -> String {
 }
 
 /// 把全部条目写到 `$XDG_DATA_HOME/applications/`，返回条目数。
-///
-/// 幂等：重复执行只覆盖同名文件，不动目录里别的应用。
 pub fn write_all() -> io::Result<usize> {
     let entries = render();
     for entry in &entries {

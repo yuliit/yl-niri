@@ -1,18 +1,10 @@
 //! 在保留注释与段落顺序的前提下改写 `config.toml` 的单个键。
 //!
-//! 为什么不用 `toml_edit`：本项目坚持零第三方依赖，而这里只需要「改一个标量
-//! 键」这一种操作，手写行扫描足够且行为完全可控。真正的难点不是解析 TOML，
-//! 而是**不破坏用户手写的内容**——注释、空行、段落顺序、缩进都必须原样保留，
-//! 否则 `yl-settings` 每保存一次就会把配置文件重排一遍，用户会立刻失去信任。
-//!
-//! 适用范围：本项目的 `config.toml` 全部是扁平段落（`[wallpaper]`、`[cursor]`、
-//! `[power]`…），没有多行字符串、没有内联表，所以行扫描不会误判。若将来引入
-//! 多行字符串，必须先扩展本模块而不是绕过它。
+//! 不用 `toml_edit` 的原因：本项目坚持零第三方依赖，而这里只需要「改一个标量值」这一种操作。
 
 /// 把字符串值写入 `[section]` 的 `key`。
 ///
-/// 段落与键都不存在时自动创建；段落存在但键不存在时插到段落第一行之后，
-/// 这样新键仍然留在自己的段落里，不会被追加到文件末尾造成语义漂移。
+/// 段落与键都不存在时自动创建，已存在则就地替换，其余内容原样保留。
 pub fn set_str(text: &str, section: &str, key: &str, value: &str) -> String {
     set_raw(text, section, key, &quote(value))
 }
@@ -28,9 +20,6 @@ pub fn set_int(text: &str, section: &str, key: &str, value: i64) -> String {
 }
 
 /// 把浮点数写入 `[section]` 的 `key`。
-///
-/// 非有限值（NaN / 无穷）会被拒绝并退回 `0`：TOML 不接受 `nan` 之外的写法，
-/// 而写进去会让下次启动直接解析失败。
 pub fn set_float(text: &str, section: &str, key: &str, value: f64) -> String {
     let rendered = if value.is_finite() {
         format!("{value}")
@@ -41,9 +30,6 @@ pub fn set_float(text: &str, section: &str, key: &str, value: f64) -> String {
 }
 
 /// 删除 `[section]` 里的 `key`，段落本身保留。
-///
-/// 返回 `(新文本, 是否真的删掉了)`：调用方据此判断要不要写盘，
-/// 避免内容没变却触发一次文件修改时间变化与守护重载。
 pub fn remove_key(text: &str, section: &str, key: &str) -> (String, bool) {
     let lines: Vec<&str> = text.lines().collect();
     let Some(header) = find_header(&lines, section) else {
@@ -75,14 +61,7 @@ pub fn get_raw(text: &str, section: &str, key: &str) -> Option<String> {
 }
 
 /// 在数组表（`[[display.outputs]]`）中按名字定位一个条目，并写入某个键。
-///
-/// 显示器配置是「一条输出一个表」，不能用标量写回。这里按 `key_field`
-/// （通常是 `name`）匹配条目：命中就在该条目内改键，没命中就**在数组表区域
-/// 末尾追加一个新条目**，而不是追加到文件末尾——否则新显示器会被写到
-/// `[power]` 后面，语义上脱离了 `display` 段。
-///
-/// 条目不存在时会先写 `key_field` 再写目标键，所以连续调用同一函数即可
-/// 逐步补齐一个条目。
+/// 显示器配置是「一条输出一个表」，不能用标量写回。
 pub fn set_in_array_entry(
     text: &str,
     array: &str,
@@ -265,10 +244,6 @@ fn join_lines(lines: &[String]) -> String {
 }
 
 /// 在数组表区域末尾追加一个新条目。
-///
-/// `insert_at` 为 `None` 表示文件里还没有这个数组表，此时追加到末尾。
-/// 空行处理：插入点前后若已有空行就不再补，避免连续多个空行；紧跟下一个
-/// 段落头时补一个空行，保证 `[power]` 之类不会黏在新条目后面。
 fn append_entry(
     lines: &[&str],
     insert_at: Option<usize>,
@@ -394,8 +369,7 @@ fn set_raw(text: &str, section: &str, key: &str, rendered: &str) -> String {
 
 /// 找到 `[section]` 这一行。
 ///
-/// 只认精确匹配：`[wallpaper]` 不能命中 `[wallpaper.extra]`，否则给壁纸写键
-/// 会误改到子表里。`[[section]]` 数组表也不算命中，数组元素由专门逻辑处理。
+/// 只认精确匹配：`[wallpaper]` 不能命中 `[wallpaper.extra]`，否则给壁纸写键时会改到子段里。
 fn find_header(lines: &[&str], section: &str) -> Option<usize> {
     let target = format!("[{section}]");
     lines.iter().position(|line| line.trim() == target)

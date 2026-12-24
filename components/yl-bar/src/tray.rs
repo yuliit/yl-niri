@@ -1,16 +1,5 @@
 //! 系统托盘：接管 `org.kde.StatusNotifierWatcher`，把第三方应用的托盘图标
 //! 收进状态栏右岛。
-//!
-//! 托盘协议（StatusNotifierItem）分两半：宿主（watcher + host）负责宣告
-//! 「这台机器上有一个托盘」，应用启动后把自己注册进来；图标则要通过
-//! `org.freedesktop.DBus.Properties` 逐个向应用取。总线读写放在独立线程，
-//! 主线程只交换两条通道：事件（图标快照变了）与指令（点了某个图标）。
-//!
-//! 取图标走「发请求 + 记下序列号 + 稍后对号入座」的异步方式，而不是阻塞等
-//! 应答：应用可能正忙，阻塞一次就会把整个状态栏拖住。
-//!
-//! 没有应用注册时右岛不会多出一格，所以本模块失败（总线连不上、名字被别的
-//! 托盘占用）时只需打一行日志，状态栏其余部分照常工作。
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -33,11 +22,9 @@ pub struct Icon {
 }
 
 impl Icon {
-    /// 是不是输入法的托盘项。
-    ///
-    /// fcitx / ibus 会各自注册一个 StatusNotifierItem，但它们只报名字不报
-    /// 像素图；状态栏右岛本来就有自己的输入法图标，再留一个空白方框既重复
-    /// 又看不出是什么，所以识别出来交给调用方跳过。
+/// 是否为输入法的托盘项。
+///
+/// fcitx / ibus 会各自注册一个 StatusNotifierItem，但只报名字、不报类别，因此只能按名字匹配。
     pub fn is_input_method(&self) -> bool {
         let title = self.title.to_lowercase();
         ["input method", "fcitx", "ibus", "输入法"]
@@ -454,9 +441,6 @@ mod imp {
     }
 
     /// 发一批属性请求；应答由 [`handle`] 按序列号对号入座。
-    ///
-    /// `check_owner` 为真时额外问一次总线「这个应用还在不在」——注册时问没
-    /// 意义（刚注册的一定在），定时刷新时才问，用来清掉悄悄退出的应用。
     fn request(
         conn: &mut Conn,
         pending: &mut HashMap<u32, Pending>,

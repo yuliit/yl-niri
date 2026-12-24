@@ -11,7 +11,6 @@ BIN_DIR="${YL_BIN_DIR:-$HOME/.local/bin}"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 YL_DIR="$CONFIG_HOME/yl-niri-shell"
-LEGACY_DIR="$CONFIG_HOME/yl-niri"
 NIRI_CONFIG="$CONFIG_HOME/niri/config.kdl"
 BINARIES=(yl yld yl-bar yl-dock yl-notify yl-panel yl-term yl-lock yl-files yl-settings yl-monitor yl-note yl-pic yl-music yl-video yl-record)
 
@@ -48,27 +47,19 @@ log "删除启动器条目"
 rm -f "$DATA_HOME/applications"/yl-*.desktop
 
 if [[ -f "$NIRI_CONFIG" ]]; then
-    # 旧名和新名都摘一遍：升级后没跑过 install.sh 的机器，include 里还是旧路径。
-    for dir in "$YL_DIR" "$LEGACY_DIR"; do
-        include_line="include \"$dir/generated/niri.kdl\""
-        if grep -qF "$include_line" "$NIRI_CONFIG"; then
-            log "从 $NIRI_CONFIG 摘掉 include（$dir）"
-            tmp="$(mktemp)"
-            grep -vF "$include_line" "$NIRI_CONFIG" >"$tmp" || true
-            cat "$tmp" >"$NIRI_CONFIG"
-            rm -f "$tmp"
-        fi
-    done
+    include_line="include \"$YL_DIR/generated/niri.kdl\""
+    if grep -qF "$include_line" "$NIRI_CONFIG"; then
+        log "从 $NIRI_CONFIG 摘掉 include"
+        tmp="$(mktemp)"
+        grep -vF "$include_line" "$NIRI_CONFIG" >"$tmp" || true
+        cat "$tmp" >"$NIRI_CONFIG"
+        rm -f "$tmp"
+    fi
 fi
 
-if [[ "$PURGE" -eq 1 ]]; then
-    # 改名前的老目录一起清掉，否则卸载完还留着一份没人认领的配置。
-    for dir in "$YL_DIR" "$LEGACY_DIR"; do
-        if [[ -d "$dir" ]]; then
-            log "删除 $dir"
-            rm -rf "$dir"
-        fi
-    done
+if [[ "$PURGE" -eq 1 ]] && [[ -d "$YL_DIR" ]]; then
+    log "删除 $YL_DIR"
+    rm -rf "$YL_DIR"
 fi
 
 cat <<EOF

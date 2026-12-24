@@ -1,12 +1,7 @@
 //! PTY 与子进程管理。
 //!
-//! 用 `openpty` + `fork` + `execvp` 起一个真正会分配 tty 的子进程，这样
-//! `vim`、`htop`、`sudo` 这些需要「我是终端」的程序才能正常工作。
-//!
-//! 读和写分在两个线程：读线程阻塞在 `poll` 上，读到数据就往唤醒管道写一个
-//! 字节；主线程同时等 Wayland 与唤醒管道，因此输出是「来多少画多少」，
-//! 不需要靠固定频率轮询去凑延迟。写入留在主线程，避免键盘输入经过队列后
-//! 与光标位置不同步。
+//! 用 `openpty` + `fork` + `execvp` 起一个真正分配 tty 的子进程，这样
+//! shell 才会启用作业控制、行编辑与颜色输出。
 
 use std::ffi::CString;
 use std::io;
@@ -366,9 +361,6 @@ fn set_nonblocking(fd: RawFd) -> io::Result<()> {
 }
 
 /// 同时等多个 fd（Wayland 连接、PTY 唤醒、IPC 唤醒），任一可读即返回。
-///
-/// 三者合并进同一次 `poll`，所以静止时进程只挂在一个阻塞点上，
-/// 任意一路有事件都能立刻醒来，不需要固定频率轮询。
 pub fn poll_many(fds: &[RawFd], timeout_ms: i32) -> bool {
     let mut pfds: Vec<libc::pollfd> = fds
         .iter()

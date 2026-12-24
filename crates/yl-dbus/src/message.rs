@@ -60,10 +60,7 @@ impl Message {
         }
     }
 
-    /// 针对一次方法调用的应答：回复序号取调用方的序号，目标地址取它的
-    /// `sender`，消息体由调用方给定。
-    ///
-    /// 服务端每应答一次调用都要拼这三样，通知服务与系统托盘曾各写一份。
+/// 针对一次方法调用的应答：回复序号取调用方的序号，目标地址取它的发送者。
     pub fn reply_to(call: &Message, body: Vec<Value>) -> Self {
         let mut message = Self::method_return(call.serial);
         message.destination = call.sender.clone();
@@ -170,8 +167,6 @@ impl Message {
     }
 
     /// 尝试从字节流里解析一条消息。
-    ///
-    /// `Ok(None)` 表示字节还不够，需要继续读。
     pub fn decode(bytes: &[u8]) -> Result<Option<(Message, usize)>, String> {
         if bytes.len() < 16 {
             return Ok(None);

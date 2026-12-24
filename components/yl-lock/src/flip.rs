@@ -9,16 +9,15 @@ use yl_ui::Durations;
 
 use crate::clock::Clock;
 
-/// 单次翻转时长的默认值：取 M3 `medium2`，太长会让人觉得时间慢半拍，
-/// 太短则看不清翻转过程。运行时可由 `motion.durations` 缩放。
+/// 单次翻转时长的默认值：取 M3 `medium2`。
 ///
-/// 公开出去是给绘制层单测定位「翻到正中」用的，不要拿它当通用时长。
+/// 太长会让人觉得时间慢半拍，太短则数字看不清，故取中等时长。
 pub const FLIP_MS: u32 = Durations::standard().medium2;
 
 /// 一位数字的翻转状态。
 #[derive(Clone, Copy, Debug)]
 struct Digit {
-    /// 当前显示的值（翻完之后就是这个）。
+    /// 当前显示的值（翻完之后即这个）。
     current: u8,
     /// 翻转前的值，翻完即与 `current` 同步。
     previous: u8,
@@ -36,9 +35,6 @@ impl Digit {
     }
 
     /// 换值：值没变就什么都不做，变了就重开一次翻转。
-    ///
-    /// 翻页是机械动作：纸片匀速折下去才像日历，所以这里保持线性推进，
-    /// M3 的强调曲线留给界面过渡，不套在物理翻折上。
     fn set(&mut self, value: u8, duration_ms: u32) -> bool {
         if value == self.current {
             return false;
@@ -117,10 +113,6 @@ impl FlipClock {
     }
 
     /// 直接跳到新时间，不起翻页动画。
-    ///
-    /// 抽屉已经抽走时时钟根本看不见，这时若还按秒起翻页，翻转补间永远等不到
-    /// [`FlipClock::advance`]（抽屉不在屏幕上就没必要每帧推进），数字会停在
-    /// 折了一半的状态，唤醒回去时画面直接错位。
     pub fn jump_to(&mut self, time: Clock) {
         self.time = time;
         let digits = time.digits();
@@ -152,8 +144,6 @@ impl FlipClock {
     }
 
     /// 第 `index` 位的（当前值、旧值、翻转进度）。
-    ///
-    /// 进度为 `None` 时这一位静止，绘制层直接画整张卡片即可。
     pub fn digit(&self, index: usize) -> (u8, u8, Option<f32>) {
         let slot = self.digits[index.min(5)];
         (slot.current, slot.previous, slot.progress())

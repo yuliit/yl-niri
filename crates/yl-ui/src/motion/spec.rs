@@ -20,8 +20,6 @@ pub struct MotionSpec {
     /// Material 3 动效方案，决定弹层取哪一组弹簧令牌。
     pub scheme: MotionScheme,
     /// 时长令牌，已按 `motion.durations` 缩放。
-    ///
-    /// 组件取时长一律走 `spec.durations().medium2` 这类写法，不要在别处
     /// 写死毫秒数；否则 `snappy`/`gentle` 只对一部分动画生效，界面里快慢不一。
     pub durations: Durations,
 }
@@ -83,9 +81,6 @@ impl MotionSpec {
     }
 
     /// 进场：`0 → 1`，M3 强调减速 + `medium2`。
-    ///
-    /// 浮层、面板、提示条统一用这一条：减速曲线让元素「停稳」，而不是匀速
-    /// 撞到终点。时长取自 [`Durations`]，不在组件里另写一个 250。
     pub fn enter(&self) -> Tween {
         self.tween(
             0.0,
@@ -96,9 +91,6 @@ impl MotionSpec {
     }
 
     /// 退场：`1 → 0`，M3 强调加速 + `short4`。
-    ///
-    /// 退场比进场短：用户已经决定离开，动画只需交代「它走了」，停留太久
-    /// 反而像卡住。
     pub fn exit(&self) -> Tween {
         self.tween(
             1.0,

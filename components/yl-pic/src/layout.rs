@@ -163,10 +163,9 @@ pub fn close_at(layout: &Layout, x: f32, y: f32) -> bool {
     chrome::hits_close(layout.close, x, y)
 }
 
-/// 工具栏空白处是否是拖动把手：工具栏内，且不在关闭按钮与任何工具按钮上。
+/// 工具栏空白处是否为拖动把手：工具栏内，且不在关闭按钮与任何工具按钮上。
 ///
-/// 无边框窗口没有服务端标题栏，工具栏就是拖动把手；按钮上必须排除，
-/// 否则「点按钮」会变成「拖窗口」。
+/// 无边框窗口没有服务端标题栏，工具栏空白区即拖动把手，命中判定要排除所有按钮。
 pub fn title_at(layout: &Layout, x: f32, y: f32) -> bool {
     if !layout.toolbar.contains(x, y) || close_at(layout, x, y) {
         return false;
@@ -177,9 +176,6 @@ pub fn title_at(layout: &Layout, x: f32, y: f32) -> bool {
 }
 
 /// 工具栏按钮的位置：从关闭按钮左侧往左等宽排布。
-///
-/// 左侧整段留给「图标 + 标题」，工具按钮因此统一靠右，与其它窗口的
-/// 「左侧标题、右侧按钮」版式一致。窗口太窄时退回左边并允许溢出。
 pub fn button_rects(layout: &Layout) -> Vec<(Button, Rect)> {
     let count = Button::TOOLBAR.len() as f32;
     let total = count * BUTTON_W + (count - 1.0) * BUTTON_GAP;
@@ -225,9 +221,6 @@ fn sliders_top(layout: &Layout) -> f32 {
 }
 
 /// 面板里每个滑块的行矩形，纵向依次排布。
-///
-/// 行矩形就是滑块的命中区：整行（含名称那一行）都能按下去，手指不用瞄准
-/// 那 16px 的轨道。
 pub fn slider_rects(layout: &Layout) -> Vec<(Slider, Rect)> {
     let mut out = Vec::with_capacity(SLIDERS.len());
     let mut y = sliders_top(layout);
@@ -243,9 +236,6 @@ pub fn slider_rects(layout: &Layout) -> Vec<(Slider, Rect)> {
 }
 
 /// 滑块行里轨道的矩形：行底部那一条，绘制与命中都用这一份几何。
-///
-/// 交给统一滑杆原语的矩形是 32px 高的控件区，原语在里面居中画 16px 轨道、
-/// 上下各探出 6px 的竖条滑块，点哪滑到哪的换算也按同一个矩形算。
 pub fn slider_track(row: Rect) -> Rect {
     Rect::new(row.x, row.bottom() - SLIDER_TRACK_H, row.w, SLIDER_TRACK_H)
 }
@@ -282,9 +272,6 @@ pub fn button_at(layout: &Layout, x: f32, y: f32) -> Option<Button> {
 }
 
 /// 命中滑块，并返回点击位置对应的归一化值（`-1.0..=1.0`）。
-///
-/// 换算走统一滑杆的命中函数：范围按滑块实际能到的两端算，点在哪滑块就到哪，
-/// 不会出现「点在最左端、滑块还差半个半径」的错位。
 pub fn slider_at(layout: &Layout, x: f32, y: f32) -> Option<(Slider, f32)> {
     slider_rects(layout)
         .into_iter()
@@ -298,8 +285,6 @@ pub fn slider_at(layout: &Layout, x: f32, y: f32) -> Option<(Slider, f32)> {
 }
 
 /// 滑块横向位置（`0.0..=1.0`）换算成参数值（`-1.0..=1.0`）。
-///
-/// 拖动时只认横坐标：指针滑出面板边界，滑块仍然跟着走，直到松手为止。
 pub fn slider_value_at(layout: &Layout, slider: Slider, x: f32) -> Option<f32> {
     slider_track_of(layout, slider)
         .map(|track| ratio_to_value(hit::hit_slider_value(track, x)))

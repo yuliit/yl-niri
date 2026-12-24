@@ -75,12 +75,6 @@ pub fn render_all(input: &RenderInput<'_>) -> Vec<GeneratedFile> {
 
 /// 解析 `[keys].mode = "auto"`：主配置自己已有 `binds` 段时只输出 yl 专属键位，
 /// 否则输出完整桌面键位。
-///
-/// 同一份片段既要能追加进原厂配置（不产生重复键位），又要在 yl 接管整份配置时
-/// 提供完整桌面键位，所以判断必须在渲染前做，而不是写死在配置里。
-///
-/// 放在 `yl-core` 而不是命令行：`yld` 热重载时也要渲染，两处必须同源，否则
-/// 命令行与守护进程生成的 `niri.kdl` 会不一致。
 pub fn resolve_key_mode(config: &mut Config) {
     if config.keys.mode != KeyMode::Auto {
         return;
@@ -108,8 +102,7 @@ pub fn write_all(files: &[GeneratedFile]) -> io::Result<()> {
 
 /// 写入启动器条目，返回条目数。
 ///
-/// 与派生配置一起写：组件清单是静态的，但「装好了却搜不到」这种状态
-/// 只能靠每次渲染都补一遍来避免。
+/// 与派生配置一起写：组件清单是静态的，但只有条目落盘，启动器才搜得到套件组件。
 pub fn write_app_entries() -> io::Result<usize> {
     apps::write_all()
 }

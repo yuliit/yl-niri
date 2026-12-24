@@ -1,12 +1,9 @@
-//! 无线网络的链路质量：读 `/proc/net/wireless` 并折算成四档。
+//! 无线网络链路质量：读 `/proc/net/wireless` 并折算为四档。
 //!
-//! 状态栏的扇形图标与网络面板的信号格必须同一口径——两处曾各写一份解析，
-//! 一处理了表头一处没处理，同一张网卡就会画出不同的格数。解析与折算放在
-//! 这里，调用方只负责挑选网卡。
+//! 状态栏的扇形图标与网络面板的信号格必须同口径。此前两处各写一份解析，一处理了表头、
+//! 一处没有，同一张网卡会画出不同格数；解析与折算因此收敛于此，调用方只负责挑选网卡。
 
 /// 解析 `/proc/net/wireless`：跳过两行表头，取链路质量列。
-///
-/// 返回（网卡名，信号档位）；读不懂的行直接跳过，不让整份快照失败。
 pub fn parse_wireless(text: &str) -> Vec<(String, u8)> {
     text.lines()
         .skip(2)
@@ -21,8 +18,6 @@ pub fn parse_wireless(text: &str) -> Vec<(String, u8)> {
 }
 
 /// 链路质量（常见满格 70）折算成 0..=4 档。
-///
-/// 0 表示没信号；超过满格封顶在 4，不会画出第五道弧。
 pub fn signal_level(quality: f32) -> u8 {
     if quality <= 0.0 {
         return 0;
@@ -42,7 +37,7 @@ mod tests {
         assert_eq!(signal_level(20.0), 2);
         assert_eq!(signal_level(40.0), 3);
         assert_eq!(signal_level(70.0), 4);
-        // 超过满格也封顶在 4，不会画出第五道弧。
+        // 超过满格同样封顶在 4。
         assert_eq!(signal_level(120.0), 4);
         assert_eq!(signal_level(200.0), 4);
     }

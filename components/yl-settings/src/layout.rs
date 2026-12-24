@@ -39,10 +39,7 @@ pub const PAD: f32 = Spacing::standard().pad();
 pub const GAP: f32 = Spacing::standard().gap();
 /// 控件区宽度：开关、滑块、多选共用同一列宽，视觉上对齐。
 pub const CONTROL_W: f32 = 220.0;
-/// 二级页项的高度。一级分组头更矮，两者首尾相接拼成整组卡片。
-///
-/// 同一组内的行首尾相接：整组是一张连续的圆角卡片，组内只靠一条细线分隔，
-/// 组与组之间才留出 [`NAV_GROUP_GAP`]。
+/// 二级页项的高度。
 pub const NAV_ITEM_H: f32 = 48.0;
 /// 一级分组头的高度。
 pub const NAV_HEADER_H: f32 = 40.0;
@@ -78,8 +75,6 @@ pub const TILE_H_MAX: f32 = 94.0;
 /// 磁贴间距。
 pub const TILE_GAP: f32 = Spacing::standard().xs;
 /// 磁贴圆角：缩略图裁剪与磁贴描边共用同一个值，避免「图圆一个角、框圆另一个角」。
-///
-/// 取全桌面统一的那一档，磁贴与旁边的行卡片、按钮才是同一种曲率。
 pub const TILE_RADIUS: f32 = widget::RADIUS;
 /// 磁贴下方名称行的高度。
 pub const TILE_CAPTION_H: f32 = 18.0;
@@ -340,9 +335,6 @@ pub struct NavGeom {
 }
 
 /// 一行的高度：分组头更矮，页项更松。
-///
-/// 页项的高度按所属分组的展开进度缩放：折叠到一半时行高也只剩一半，
-/// 整列的高度连续变化，不会一步跳变。
 pub fn nav_row_h(entry: &NavEntry) -> f32 {
     match entry.page {
         Some(_) => NAV_ITEM_H * entry.reveal.clamp(0.0, 1.0),
@@ -352,8 +344,7 @@ pub fn nav_row_h(entry: &NavEntry) -> f32 {
 
 /// 这一行是否还在屏幕上占高度。
 ///
-/// 折叠到底的页项高度为 0：它仍留在行序列里（槽位不能跳），但绘制与
-/// 圆角判断都要跳过，否则 0 高度的描边会在地上留一条 1px 的线。
+/// 折叠到底的页项高度为 0：它仍留在行序列里（槽位不能跳），但绘制与命中都要跳过。
 pub fn nav_row_visible(entry: &NavEntry) -> bool {
     nav_row_h(entry) > 0.5
 }
@@ -378,9 +369,6 @@ pub fn nav_total(entries: &[NavEntry]) -> f32 {
 }
 
 /// 页项高亮块：行内四周各让一点，避免贴着分组卡片的描边。
-///
-/// 上下留白也按展开进度收缩：整行收成 0 时高亮块正好跟着消失，
-/// 而不是在行还剩几像素时被夹成一条突然不见的细线。
 pub fn nav_highlight(rect: Rect, reveal: f32) -> Rect {
     let reveal = reveal.clamp(0.0, 1.0);
     let inset_y = 3.0 * reveal;
@@ -393,8 +381,6 @@ pub fn nav_highlight(rect: Rect, reveal: f32) -> Rect {
 }
 
 /// 整列的行矩形与页项高亮块。
-///
-/// 一级分组头与二级页项共用同一条排布，绘制、命中、滚动都以它为准。
 pub fn nav_geom(layout: &Layout, entries: &[NavEntry], scroll: f32) -> NavGeom {
     let offset = scroll.clamp(0.0, nav_max_scroll(layout, entries));
     let x = layout.sidebar.x + SIDEBAR_PAD;
@@ -416,11 +402,7 @@ pub fn nav_geom(layout: &Layout, entries: &[NavEntry], scroll: f32) -> NavGeom {
     NavGeom { rows, pages }
 }
 
-/// 行是否是一组里的首行 / 末行：组内首尾用大圆角，中间行用小圆角，
-/// 整组看起来才是一张连续的卡片。
-///
-/// 判定只看还占高度的行：一组收起来之后，组内页项高度为 0，此时分组头
-/// 自己既是首行也是末行，四角都该是大的，读起来才像一张独立的卡片。
+/// 行是否是一组里的首行 / 末行：组内首尾用大圆角，中间行用小圆角。
 pub fn nav_group_edges(entries: &[NavEntry], row: usize) -> (bool, bool) {
     let Some(entry) = entries.get(row) else {
         return (false, false);
@@ -433,9 +415,6 @@ pub fn nav_group_edges(entries: &[NavEntry], row: usize) -> (bool, bool) {
 }
 
 /// 每个分组在列表里占的槽位区间（左闭右开）。
-///
-/// 分组卡片、组内分隔线都以它为准，因此切分只在这里算一次。导航栏与
-/// 设置行共用同一套切分规则。
 pub fn group_ranges(count: usize, breaks: &[usize]) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
     let mut start = 0;
@@ -672,9 +651,6 @@ pub fn row_rect(layout: &Layout, index: usize, scroll: f32) -> Rect {
 }
 
 /// 内容区左右留白。
-///
-/// 比页头那档内边距宽一档：设置项整组是一张卡片，卡片贴着窗口边缘会显得
-/// 拥挤；窗口窄时按比例收窄，保证卡片始终放得下控件列。
 pub fn content_pad(layout: &Layout) -> f32 {
     pad_for(layout.content.w)
 }
@@ -696,16 +672,11 @@ pub fn control_rect(row: Rect) -> Rect {
 }
 
 /// 滑块可点击的轨道区域（比控件区略窄，留出数值文字）。
-///
-/// 高度给到 32 是留给滑块竖条的活动余地：绘制层据此画出 16px 的胶囊轨道
-/// 与 28px 的竖条滑块，点哪滑到哪的命中换算也用同一个矩形。
 pub fn slider_track(control: Rect) -> Rect {
     Rect::new(control.x, control.center_y() - 16.0, control.w, 32.0)
 }
 
 /// 应用页每行右侧的「卸载」按钮。
-///
-/// 放在控件列的最右侧，与配置行的控件列对齐，扫一眼就能看出哪些行能卸载。
 pub fn app_action_rect(row: Rect) -> Rect {
     let control = control_rect(row);
     let width = APP_ACTION_W.min(control.w);
@@ -718,9 +689,6 @@ pub fn app_action_rect(row: Rect) -> Rect {
 }
 
 /// 多选行展开的下拉菜单几何。
-///
-/// 菜单贴着控件右对齐展开：控件本身占一列，右对齐后菜单不会压到行标题；
-/// 下方空间不够时翻到控件上方，始终整个落在内容区内。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuGeom {
     pub panel: Rect,

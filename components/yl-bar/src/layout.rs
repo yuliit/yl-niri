@@ -1,11 +1,6 @@
-//! 状态栏的几何：沿主轴分成「起始组」「时钟」「末端组」三块内容矩形，纯计算不碰画布。
+//! 状态栏几何：沿主轴切出起始组、时钟、末端组三块内容矩形，纯计算不碰画布。
 //!
-//! 横向（顶 / 底）时起始组贴左、末端组贴右，时钟居中；竖向（左 / 右）时起始组
-//! 贴上、末端组贴下，时钟居中。起始组里依次是「开始按钮 → 工作区胶囊 → 窗口
-//! 胶囊」，末端组里依次是「状态图标 → 电量」。时钟单独占中段：读数在屏幕正中，
-//! 视线不必往角落找，两端各一组也让中段互不挤压。
-//!
-//! 所有子矩形都算在这里，绘制与命中测试共用同一份结果。
+//! 横向（顶 / 底）时起始组贴左、末端组贴右、时钟居中；纵向布局按同样规则换轴。
 
 use yl_ui::geom::Rect;
 use yl_ui::Spacing;
@@ -30,10 +25,6 @@ const PILL_CROSS_SHARE: f32 = 0.72;
 const PILL_CROSS_MIN: f32 = 18.0;
 const PILL_CROSS_MAX: f32 = 30.0;
 /// 工作区胶囊的横截尺寸。
-///
-/// 状态图标的墨迹统一高 13px（16px 外框里的安全区），胶囊是实心块，比
-/// 描边图标显眼，所以直接取墨迹高度：两者视觉上一样高，胶囊不会显得更粗。
-/// 未选中胶囊按 2/3 缩短后仍有约 19px 宽，明显是横的。
 pub const PILL_CROSS: f32 = 13.0;
 
 /// 主轴方向：横向条（顶 / 底）与竖向条（左 / 右）。
@@ -50,8 +41,6 @@ impl Axis {
 }
 
 /// 一帧里各段的自然长度，由绘制层按文本实测后传进来。
-///
-/// 几何只吃长度，不关心内容是什么，因此可以脱离字体引擎单独测试。
 #[derive(Clone, Copy, Debug)]
 pub struct Content<'a> {
     /// 开始按钮占的长度。
@@ -71,9 +60,6 @@ pub struct Content<'a> {
 }
 
 /// 一帧状态栏的布局结果。
-///
-/// `start` / `end` 是**内容**矩形，沿主轴两端已经让出内边距；组背景由
-/// [`island_rect`] 反推，整条式背景直接用 [`surface`](Self::surface)。
 #[derive(Clone, Debug, PartialEq)]
 pub struct BarLayout {
     pub surface: Rect,
@@ -318,17 +304,12 @@ impl BarLayout {
 }
 
 /// 胶囊的横截尺寸：横向条里是高度，竖向条里是宽度。
-///
-/// 取两条边里较短的那条，横竖两种排布共用同一套比例。工作区胶囊的长短也按
-/// 它换算，横竖切换时同一段胶囊的比例才不会变。
 pub fn cross_size(surface: Rect) -> f32 {
     let cross = surface.w.min(surface.h);
     (cross * PILL_CROSS_SHARE).clamp(PILL_CROSS_MIN, PILL_CROSS_MAX)
 }
 
 /// 状态栏上可点击的区域。
-///
-/// 区域与反馈动画的槽位一一对应，命中测试和绘制都按同一份几何走，
 /// 因此不会出现「看得到高亮但点不动」的错位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Region {
@@ -347,7 +328,6 @@ pub enum Region {
 }
 
 /// 命中某个区域。
-///
 /// 胶囊与图标落在组内部，必须先判，否则会被组整体吞掉。
 pub fn hit(layout: &BarLayout, pad: f32, x: f32, y: f32) -> Option<Region> {
     for (index, rect) in layout.windows.iter().enumerate() {
@@ -416,9 +396,6 @@ fn gap_for(empty: bool, gap: f32) -> f32 {
 }
 
 /// 按可用长度截取胶囊窗口，返回（起始下标，各胶囊长度）。
-///
-/// 全部放得下就整排显示；放不下时以激活项为中心向两侧扩张，保证当前
-/// 工作区一定看得见，剩下的宁可少显示也不挤进末端组。
 fn fit_pills(widths: &[f32], max: f32, focus: usize) -> (usize, Vec<f32>) {
     if widths.is_empty() {
         return (0, Vec::new());
@@ -428,7 +405,7 @@ fn fit_pills(widths: &[f32], max: f32, focus: usize) -> (usize, Vec<f32>) {
     }
     let focus = focus.min(widths.len() - 1);
     if widths[focus] > max {
-        // 连一个胶囊都放不下时干脆不显示，免得压到末端组。
+        // 连一个胶囊都放不下时直接不显示，免得压到末端组。
         return (0, Vec::new());
     }
     let mut start = focus;

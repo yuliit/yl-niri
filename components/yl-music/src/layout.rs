@@ -242,9 +242,6 @@ pub fn lyrics_rect(layout: &Layout) -> Rect {
 }
 
 /// 第 `index` 行（`index` 是相对可见区的行号，0 起）。
-///
-/// 曲库不滚动，行号即相对可见区；行高与行矩形与文件管理器、任务管理器共用
-/// 同一份计算。
 pub fn row_rect(layout: &Layout, index: usize) -> Rect {
     widget::row_rect(list_rect(layout), ROW_H, index, 0.0)
 }

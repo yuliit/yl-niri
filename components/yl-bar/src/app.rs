@@ -1,13 +1,6 @@
 //! 状态栏的主循环：建表面、接数据源、算节拍、分发输入。
 //!
-//! 一轮循环的输入有四个来源：Wayland 事件（`App::pump`）、IPC 指令
-//! （`Listener::poll`）、niri 的窗口事件流、托盘快照；输出只有一件事——这一帧
-//! 要不要重画。等待时长取四者的最早截止时刻：时钟的整秒对齐、动画的下一帧、
-//! 采样间隔，都没有时就直接阻塞，静止态 CPU 为 0。
-//!
-//! 输入一律先翻译成私有的 `Effect`（切换工作区、调音量、开浮层……）再统一执行，
-//! 这样「按键做什么」和「怎么改状态、怎么发命令」分开，点击与快捷键走同一
-//! 条路径。
+//! 一轮循环的输入有四路：Wayland 事件（`App::pump`）、IPC 指令、niri 事件流与动画定时器。
 
 use crate::{clock, flyout, ime, layout, paint, power, status, tray, weather};
 use std::process::{Command, ExitCode, Stdio};
@@ -111,7 +104,7 @@ fn main_loop() -> Result<(), String> {
     // 改了开关时在下面循环里按最新值补起 / 停掉。
     //
     // 城市记一份当前线程正在用的：改城市没法在线程里热切换（请求地址在
-    // 循环里算），只能丢掉旧线程重起一个，这一份就是判断「要不要重起」的依据。
+    // 循环里算），只能丢掉旧线程重起一个，这一份即判断「要不要重起」的依据。
     let mut weather_city = bar.weather_city.clone();
     let mut weather =
         bar.weather.then(|| weather::Weather::spawn(&weather_city));
@@ -204,7 +197,7 @@ fn main_loop() -> Result<(), String> {
         if let Some(snapshot) = tray.poll() {
             let changed = state.set_tray_icons(snapshot.icons);
             dirty |= changed;
-            // 浮层里画的就是这些图标，快照一变就得跟着重画。
+            // 浮层里画的即这些图标，快照一变就得跟着重画。
             if changed {
                 flyout_dirty = true;
             }
@@ -232,7 +225,7 @@ fn main_loop() -> Result<(), String> {
                     painted = None;
                     upload = FrameUpload::new();
                     dirty = true;
-                    // 绑定协议时合成器已经把工作区发过来了，这里顺手补一次
+                    // 绑定协议时合成器已经把工作区发过来了，这里顺带补一次
                     // 快照，避免重建表面后短暂显示空的中岛。
                     state.set_workspaces(app.workspaces());
                 }
@@ -620,7 +613,7 @@ fn on_input(
                             None => None,
                         };
                         let mut effect = activate(released, state, app, anchor);
-                        // 托盘入口的格子就是浮层的贴靠点：图标在屏幕上的
+                        // 托盘入口的格子即浮层的贴靠点：图标在屏幕上的
                         // 位置直接来自这一帧的布局，不用再换算一次。
                         if effect.toggle_tray {
                             effect.tray_icon = match (layout, released) {
@@ -655,10 +648,6 @@ fn on_input(
 }
 
 /// 滚轮落在音量图标上时直接加减音量。
-///
-/// 滚轮事件不带坐标，所以用悬停区域判断指针停在哪一格；其余区域滚轮无效，
-/// 不抢别的手势。麦克风的音量在音量面板里调：状态栏上只有一个图标，滚轮
-/// 改输出音量才是符合直觉的那个。
 fn scroll_volume(state: &BarState, value: f64) -> Effect {
     let Some(Region::Tray(index)) = state.hover else {
         return Effect::default();
@@ -703,7 +692,7 @@ fn activate(
         }
         Region::Workspace(index) => {
             switch_workspace(state, app, index);
-            // 切工作区不弹面板，但开着的浮层该顺手收起来。
+            // 切工作区不弹面板，但开着的浮层该顺带收起来。
             return Effect {
                 close_tray: true,
                 ..Effect::default()
@@ -712,7 +701,7 @@ fn activate(
         Region::Tray(index) => {
             if let Some(item) = state.tray.get(index) {
                 match item.kind {
-                    // 折叠箭头只管浮层：展开时再点一下就是收起。
+                    // 折叠箭头只管浮层：展开时再点一下即收起。
                     TrayKind::TrayMore => {
                         return Effect {
                             toggle_tray: true,
@@ -767,18 +756,7 @@ fn activate(
 }
 
 /// 面板贴靠点：面板中线对准被点图标的中线，本体上缘落在状态栏下方
-/// `window_gap` 处——与应用窗口的顶缘同一条线。
-///
-/// Win11 / macOS / DMS 的状态栏弹出都是「点哪儿出哪儿」：面板从被点的那个
-/// 图标正下方掉出来，中线对齐图标中线。开始按钮在最左边，中线对齐后左半
-/// 边会出屏，面板自己会把它夹回屏幕内，于是自然贴住左缘。
-///
-/// 状态栏表面本身左右各让出了 `margin_side`，因此屏幕宽度要把它补回来，
 /// 否则面板会整体偏左一个边距的量。
-///
-/// 浮层协议只能表达「距顶缘」，横向靠「中线位置」自己算边距，所以贴边
-/// 弹出只对顶栏成立：底栏与竖条退回合成器居中，比弹到屏幕外或压在状态栏
-/// 上更自然。
 fn panel_anchor(
     region: Region,
     layout: &BarLayout,
@@ -804,12 +782,7 @@ fn panel_anchor(
     })
 }
 
-/// 输入法浮层的贴靠点：图标在屏幕上的位置，换算成「贴着哪条边、离这条边
-/// 多远」。
-///
-/// 上下栏里栏是横向拉满的，所以图标的横坐标加上左侧外边距就是屏幕横坐标；
-/// 左右栏里栏是纵向拉满的，同理只拿得到纵坐标。缺的那一维交给输入法自己按
-/// output 尺寸补——状态栏不猜屏幕有多大。
+/// 输入法浮层的贴靠点：把图标在屏幕上的位置换算成「贴哪条边、距边多远」。
 fn ime_anchor(bar: &BarFile, icon: Rect) -> (i32, i32, ime::Edge) {
     let side = bar.margin_side as i32;
     // 浮层与栏之间留一档和窗口一样的间距，看起来才像同一套排版。
@@ -841,13 +814,6 @@ fn ime_anchor(bar: &BarFile, icon: Rect) -> (i32, i32, ime::Edge) {
 }
 
 /// 右键动作：音量图标切麦克风静音。
-///
-/// 窗口胶囊的右键不再直接关窗，而是弹出菜单（见 [`open_window_menu`]）；
-/// 菜单里再点一下「关闭窗口」才真的关掉。这条路径仍然是没有标题栏时的兜底：
-/// 客户端不画 CSD（比如只认 CSD 的终端被要求无装饰）时，状态栏照样能把窗口
-/// 关掉，不用记快捷键。
-///
-/// 返回是否动过系统状态。
 fn secondary(region: Option<Region>, state: &BarState) -> bool {
     match region {
         Some(Region::Tray(index)) => {
@@ -861,9 +827,6 @@ fn secondary(region: Option<Region>, state: &BarState) -> bool {
 }
 
 /// 真正要摆进浮层的托盘图标下标。
-///
-/// 输入法自带的那一项没有图标，画出来就是个空方框；右岛已经有自己的输入法
-/// 图标，浮层里再来一格纯属重复，所以跳过它——跳过的位置不占格子。
 fn app_indices(icons: &[tray::Icon], builtins: &[TrayItem]) -> Vec<usize> {
     let has_ime = builtins.iter().any(|item| item.kind == TrayKind::Ime);
     icons
@@ -876,12 +839,9 @@ fn app_indices(icons: &[tray::Icon], builtins: &[TrayItem]) -> Vec<usize> {
         .collect()
 }
 
-/// 右岛这一排图标：托盘箭头打头，内置图标按模块顺序跟在后面。
+/// 右岛图标行：托盘箭头打头，内置图标按模块顺序跟随。
 ///
-/// 第三方图标不占状态栏：右岛只放一个折叠箭头，点开才看得到图标。箭头
-/// 常驻不隐藏——它是这个浮层的固定入口，不该因为此刻还没有应用注册就让
-/// 入口凭空消失。它排在最左一格（最靠中岛的那端），之后才是输入法、
-/// 音量、网络、蓝牙，电量固定在整排最右。
+/// 箭头常驻不隐藏：它是这个浮层的固定入口，不因当前没有应用注册而消失。
 fn tray_row(builtins: &[TrayItem]) -> Vec<TrayItem> {
     let mut items = Vec::with_capacity(builtins.len() + 1);
     items.push(TrayItem {
@@ -945,8 +905,6 @@ fn toggle_tray(
 }
 
 /// 收起应用托盘浮层；本来就没展开时什么都不做。
-///
-/// 这里只启动退场动画，表面由主循环在 [`Flyout::is_gone`] 之后销毁：抽屉
 /// 得先把「滑出去」演完，否则屏幕上看到的是整块瞬间消失。
 fn close_tray(slot: &mut Option<Flyout>, state: &mut BarState) -> bool {
     let Some(open) = slot.as_mut() else {
@@ -957,12 +915,6 @@ fn close_tray(slot: &mut Option<Flyout>, state: &mut BarState) -> bool {
 }
 
 /// 右键窗口胶囊：弹出菜单，或收起已经开在这个窗口上的菜单。
-///
-/// 菜单只装一件事：「关闭窗口」。左键点胶囊是切换窗口，关窗收进右键菜单后
-/// 就不会再出现「想切过去、手一抖却把它关了」。
-///
-/// 同一颗胶囊右键第二次是收起而不是重开：菜单里唯一的选项就是关窗，若再
-/// 弹一份一模一样的出来，「反悔」就没有任何出口——看起来像点了没反应。
 #[allow(clippy::too_many_arguments)]
 fn open_window_menu(
     app: &mut App,
@@ -1046,10 +998,6 @@ struct FlyoutEffect {
 }
 
 /// 浮层上的指针事件：悬停高亮、按下反馈、松开把图标交给应用。
-///
-/// 托盘浮层的状态和状态栏是两套：这里不动 `BarState`，点完图标也不收起
-/// 浮层——Win11 里点托盘图标是唤起应用，浮层留着，用户接着点下一个更顺手。
-/// 菜单相反：点完「关闭窗口」菜单的使命就结束了，立刻收起。
 fn on_flyout_input(
     open: &mut Flyout,
     event: &InputEvent,
@@ -1171,11 +1119,7 @@ fn open_panel(view: &str, anchor: Option<Anchor>) {
 }
 
 /// 在终端里打开一个命令行工具（`nmtui`、`bluetoothctl` 之类）。
-///
-/// 返回是否动过系统状态：拉起窗口本身不改系统状态，所以是 `false`。
-///
 /// 工具没装时不能什么都不做——点下去毫无反应，用户只会以为状态栏坏了。
-/// 这时退回快捷设置面板，至少给一个看得见的响应。
 fn open_tool(program: &str) -> bool {
     if !in_path(program) {
         eprintln!("[yl-bar] 未安装 {program}，改开快捷设置面板");
@@ -1199,9 +1143,6 @@ fn in_path(program: &str) -> bool {
 }
 
 /// 拉起一个子进程并放开标准流，失败只打日志。
-///
-/// 成功时把子进程交给独立线程 wait：不回收的话，子进程退出后会在进程表里
-/// 留一个 `<defunct>`，攒多了会占满 PID 表。
 fn spawn_quiet(binary: &std::path::Path, args: &[&str], label: &str) {
     let spawned = Command::new(binary)
         .args(args)
@@ -1220,8 +1161,6 @@ fn spawn_quiet(binary: &std::path::Path, args: &[&str], label: &str) {
 }
 
 /// 切换到第 `index` 个工作区。
-///
-/// 合成器不允许激活的工作区（例如 pinned）点了也不该发请求，直接忽略。
 fn switch_workspace(state: &BarState, app: &mut App, index: usize) {
     let Some(workspace) = state.workspaces.get(index) else {
         return;
@@ -1235,9 +1174,6 @@ fn switch_workspace(state: &BarState, app: &mut App, index: usize) {
 }
 
 /// 按状态栏配置创建 layer：位置决定锚在哪一条边。
-///
-/// 顶 / 底栏是「拉满宽度、固定高度」，左 / 右栏是「拉满高度、固定宽度」，
-/// 因此同一份配置里的 `height` 在竖条里当作厚度来用。
 fn create_layer(app: &mut App, bar: &BarFile) -> Result<SurfaceId, String> {
     let thickness = bar.surface_thickness();
     let margin = bar.layer_margin();
@@ -1289,7 +1225,7 @@ fn apply_requests(
                 });
                 *dirty |= state.set_panel_attach(attached, at);
             }
-            // 别的组件要弹层时顺手收起托盘浮层：两块浮层都独占键盘，
+            // 别的组件要弹层时顺带收起托盘浮层：两块浮层都独占键盘，
             // 叠在一起时后弹出的那个反而可能拿不到焦点。
             ComponentRequest::Hide => {
                 *dirty |= close_tray(flyout, state);
@@ -1390,7 +1326,7 @@ mod tests {
         let row = tray_row(&builtins);
         assert_eq!(row.len(), 4);
         assert_eq!(row[0].kind, TrayKind::TrayMore);
-        // 内置图标一个不动地跟在后面：右岛从左到右就是托盘、输入法、
+        // 内置图标一个不动地跟在后面：右岛从左到右即托盘、输入法、
         // 音量、网络，与用户读图的顺序一致。
         assert_eq!(
             row[1..].iter().map(|item| item.kind).collect::<Vec<_>>(),

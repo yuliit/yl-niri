@@ -64,15 +64,8 @@ pub const CRUMB_GAP: f32 = 14.0;
 /// 搜索框里路径文字左侧的起点：让出放大镜图标的位置。
 pub const PATH_INSET: f32 = 38.0;
 /// 搜索框高度：与确认框输入行同一档。
-///
-/// 圆角是全桌面共用的那一档，框越矮曲率看起来越圆：36 高的框会比 40 高的
-/// 输入行明显「圆一圈」。取输入行的高度之后，搜索框与其它文本框的拐角
-/// 在视觉上才完全重合。
 pub const SEARCH_H: f32 = 40.0;
 /// 搜索框右端选项按钮的边长，以及它与框边的距离。
-///
-/// 按钮放在框里而不是框外：它属于搜索框的一部分，与路径文字共享同一条底，
-/// 工具栏右侧也就不必再多挤一个独立按钮。
 pub const SEARCH_MENU: f32 = CLOSE_SIZE;
 pub const SEARCH_MENU_INSET: f32 = 4.0;
 
@@ -108,8 +101,6 @@ pub struct Layout {
 }
 
 /// 右键菜单的几何：卡片 + 每一项的矩形。
-///
-/// 菜单从指针落点展开，靠近窗口右/下边缘时向内收，保证整块始终可见。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Menu {
     pub card: Rect,
@@ -159,9 +150,6 @@ pub const SORT_SORTS: usize = 6;
 pub const SORT_MENU_ITEMS: usize = SORT_SORTS;
 
 /// 排序菜单的几何：卡片、顶部图标大小一行、一条分割线与各项。
-///
-/// 与右键菜单不同，排序菜单从工具栏按钮往下展开，位置由按钮决定；
-/// 靠近窗口下边缘时向上翻，保证整块始终可见。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SortMenu {
     pub card: Rect,
@@ -400,8 +388,6 @@ pub fn view_segment(layout: &Layout, index: usize) -> Rect {
 }
 
 /// 面包屑的一段：显示名、跳转目标与矩形。
-///
-/// `path` 为 `None` 表示这一段是省略号占位，只占位置不响应点击。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Crumb {
     pub label: String,
@@ -423,8 +409,6 @@ pub fn crumb_area(layout: &Layout) -> Rect {
 }
 
 /// 路径拆成「显示名 + 跳转目标」的段，从根开始。
-///
-/// 目录一律是绝对路径，因此每一段的跳转目标就是累积到此处的路径前缀。
 fn crumb_segments(dir: &Path) -> Vec<(String, PathBuf)> {
     use std::path::Component;
     let mut segments: Vec<(String, PathBuf)> = Vec::new();
@@ -536,9 +520,6 @@ pub fn crumb_at(crumbs: &[Crumb], x: f32, y: f32) -> Option<usize> {
 }
 
 /// 一个标签页的状态：打开着的目录，以及切回它时要恢复的光标与滚动。
-///
-/// 标签只记这三样：多标签的价值在「同时停在几个地方」，历史栈跟着当前
-/// 标签走，切回某个标签时从它停下的位置继续。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tab {
     pub dir: PathBuf,
@@ -634,11 +615,9 @@ pub fn close_at(layout: &Layout, x: f32, y: f32) -> bool {
     chrome::hits_close(layout.close, x, y)
 }
 
-/// 工具栏空白处是否是拖动把手。
+/// 工具栏空白处是否为拖动把手。
 ///
-/// 无边框窗口没有服务端标题栏：工具栏里按钮之间的空隙不响应点击，
-/// 可以当作拖动把手；按钮与关闭键上必须排除，否则「点按钮」会变成
-/// 「拖窗口」。标签栏与内容区各自响应点击，都不算把手。
+/// 无边框窗口没有服务端标题栏，工具栏空白区可以当作拖动把手，命中判定必须与绘制同源。
 pub fn title_at(layout: &Layout, x: f32, y: f32) -> bool {
     if !layout.toolbar.contains(x, y) || close_at(layout, x, y) {
         return false;

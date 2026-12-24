@@ -1,9 +1,6 @@
 //! `yld` 的 Unix Socket 服务端。
 //!
-//! 监听放在独立线程，主线程继续跑 Wayland 事件循环；两边只通过通道交换
-//! 「请求 + 一个应答通道」。这样主线程拿到请求时手里握着应答通道，处理完
-//! 直接回填，监听线程再把应答写回客户端——全程不需要锁，也不会让 `yl`
-//! 的同步调用被 Wayland 事件阻塞。
+//! 监听放在独立线程，主线程继续跑 Wayland 事件循环，两者只通过请求队列与唤醒管道交接。
 
 use std::io::Write;
 use std::os::unix::io::{AsRawFd, RawFd};
@@ -22,16 +19,11 @@ pub struct Incoming {
 }
 
 /// 等主循环回填应答的上限。
-///
-/// 客户端自己 30 秒就放弃了，再晚写回的应答没人会读。给一个比它宽裕的
-/// 值：既能容忍生成壁纸这类慢操作，又不会在主循环真的卡死时让连接线程
-/// 无限期挂着。
 const REPLY_WAIT_SECS: u64 = 60;
 
 /// 请求队列与它的唤醒管道。
 ///
-/// 唤醒管道让主循环在空闲时能一直阻塞：否则「有没有新请求」只能靠固定节拍
-/// 轮询，`yl` 命令的延迟与空转开销都被这个节拍绑死。
+/// 唤醒管道让主循环在空闲时能一直阻塞，否则「有没有新请求」只能靠固定节拍轮询。
 pub struct Requests {
     receiver: Receiver<Incoming>,
     /// 读端非阻塞，主循环清空时不会被卡住。
@@ -52,9 +44,8 @@ impl Requests {
 
 /// 在 `yld` 的标准路径上启动监听，返回请求队列。
 ///
-/// 绑定失败直接上报：一个拿不到 socket 的守护对用户毫无用处（`yl` 的所有
-/// 命令都会失败），而且第二个实例继续跑会重复接管壁纸与 gamma，必须当场
-/// 退出让用户看到原因。
+/// 路径已被占用说明已有实例在跑：此时不带 `--socket` 的命令都会失败，
+/// 且第二个实例会重复接管壁纸与 gamma，因此必须当场退出。
 pub fn spawn() -> Result<Requests, IpcError> {
     let server = Server::bind_yld()?;
     let (tx, receiver) = channel();
@@ -73,11 +64,6 @@ pub fn spawn() -> Result<Requests, IpcError> {
 }
 
 /// 监听线程主体：只做 `accept`，每条连接交给独立线程处理。
-///
-/// 「一次连接处理一条请求」会让监听线程钉在读请求行、或等主循环回填应答
-/// 上。主循环一卡（生成壁纸、读剪贴板、等 NetworkManager），后面的客户端
-/// 就全部排不进来，表现正是「组件再也叫不出来」。把连接挪进独立线程后，
-/// 监听线程永远只做 `accept`，谁卡住都只影响它自己那条连接。
 fn serve(server: Server, tx: Sender<Incoming>, wake: Option<UnixStream>) {
     loop {
         let client = match server.accept() {

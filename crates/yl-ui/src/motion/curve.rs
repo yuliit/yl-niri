@@ -7,10 +7,6 @@ use crate::geom::{Insets, Radii, Rect};
 use crate::paint::Color;
 
 /// 缓动曲线。
-///
-/// 除两条通用曲线外，其余都是 Material 3 的标准曲线，方向语义与 M3 一致：
-/// `*Decelerate` 用于「进场」——元素减速停稳；`*Accelerate` 用于「退场」——
-/// 元素加速离开，让用户感觉它已经走了，而不是慢吞吞地消失。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Easing {
     Linear,

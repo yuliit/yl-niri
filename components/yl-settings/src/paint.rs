@@ -188,9 +188,6 @@ fn draw_header(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 pub const HEADER_TITLE: &str = "设置";
 
 /// 把窗口页头的固定尺寸翻译成外壳参数。
-///
-/// 页头高度、内边距、关闭按钮边长都沿用 [`crate::layout`] 里已有的常量，
-/// 这样外壳画出来的关闭按钮与命中测试用的 `layout.close` 完全重合。
 pub fn chrome_for(layout: &crate::layout::Layout, scale: &TypeScale) -> Chrome {
     let header = layout.header;
     let mut spec =
@@ -313,9 +310,6 @@ fn draw_sidebar_avatar(
 }
 
 /// 搜索框里文字实际占用的矩形：左边让出放大镜，右边留出内边距。
-///
-/// 绘制与输入法光标上报共用这一份几何，光标才会贴在最后一个字后面，候选窗
-/// 也才会贴着正在拼写的字弹出来。
 pub fn search_text_rect(field: Rect) -> Rect {
     let pad = field.h * 0.30;
     let icon = Rect::new(field.x + pad, field.center_y() - 8.0, 16.0, 16.0);
@@ -375,9 +369,6 @@ fn draw_sidebar_search(
 }
 
 /// 分组卡片的外接矩形：行矩形上下各收一档，相邻两组之间就留出空白。
-///
-/// 行高与命中区域都不动，只收卡片本身，因此滚动、点击与画出来的内容仍然
-/// 一一对应。
 fn group_card(head: Rect, tail: Rect) -> Rect {
     let gap = layout::ROW_CARD_GAP;
     Rect::new(
@@ -388,9 +379,7 @@ fn group_card(head: Rect, tail: Rect) -> Rect {
     )
 }
 
-/// 单行在卡片里的可见范围：组首行从卡片上边算起、组尾行到卡片下边为止，
-/// 中间行让开上方那条分隔线。悬停层用这一块，卡片上下那两条空白和组内的
-/// 细线都不会被状态色盖掉。
+/// 单行在卡片里的可见范围：组首行从卡片上边算起，组尾行到卡片下边为止，中间行整行可用。
 fn row_card_rect(row: Rect, first: bool, last: bool) -> Rect {
     let gap = layout::ROW_CARD_GAP;
     let top = if first { gap } else { 1.0 };
@@ -399,10 +388,6 @@ fn row_card_rect(row: Rect, first: bool, last: bool) -> Rect {
 }
 
 /// 侧栏导航悬停层的浓度：比列表默认的 8% 更淡一档。
-///
-/// 侧栏每一行都压在一张分组卡片上，卡片本身已经比窗口表面高一档，再叠
-/// 8% 的表面色会把「卡片」和「悬停块」糊成一片；5% 只把被划过的那一块
-/// 轻轻提亮，选中态的主色实心块仍然是唯一的强信号。
 const NAV_HOVER_TINT: f64 = 0.05;
 
 /// 导航行按分组切成连续区间，每组画一张完整卡片。
@@ -419,9 +404,6 @@ fn nav_ranges(entries: &[NavEntry]) -> Vec<(usize, usize)> {
 }
 
 /// 一级 / 二级导航：分组头可折叠，组内页项显示图标 + 标题 + 说明。
-///
-/// 组内所有行首尾相接拼成一张连续卡片，组与组之间只靠留白断开；选中态
-/// 是一条在页项之间连续滑动的圆角块。
 fn draw_sidebar_nav(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let t = scene.tokens;
     let layout = &scene.layout;
@@ -533,7 +515,7 @@ fn draw_sidebar_nav(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
                     draw_page_item(canvas, text, scene, rect, page, emphasis);
                 } else {
                     // 折叠 / 展开的中途：内容按整行高度整体上移，再被自己的行
-                    // 矩形裁掉。看起来就是整行像抽屉一样被推回去、再拉出来，
+                    // 矩形裁掉。看起来即整行像抽屉一样被推回去、再拉出来，
                     // 而不是原地压扁或淡出。
                     let hidden =
                         (1.0 - entry.reveal) * crate::layout::NAV_ITEM_H;
@@ -563,10 +545,7 @@ fn draw_sidebar_nav(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 
 /// 一级分组头：图标 + 组名 + 行尾的折叠箭头。
 ///
-/// 箭头靠右对齐到行尾，而不是紧贴标题：一列分组头的箭头因此上下对齐成
-/// 一条竖线，扫一眼就能看出哪些组可折叠、各自的开关状态；标题也不必因为
-/// 长短不同而把箭头挤来挤去。箭头朝向跟抽屉进度连续插值，收起时朝右、
-/// 展开时朝下，中途正好转到 45°，和行高的收缩是同一段动画。
+/// 分组头自身不做收缩动画，箭头按组内页项的展开进度旋转。
 fn draw_group_header(
     canvas: &mut Canvas,
     text: &mut TextEngine,
@@ -622,7 +601,7 @@ fn draw_group_header(
         t.on_surface_variant,
     );
 
-    // 收起朝右 (1, 0)，展开朝下 (0, 1)，中间态就是两者之间的角度。
+    // 收起朝右 (1, 0)，展开朝下 (0, 1)，中间态即两者之间的角度。
     let dir = (1.0 - reveal, reveal);
     icon::chevron_dir(canvas, chevron_rect, dir, t.on_surface_variant);
 }
@@ -851,8 +830,6 @@ fn draw_rows(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 }
 
 /// 「应用」页的已安装应用列表。
-///
-/// 行布局与配置行一致，只是右侧不是控件而是「卸载」按钮（或「系统」标记）。
 fn draw_apps(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let t = scene.tokens;
     let layout = &scene.layout;
@@ -971,10 +948,6 @@ fn draw_apps(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 }
 
 /// 壁纸页顶部的内置风格画廊。
-///
-/// 每格是「缩略图 + 下方名称」：名称不再压在图上，避免深色图与白字打架；
-/// 缩略图按 [`layout::TILE_RADIUS`] 裁角，描边用同一份半径，选中项由主色
-/// 描边加角标对勾标出。
 fn draw_gallery(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let Some(gallery) = scene.layout.gallery else {
         return;
@@ -1194,9 +1167,6 @@ fn draw_picker(
 }
 
 /// 「用户」页：头像卡片 + 只读信息行。
-///
-/// 头像优先用 `~/.face` / AccountsService 里的图片；没有图片时退到
-/// 「色调圆 + 首字母」，与锁屏、应用列表的字母头像同一套配色。
 fn draw_user(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let Some(user) = scene.user.as_ref() else {
         return;
@@ -1537,8 +1507,6 @@ pub fn password_hit(
 }
 
 /// 菜单几何：由行下标与滚动位置推出控件位置，再贴着它展开。
-///
-/// 绘制与命中测试共用这一份计算，点到的项永远等于画出来的项。
 pub fn menu_geom(
     layout: &Layout,
     row: usize,
@@ -1550,10 +1518,6 @@ pub fn menu_geom(
 }
 
 /// 多选行展开的下拉菜单：一列选项，当前项打勾。
-///
-/// 展开是抽屉式的：面板从控件那一侧滑出来，而不是原地突然出现。向下展开时
-/// 整块从控件下沿往下拉，向上展开时从控件上沿往上推；行程就是面板高度，
-/// 中途被面板自身矩形裁掉，看到的就是抽屉被拉开的过程。
 fn draw_menu(
     canvas: &mut Canvas,
     text: &mut TextEngine,
@@ -1621,9 +1585,6 @@ fn draw_menu(
 }
 
 /// 抽屉的当前位移：`progress` 为 `1` 时是 `0`（整块就位）。
-///
-/// 面板落在控件下方就向下拉开，落在上方就向上推；行程取面板高度，
-/// 收起时整块刚好退到面板矩形之外，被裁得一个像素都不剩。
 fn menu_shift(
     layout: &Layout,
     geom: &layout::MenuGeom,
@@ -1655,7 +1616,7 @@ fn draw_control(
     match (kind, value) {
         (Kind::Toggle | Kind::Switch { .. }, Value::Bool(_)) => {
             // 开关轨道尺寸取自统一原语：全桌面只有这一档大小，比 M3 的 52×32
-            // 更扁一些，行高够时就是原尺寸，不够时按高度等比缩。
+            // 更扁一些，行高够时即原尺寸，不够时按高度等比缩。
             let switch_rect = widget::switch_track(rect);
             // 滑块位置取平滑进度而不是 0/1 的硬值，拨动开关时是滑过去而不是跳过去。
             widget::switch(canvas, switch_rect, switch_t, WidgetState::Rest, t);
@@ -1812,7 +1773,7 @@ pub struct Hit {
     pub page: Option<usize>,
     /// 命中的导航槽位，悬停 / 按下反馈按它索引。
     pub nav: Option<usize>,
-    /// 命中的一级分组：点它就是展开 / 收起这一组。
+    /// 命中的一级分组：点它即展开 / 收起这一组。
     pub nav_group: Option<usize>,
     pub row: Option<usize>,
     /// 是否落在控件区（滑块需要按 x 位置取值）。

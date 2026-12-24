@@ -1,12 +1,6 @@
 //! 任务管理器组件：窗口生命周期、事件分发与帧提交。
 //!
-//! 窗口外壳（表面、帧节拍、增量上传、指针拖动）由 `yl-app` 统一提供，这里只
-//! 实现 [`yl_app::WindowState`] 的事件回调与绘制。窗口是普通 `xdg_toplevel`，
-//! 会被 niri 平铺、能进任务列表。
-//!
-//! 静止零 CPU 的两条约束都在这里落地：
-//! - 没有事件、没有动画时不画帧，直接阻塞在 `pump`；
-//! - 采样按需唤醒，`wait_ms` 只等到下一次采样时刻，不做固定帧率轮询。
+//! 窗口外壳（表面、帧节拍、增量上传、指针拖动）由 `yl-app` 统一提供，这里只写本组件特有的部分。
 
 use std::process::ExitCode;
 use std::time::Instant;
@@ -225,10 +219,9 @@ impl MonitorApp {
         }
     }
 
-    /// 从采样快照派生行：先过滤再排序，光标夹回合法范围。
-    ///
-    /// 进程与服务都从快照克隆而不是搬走，过滤词变化时不会因为快照被搬空
-    /// 而短暂显示成空列表。
+/// 从采样快照派生行：先过滤再排序，光标夹回合法范围。
+///
+/// 进程与服务都从快照克隆而不是搬走，过滤词变化时不会因为快照被搬空而无法恢复。
     fn rebuild(&mut self) {
         self.total = self.monitor.snapshot.process_count();
         self.threads = self.monitor.snapshot.thread_count();
@@ -525,9 +518,6 @@ impl MonitorApp {
     }
 
     /// 右键动作：进程行直接结束进程，服务行查看详情，启动项行切换启用状态。
-    ///
-    /// 不弹右键菜单：这是常驻悬浮面板，弹出菜单要额外处理焦点、点击穿透与
-    /// 关闭时机；把最常用的动作直接绑在右键上，一次点击就到位。
     fn on_context(&mut self, x: f64, y: f64) -> bool {
         let layout = self.layout();
         let Some(index) = layout::row_at(

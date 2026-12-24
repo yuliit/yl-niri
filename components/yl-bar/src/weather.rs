@@ -1,13 +1,6 @@
-//! 天气：后台线程定时问一次 `wttr.in`，主线程只收快照。
+//! 天气：后台线程定时请求 `wttr.in`，主线程只收快照。
 //!
-//! 和托盘图标一样，网络请求全部待在独立线程里：主循环每帧只是
-//! `try_recv` 一下通道，拿不到就接着画上一帧，永远不会被 DNS 或 TCP
-//! 卡住。请求走 `yl_core::proc::output` 的超时包装，服务端不响应时子进程
-//! 会被杀掉，线程继续按间隔重试。
-//!
-//! 服务端返回的是纯文本（`+3°C~Partly cloudy`），不需要 JSON 解析：
-//! 温度取第一段里的数字，天气状况按描述里的关键词归到七种图标之一。
-//! 归类的颗粒度刻意只到「一眼认得出」——图标是 16px 的，再多细分也看不出来。
+//! 与托盘图标相同，网络请求全部留在独立线程：主循环每帧只读最近一次快照，绝不等待网络。
 
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -15,10 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 /// 拉取地址模板：`%t` 是气温、`%C` 是英文天气描述，`~` 作分隔符。
-///
-/// 城市放在路径里（`https://wttr.in/北京`），空城市退回根路径，服务端按
-/// 请求来源的公网 IP 自动定位。URL 里的空格要写成 `+`，否则 `curl` 会把它
-/// 当成参数分隔，直接报错退出。
+/// 请求来源的公网 IP 自动定位。
 const ENDPOINT: &str = "https://wttr.in/{}?format=%t~%C";
 
 /// 成功之后隔多久再问一次。
@@ -44,9 +34,6 @@ pub enum Condition {
 
 impl Condition {
     /// 把服务端的英文描述归到七种状况之一。
-    ///
-    /// 顺序有讲究：`Partly cloudy` 里也有 `cloudy`，所以「局部」先判；
-    /// 雨夹雪（`sleet`）算雪，雷雨里同时有 `rain` 与 `thunder`，打雷优先。
     fn from_text(text: &str) -> Self {
         let text = text.to_lowercase();
         if text.contains("thunder") {
@@ -91,11 +78,9 @@ pub struct Weather {
 }
 
 impl Weather {
-    /// 起一个后台线程，立刻拉第一次。
-    ///
-    /// `city` 是配置里选定的城市，空串表示按公网 IP 自动定位。城市只在
-    /// 线程启动时读一次：改城市要走「停旧线程、起新线程」这条路径，因为
-    /// 请求地址是在循环里算的，中途换城市没有可靠的切换点。
+/// 起一个后台线程并立即拉取第一次。
+///
+/// 线程启动时读一次城市：换城市走「停旧线程、起新线程」这条路径，线程内的城市在启动时即固定。
     pub fn spawn(city: &str) -> Self {
         let (report_tx, reports) = mpsc::channel();
         let (stop, stop_rx) = mpsc::channel();

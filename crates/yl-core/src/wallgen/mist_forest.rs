@@ -8,11 +8,6 @@ use crate::png::Image;
 use super::primitives::{blend, capsule, cover, ellipse, put, rand, RgbF};
 
 /// 一株针叶树。
-///
-/// 树形不是几个三角叠起来的，而是「整体往上收 + 每根枝条垂下来」的锯齿
-/// 包络：每层枝条底端宽、顶端窄，层与层之间收进去一小截。远看是一棵冷杉，
-/// 近看边缘是一层层枝梢，而不是一叠圆锥。树脚收成一段树干，树才立得住；
-/// 轮廓内侧压一道浅色，雾光从背后透过来，剪影才不会是一块死黑。
 #[allow(clippy::too_many_arguments)]
 fn fir(
     image: &mut Image,
@@ -103,11 +98,7 @@ fn fir(
     }
 }
 
-/// 雾林：一条小溪从远山流到近处，一道小路沿着溪边蜿蜒而下，
-/// 两岸是几排愈远愈淡的松影，三道横向雾带把它们层层推开。
-///
-/// 真实雾林的画面是「一层树、一层雾」叠出来的纵深：雾把远的树洗淡，
-/// 小路和溪流一路往里收，视线才有地方落。
+/// 雾林：一条小溪从远山流到近处，一道小路沿着溪边蜿蜒而下。
 pub(super) fn mist_forest(image: &mut Image, hue: f64, seed: u64) {
     let width = image.width;
     let height = image.height;

@@ -1,13 +1,5 @@
 //! 字形光栅化与文本排版。
-//!
-//! 用 `ab_glyph` 把字符转成覆盖率位图，再交给 [`Canvas`] 上色。字体文件在
-//! 运行时从系统字体目录里按家族名匹配，避免把字体打进仓库。
-//!
-//! 字形轮廓是按需展开的：只有真正绘制到的字符才会光栅化成位图并进缓存，
-//! 字体文件只保留原始字节与解析表，多个引擎共用同一份解析结果。
-//!
-//! 排版是单行的：`measure` 累加前进宽度，`draw` 逐个字形落点。不做 kerning
-//! 与连字，界面文案不需要那么讲究，换来的是可预测的性能。
+//! 用 `ab_glyph` 把字符转成覆盖率位图，再交给 [`Canvas`] 上色。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -27,9 +19,6 @@ const FONT_DIRS: &[&str] = &[
 ];
 
 /// 无衬线回退链。
-///
-/// 顺序按「本机实际可用的常见发行版字体」排：Noto → Adwaita → 思源黑体 →
-/// DejaVu → Liberation，最后交给 fontconfig 的通用 `sans-serif`。
 const SANS_FALLBACK: &[&str] = &[
     "inter",
     "notosans",
@@ -60,10 +49,6 @@ const MONO_FALLBACK: &[&str] = &[
 ];
 
 /// 缺字回退链：正文 / 等宽字体都不含的字形（主要是中日韩）到这里找。
-///
-/// 回退按字形而非按整段文本切换，因此中英混排时英文仍用主字体，只有缺字
-/// 的汉字落到这里。候选按「简体优先、覆盖面广」排序，最后再用 fontconfig
-/// 按字符集兜底。
 const CJK_FALLBACK: &[&str] = &[
     "sourcehansanscn",
     "sourcehansanssc",
@@ -123,9 +108,6 @@ impl Layout {
 }
 
 /// 一个已加载的字体文件。
-///
-/// `FontArc` 内部是 `Arc`，克隆只加引用计数，因此正文、等宽、回退链引用
-/// 同一个文件时共用一份解析结果。
 #[derive(Clone)]
 struct Face {
     font: FontArc,
@@ -163,9 +145,7 @@ impl Face {
 
 /// 把字体文件映射进地址空间并解析。
 ///
-/// 字体文件动辄 8 MB（思源黑体），`fs::read` 会整份读成私有匿名页，十个组件
-/// 各留一份、谁也不能回收；`mmap` 之后只有真正被解析到的表与字形页会进内存，
-/// 而且是可回收的 file-backed 页——内存紧张时内核直接丢掉，下次缺页再读回来。
+/// 映射出的内存要活到进程退出，因此各线程共用一份、不做回收。
 fn map_font(path: &Path) -> Option<FontArc> {
     let bytes = match mapped_bytes(path) {
         Some(bytes) => bytes,
@@ -176,9 +156,6 @@ fn map_font(path: &Path) -> Option<FontArc> {
 }
 
 /// 只读映射字体文件，返回与进程同寿的字节切片。
-///
-/// `FontArc::try_from_slice` 要求 `&'static [u8]`，而字体本来就活到进程退出，
-/// 所以这里让映射跟着泄漏：内核在进程结束时统一回收，不需要谁去 munmap。
 fn mapped_bytes(path: &Path) -> Option<&'static [u8]> {
     use std::os::fd::AsRawFd;
 
@@ -349,9 +326,7 @@ impl TextEngine {
     }
 
     /// 排版一次并缓存：`(文本, 字号, 字体)` → 逐字前进宽度 + 总宽。
-    ///
     /// 返回的是克隆，代价只有一次 `Vec` 拷贝；换来的是滚动列表每帧不再重排。
-    /// 缓存条数由 [`TextEngine::set_layout_capacity`] 控制，超限淘汰最旧的。
     pub fn layout(&mut self, text: &str, size: f32, mono: bool) -> Layout {
         let key = LayoutKey {
             text: text.to_string(),
@@ -528,9 +503,6 @@ impl TextEngine {
     }
 
     /// 在矩形内右对齐绘制，超出部分截断并补省略号。
-    ///
-    /// 用于会变长的读数（音量百分比）：右对齐时末尾的 `%` 钉在固定位置，
-    /// `9%` 变成 `100%` 只往左长，不会整段左右跳。
     pub fn draw_right(
         &mut self,
         canvas: &mut Canvas,
@@ -576,9 +548,6 @@ impl TextEngine {
     }
 
     /// 按宽度折行，`max_lines` 之后的文本截断。
-    ///
-    /// 每行落盘前都过一次 [`TextEngine::ellipsize`]，因此「单个词比整行还宽」
-    /// （长 URL、无空格的通知正文）也不会撑破容器。
     pub fn wrap(
         &mut self,
         text: &str,
@@ -652,10 +621,6 @@ impl TextEngine {
     }
 
     /// 按「主字体 → 缺字回退」的顺序找第一个真正含有该字形的字体。
-    ///
-    /// 主字体（Nimbus / Inter 等西文字体）没有汉字，直接光栅化只会得到空的
-    /// `.notdef` 位图，看起来就是「文字消失」。因此先用 `has_glyph` 判断，
-    /// 缺字时依次尝试回退字体，命中后再光栅化。
     fn raster(&mut self, ch: char, size: f32, mono: bool) -> Option<Glyph> {
         let px = size * self.scale;
         let use_mono = mono && self.mono.is_some();
@@ -797,10 +762,6 @@ fn normalize(name: &str) -> String {
 }
 
 /// 解析缺字回退候选。
-///
-/// 这里只记路径，字体文件要等真正遇到缺字才读盘：中日韩字体动辄十几兆，
-/// 而绝大多数界面文案是纯西文，没必要为几个汉字常驻一整库轮廓。
-/// 已作为主字体的文件不重复收录。
 fn resolve_fallbacks(
     primary: Option<&Face>,
     mono: Option<&Face>,
@@ -854,11 +815,6 @@ fn find_font_by_charset() -> Option<PathBuf> {
 }
 
 /// 家族名 → 字体文件路径，进程内记忆。
-///
-/// 一次 `TextEngine::new` 要按候选链逐个家族查找：每个家族都要递归扫一遍
-/// 字体目录，未命中还会 fork 一个 `fc-match`。组件每次重载配置都会重建文本
-/// 引擎，若不记忆，同一份查找会被重复做十几遍；字体在运行期间不会变，缓存
-/// 命中后只省下扫描与子进程，解析出的 `Face` 仍然每次重新加载。
 fn find_font_file(family: &str) -> Option<PathBuf> {
     static CACHE: std::sync::OnceLock<
         std::sync::RwLock<std::collections::HashMap<String, Option<PathBuf>>>,
@@ -899,7 +855,7 @@ fn find_font_via_fcmatch(family: &str) -> Option<PathBuf> {
     // `fc-match` 是模糊匹配：查 `Inter` 也会返回一个「最接近」的字体文件。
     // 若不加校验，回退链的第一个候选就会「命中」某个不相干的字体，后面的
     // 候选永远轮不到。这里取回匹配到的家族名，与请求家族逐项比对，只有真正
-    // 相等才算命中；通用家族（sans-serif / monospace）本来就是兜底，不校验。
+    // 相等才算命中；通用家族（sans-serif / monospace）本来即兜底，不校验。
     let output = std::process::Command::new("fc-match")
         .arg(family)
         .arg("--format=%{family}\t%{file}")
@@ -990,9 +946,6 @@ fn scan_collect(
 }
 
 /// 同一家族下挑字重的优先级：Regular 最稳，细体/斜体最不适合正文。
-///
-/// 目录里常按字母序排列，`SourceHanSansCN-ExtraLight` 会排在 `-Regular` 前面，
-/// 直接取第一个就会拿到极细的字形，看起来像是没渲染出来。
 fn weight_score(normalized: &str) -> i32 {
     if normalized.contains("italic") || normalized.contains("oblique") {
         return 100;

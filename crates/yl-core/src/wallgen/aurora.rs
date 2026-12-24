@@ -8,9 +8,6 @@ use crate::png::Image;
 use super::primitives::{blend, cover, ellipse, pine, put, ramp, rand, RgbF};
 
 /// 叠加发光：把 `color` 乘以强度后直接加到已有像素上。
-///
-/// 极光、星光这类东西是「发光」而不是「覆盖」，叠在夜色上只会变亮，
-/// 不会像 `blend` 那样被底色往回拉。
 pub(super) fn add(image: &mut Image, x: u32, y: u32, color: RgbF, k: f32) {
     if k <= 0.0 {
         return;
@@ -35,13 +32,7 @@ struct Curtain {
     strength: f32,
 }
 
-/// 极光：几道竖起的极光帘幕挂在星空下，帘底最亮、往上转青紫，
-/// 前景是一道几乎全黑的山脊剪影。
-///
-/// 真实极光是竖立的帘幕而不是一团光斑：帘子沿高度左右摆动，
-/// 横向是窄核心加两侧柔光，纵向从底边向上指数衰减；帘内再叠两层
-/// 不同频率的竖纹，才有一丝一丝的丝缕感。帘子越高越宽——真实极光
-/// 往上是被磁场拉开的，不是一根等宽的柱子。
+/// 极光：几道竖起的极光帘幕挂在星空下，帘底最亮、往上转青紫。
 pub(super) fn aurora(image: &mut Image, hue: f64, seed: u64) {
     let width = image.width;
     let height = image.height;
@@ -214,7 +205,7 @@ pub(super) fn aurora(image: &mut Image, hue: f64, seed: u64) {
                         veil * along * 0.10 * c.strength,
                     );
                 }
-                // 帘底再压一道亮边：极光最抓眼的就是这条下缘。
+                // 帘底再压一道亮边：极光最抓眼的即这条下缘。
                 let rim = (-((t - 0.94) / 0.10).powi(2)).exp();
                 let k = rim * (core + halo * 0.40) * strand * 0.55;
                 if k > 0.01 {

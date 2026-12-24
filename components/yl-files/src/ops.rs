@@ -32,9 +32,6 @@ fn invalid(reason: &'static str) -> io::Error {
 }
 
 /// 在名字上补序号：有扩展名时插在扩展名之前，否则接在末尾。
-///
-/// `a.txt` → `a 2.txt`，`新建文件夹` → `新建文件夹 2`。序号放扩展名后面会
-/// 变成 `a.txt 2`，那已经不是同一个后缀了。
 fn numbered(name: &str, counter: usize) -> String {
     match name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => {
@@ -45,8 +42,6 @@ fn numbered(name: &str, counter: usize) -> String {
 }
 
 /// 目录里还没有 `base` 时直接用 `base`，否则依次尝试补序号的名字。
-///
-/// 这是新建的默认名：用户按回车就能得到一个不撞名的结果。
 pub fn free_name(dir: &Path, base: &str) -> String {
     if !dir.join(base).exists() {
         return base.to_string();
@@ -120,9 +115,7 @@ pub fn rename(path: &Path, name: &str) -> io::Result<PathBuf> {
     Ok(target)
 }
 
-/// 删除：文件直接删，目录递归删。只该在用户确认之后调用。
-///
-/// 用 `symlink_metadata` 判断类型，符号链接本身被删掉，不会跟进到目标目录。
+/// 删除：文件直接删，目录递归删。
 pub fn remove(path: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     if meta.is_dir() {
@@ -134,8 +127,7 @@ pub fn remove(path: &Path) -> io::Result<()> {
 
 /// 复制出来的条目叫什么：`a.txt` → `a 副本.txt`，目录 `sub` → `sub 副本`。
 ///
-/// 加后缀而不是直接覆盖，是因为复制到同一目录是常见操作，
-/// 而覆盖同目录里的文件几乎总是误操作。
+/// 加后缀而不是直接覆盖：复制到同一目录是常见操作，覆盖会丢文件。
 pub fn copy_label(name: &str, is_dir: bool) -> String {
     if is_dir {
         return format!("{name} 副本");
@@ -220,10 +212,7 @@ pub fn copy_into(source: &Path, dir: &Path) -> io::Result<PathBuf> {
 /// 才有，这里直接比对错误码，既保住 MSRV 又不引入任何依赖。
 const EXDEV: i32 = 18;
 
-/// 把条目移动进 `dir`，返回新路径。撞名时同样补序号，绝不覆盖。
-///
-/// 跨文件系统时 `rename` 会以 `CrossesDevices` 失败，此时退化成复制再删除，
-/// 这也是 `mv` 在不同挂载点之间的实际行为。
+/// 把条目移动进 `dir`，返回新路径。
 pub fn move_into(source: &Path, dir: &Path) -> io::Result<PathBuf> {
     if dir.starts_with(source) {
         return Err(invalid("不能移动到自身内部"));
@@ -271,9 +260,6 @@ impl Batch {
 }
 
 /// 批量落地：逐个调用 [`copy_into`] 或 [`move_into`]，单项失败不中断整批。
-///
-/// 多选之后的一次拖动、一次粘贴都走这里：失败项被收集起来，成功项照常
-/// 落地，因此「三个文件里有一个没权限」不会让另外两个也白做。
 fn batch(sources: &[PathBuf], dir: &Path, cut: bool) -> Batch {
     let mut result = Batch::default();
     for source in sources {

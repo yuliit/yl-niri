@@ -1,9 +1,7 @@
 //! `init` / `render` / `theme` / `doctor` 四个命令的实现。
 //!
-//! 四个命令都围绕同一份真相源：读 `config.toml`，算出要落盘的内容，再交给
-//! `yl_core::render::write_all` 与 `yl_core::paths::atomic_write` 写下去。
-//! 这里不自己拼路径、也不逐文件写——派生目录的布局与「原子覆盖 + 生成物头」
-//! 的约定全在 `yl-core` 里，命令行只负责决定内容。
+//! 四个命令都围绕同一份真相源：读 `config.toml`，算出要落盘的内容，
+//! 再交给派生配置渲染器。
 
 use std::process::Command;
 
@@ -374,9 +372,6 @@ pub fn render(dry_run: bool) -> anyhow::Result<()> {
 }
 
 /// 打印当前色板。
-///
-/// 默认输出 16 个语义角色；`--palette` 改为输出 Material 3 的 13 级色阶
-/// 调色板（6 条色阶 × tone 0–100），与 `yl render` 实际使用的颜色同源。
 pub fn theme(
     json_output: bool,
     wall: Option<String>,
@@ -418,9 +413,6 @@ pub fn theme(
 }
 
 /// 切换主题预设：写回 `config.toml` 并让守护重载。
-///
-/// 只改 `[theme] preset` 一行，其余用户手写内容原样保留；派生配置由 `yld`
-/// 重载时重新渲染，和设置界面走同一条链路。
 pub fn set_preset(name: &str) -> anyhow::Result<()> {
     let Some(preset) = ThemePreset::parse(name) else {
         bail!(
@@ -574,10 +566,6 @@ fn contrast_pairs(
 }
 
 /// 单项自检的结果等级。
-///
-/// 分三档而不是布尔：像「没装光标主题」「不在 niri 会话里」这类情况属于
-/// 功能缺失而非环境损坏，一律判失败会让 `yl doctor` 在正常机器上也报错，
-/// 用户很快就会忽略整份报告。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Level {
     Ok,
@@ -894,9 +882,6 @@ pub fn doctor() -> anyhow::Result<()> {
 }
 
 /// 电源自检：报出机型与电池数量。
-///
-/// 只看硬件能力（有电池即笔记本），与策略层用的是同一份判断，
-/// 避免自检说「笔记本」而实际策略按台式机运行这种自相矛盾。
 fn power_check() -> Check {
     use yl_core::power::sysfs;
     let capabilities = sysfs::scan_capabilities();
@@ -931,9 +916,6 @@ fn power_check() -> Check {
 }
 
 /// 显示器自检：查得到 niri 就顺带列出连接的显示器。
-///
-/// 查询失败不算失败项：`yl doctor` 可能在 tty 里跑，不在 niri 会话中时
-/// 连不上 IPC 属于预期情况。
 fn display_check() -> Check {
     if support::which("niri").is_none() {
         return Check::warn("显示器", "未找到 niri，无法查询");
@@ -977,9 +959,6 @@ fn cursor_check() -> Check {
 }
 
 /// 字体自检：报告配置家族实际解析到的文件，并检查中日韩覆盖。
-///
-/// 字体缺失不会让界面报错，只会静默回退到别的家族；把「实际用的是哪个文件」
-/// 打出来，用户才能发现「配置写 Inter、实际渲染 Nimbus」这类偏差。
 fn font_check(config: &yl_core::config::Config) -> Check {
     let engine = yl_ui::TextEngine::new(&config.bar.font, &config.term.font);
     let Some(path) = engine.loaded_path() else {

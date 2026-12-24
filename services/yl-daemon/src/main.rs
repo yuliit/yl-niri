@@ -1,17 +1,7 @@
 //! yld —— yl-niri-shell 的统一常驻守护。
 //!
-//! 目前承载壁纸与剪贴板历史：为每个 output 建一张 BACKGROUND 层表面，把
-//! `png::decode` + `raster::cover` 的结果提交到 `wl_shm`；按配置定时轮播；
-//! 剪贴板历史落在 `~/.config/yl-niri-shell/clip/`；`yl` 发来的请求在这里落地。
-//!
-//! 空闲服务也在这里：订阅合成器的 `ext-idle-notify-v1`，到点后按
-//! `[idle]` 配置变暗、锁屏或挂起。夜间色温同样在这一轮里落地：把
-//! `[night]` 折算成 gamma 表交给 `wlr-gamma-control`，合成器不支持时降级
-//! 为「不做色温调节」。
-//!
-//! 主循环只有一个：Wayland 事件、IPC 请求、轮播计时、配置变化全部在这一轮
-//! 里处理。单线程是刻意选择：壁纸切换是低频事件，多线程带来的共享状态同步
-//! 成本远大于收益。
+//! 承载壁纸与剪贴板历史：为每个 output 建一张 BACKGROUND 层表面，把解码后的壁纸
+//! 画上去；剪贴板历史由独立线程轮询 `wl-paste`。
 
 mod clipboard;
 mod idle;
@@ -46,17 +36,13 @@ use crate::wall::Wall;
 
 /// 没有唤醒管道时的兜底轮询上限。
 ///
-/// 唤醒管道创建失败时，IPC 请求只能靠轮询取走，这个上限就是 `yl` 命令的
-/// 最大延迟。正常路径用 [`IDLE_WAIT_MS`]，不会走到这里。
+/// 唤醒管道创建失败时，IPC 请求只能靠轮询取走，这个上限即 `yl` 命令的最坏等待时间。
 const TICK_MS: u32 = 200;
 
 /// 配置文件的轮询间隔。一次 `stat` 比引入 inotify 依赖划算得多。
 const CONFIG_POLL: Duration = Duration::from_secs(1);
 
 /// 有唤醒管道时的空闲等待上限，与 [`CONFIG_POLL`] 对齐。
-///
-/// IPC 请求由唤醒管道叫醒、壁纸轮换按自身到期时刻驱动，剩下唯一需要周期
-/// 醒来的就是配置轮询，所以上限取轮询间隔即可：空闲时从每秒 5 次降到 1 次。
 const IDLE_WAIT_MS: u32 = 1000;
 
 fn main() -> ExitCode {
@@ -227,10 +213,7 @@ impl Daemon {
         }
     }
 
-    /// 订阅（或重建）空闲通知。合成器不支持时降级为「不做空闲动作」。
-    ///
-    /// 阈值来自 `Policy::timeouts`：每个启用阶段订阅一次，合成器到点回事件，
-    /// 因此主循环不需要自己累计空闲时长。
+    /// 订阅（或重建）空闲通知。
     fn subscribe_idle(&mut self) {
         let timeouts = self.idle.policy().timeouts();
         match self.app.set_idle_timeouts(&timeouts) {
@@ -362,9 +345,6 @@ impl Daemon {
     }
 
     /// 重新读取配置，并只在壁纸路径变化时重铺。
-    ///
-    /// 不无条件重铺：`yl wall set` 会先改配置再发请求，两条路径都触发重铺的话
-    /// 同一张图会被解码两次。
     fn reload(&mut self) -> Result<(), String> {
         let next = load_config()?;
         let target = paths::expand_tilde(&next.wallpaper.path);
@@ -396,7 +376,7 @@ impl Daemon {
             }
         }
         // 主题、色板、状态栏配色全部只体现在派生文件里：重载配置后必须自己
-        // 再渲染一遍，否则组件重读到的还是旧文件，表现就是「改了没反应」。
+        // 再渲染一遍，否则组件重读到的还是旧文件，表现即「改了没反应」。
         // 渲染失败只记日志：颜色旧一点，比整个重载失败要好。
         if let Err(message) = self.render_configs() {
             eprintln!("yld: {message}");
@@ -405,9 +385,6 @@ impl Daemon {
     }
 
     /// 重新渲染派生配置。
-    ///
-    /// 用当前配置与壁纸构建色板：`[theme].seeds` 显式指定优先，其次壁纸采样，
-    /// 最后才是内置默认，与 `yl render` 的口径完全一致。
     fn render_configs(&self) -> Result<(), String> {
         let mut config = self.config.clone();
         yl_core::render::resolve_key_mode(&mut config);
@@ -435,9 +412,6 @@ impl Daemon {
     }
 
     /// 由当前配置与壁纸算出色板。
-    ///
-    /// 取色优先级由 [`yl_core::preset`] 统一处理：显式种子 > 主题预设 >
-    /// 壁纸采样。设了预设时连采样都跳过，省掉一次 64×64 的重采样。
     fn palette(&self) -> palette::Palette {
         let sampled = if preset::uses_wallpaper(&self.config) {
             self.wall.sample().map(|sample| sample.seeds)
@@ -452,9 +426,6 @@ impl Daemon {
     }
 
     /// 在深色 / 浅色之间切换主题。
-    ///
-    /// `auto` 下先按壁纸亮度算出实际深浅再取反写成显式模式：用户点一下磁贴
-    /// 就是想立刻换色，若继续留在 `auto`，下一次重载会被壁纸亮度改回去。
     fn toggle_theme(&mut self) -> Response {
         let next = if theme::effective_dark(
             self.config.theme.mode,
@@ -505,10 +476,7 @@ impl Daemon {
     }
 
     /// 启动时按配置铺一次壁纸。
-    ///
-    /// 文件模式下文件缺失不算错误：按 `wallpaper.generate` 画一张简约壁纸
-    /// 顶上，桌面不该因为少了一张图就空着。失败只记录，守护照常运行，
-    /// `yl` 仍可换图。
+    /// 顶上，桌面不该因为少了一张图就空着。
     fn apply_config_wallpaper(&mut self) {
         let target = paths::expand_tilde(&self.config.wallpaper.path);
         if self.config.wallpaper.uses_file() && target.is_file() {
@@ -520,11 +488,9 @@ impl Daemon {
         self.generate_wallpaper(&target);
     }
 
-    /// 当前画面是否已经对应配置。
-    ///
-    /// 程序化壁纸没有文件路径，改为比对风格。来源是 `builtin` 时只看风格：
-    /// 即使 `path` 上的旧文件还在，也不该让文件赢——否则在内置风格之间切换
-    /// 永远没有效果。来源是 `file` 时优先比文件路径，文件缺失才退回比风格。
+/// 当前画面是否已经对应配置。
+///
+/// 即使 `path` 上的旧文件还在，也不该让文件赢，否则在内置风格之间切换时旧图会一直生效。
     fn wall_matches(&self, target: &std::path::Path) -> bool {
         if self.config.wallpaper.uses_file() && target.is_file() {
             return self.wall.current() == Some(target);
@@ -571,11 +537,10 @@ impl Daemon {
         }
     }
 
-    /// 生成壁纸用的基准色：与色板同一套取色优先级的主色。
-    ///
-    /// 这样兜底壁纸和桌面配色是一家的，不会出现「蓝色主题配橙色背景」。基准色
-    /// 只由配置决定，不读当前壁纸的采样——否则切一次风格色相就漂一次，锁屏与
-    /// 设置缩略图也会和桌面画面脱节。
+/// 生成壁纸用的基准色：与色板同一套取色优先级的主色。
+///
+/// 只由配置决定，不读当前壁纸的采样，否则切一次风格色相就漂一次，
+/// 锁屏与状态栏也会跟着漂。
     fn wall_base_color(&self) -> Rgb {
         preset::wallpaper_base(&self.config)
     }
@@ -602,9 +567,6 @@ impl Daemon {
     }
 
     /// 开关夜间色温。
-    ///
-    /// 先改内存配置并写回文件，再落地：即使落地失败（比如合成器不支持），
-    /// 下次启动仍是用户想要的状态，不会出现「命令报错、配置却改了一半」。
     fn set_night(&mut self, enabled: bool) -> Response {
         self.config.night.enabled = enabled;
         self.persist_night();
@@ -621,9 +583,6 @@ impl Daemon {
     }
 
     /// 设置夜间色温值。
-    ///
-    /// 关闭状态下也允许设值：用户常常先调好色温再打开开关，此时只落盘不写
-    /// gamma 表，屏幕不会突然变色。
     fn set_night_temp(&mut self, kelvin: u32) -> Response {
         let temp = yl_core::config::Night::clamp_temp(kelvin);
         self.config.night.temp = temp;
@@ -638,9 +597,6 @@ impl Daemon {
     }
 
     /// 把夜间色温写回 `config.toml`。
-    ///
-    /// 与壁纸一样只改对应的两个键，其余内容（注释、顺序、其它节）原样保留。
-    /// 写回失败不影响本次生效：运行时状态已经在内存里了。
     fn persist_night(&mut self) {
         let config_path = paths::config_file();
         let Ok(text) = std::fs::read_to_string(&config_path) else {
@@ -699,8 +655,6 @@ impl Daemon {
     }
 
     /// 把当前壁纸写回 `config.toml`，让轮播进度在重启后不丢。
-    ///
-    /// 写回失败不影响本次切换：运行时状态已经生效，只是下次启动会回到旧图。
     fn persist_wallpaper(&mut self, path: &std::path::Path) {
         let config_path = paths::config_file();
         let Ok(text) = std::fs::read_to_string(&config_path) else {
@@ -727,9 +681,6 @@ impl Daemon {
     }
 
     /// 壁纸目录为空时的兜底：在内置风格之间轮换一张。
-    ///
-    /// 当前是本地图片时从第一种风格开始，当前是内置风格时顺延到下一种，
-    /// 这样连点几次能依次看到全部风格。
     fn next_builtin(&mut self) -> Response {
         let styles = wallgen::Style::ALL;
         let current = self
@@ -745,10 +696,10 @@ impl Daemon {
         self.set_builtin(next)
     }
 
-    /// 切到指定的内置风格：生成、写回配置、重渲染派生配置并通知组件。
-    ///
-    /// 面板的壁纸菜单直接点名某一种风格，不能借用「下一张」的顺序——否则
-    /// 用户点的是「雨夜霓虹」，落到屏幕上的却可能是列表里的下一种。
+/// 切到指定的内置风格：生成、写回配置、重渲染派生配置并通知组件。
+///
+/// 面板的壁纸菜单直接点名某一种风格，不能借用「下一张」的顺序，
+/// 否则点「沙丘」可能落到别的风格上。
     fn set_builtin(&mut self, style: wallgen::Style) -> Response {
         let base = self.wall_base_color();
         match self.wall.set_generated(
@@ -820,9 +771,6 @@ impl Daemon {
     }
 
     /// 直接从 sysfs 组装电源状态。
-    ///
-    /// 盖子与外接屏要靠 logind / niri 上报，这里按「盖子打开、无外接屏」处理，
-    /// 与 `yl` 在守护未运行时的回退路径完全同源。
     fn power_state(&self) -> PowerState {
         let capabilities = power::sysfs::scan_capabilities();
         let batteries = power::sysfs::scan_batteries();
@@ -852,9 +800,6 @@ fn config_stamp() -> Option<SystemTime> {
 }
 
 /// 把 Wayland 层的输出信息翻译成对外协议类型。
-///
-/// `yl-wayland` 目前只上报名称与当前尺寸，拿不到完整模式列表，因此这里只填
-/// 当前模式；需要完整模式列表时 `yl display list` 仍可走 niri 兜底。
 fn outputs_of(app: &App) -> Vec<OutputInfo> {
     app.outputs()
         .into_iter()

@@ -13,16 +13,10 @@ use crate::view::{IpMode, NetEdit, NetStage, Panel, View};
 /// 面板宽度。
 pub const WIDTH: u32 = 620;
 /// 面板四周留给投影的透明边距。
-///
-/// 面板是居中浮层，没有投影就会「贴」在背景上；投影要画在面板轮廓之外，
-/// 所以表面尺寸比面板本体大出两圈边距。
 pub const SHADOW: f32 = 12.0;
 /// 外内边距，取自统一间距刻度。
 pub const PAD: f32 = Spacing::standard().pad();
 /// 搜索框高度。
-///
-/// 取 56 而不是 48：M3 的搜索栏就是 56，且面板里它是唯一的输入入口，
-/// 高度够大才有「主操作」的分量。
 pub const SEARCH_H: f32 = 56.0;
 /// 结果行高度。
 pub const ROW_H: f32 = 56.0;
@@ -40,14 +34,8 @@ pub const TILE_COLS: usize = 3;
 /// 快捷设置底部说明行高度。
 pub const QUICK_NOTICE_H: f32 = 28.0;
 /// 电源菜单的行高度。
-///
-/// 比磁贴矮一半：一行只放「图标 + 名字」，没有状态值要显示，做成磁贴那么高
-/// 反而显得空。60 与 WiFi 行一致，三行加起来正好一屏能扫完。
 pub const POWER_ROW_H: f32 = 60.0;
 /// 壁纸菜单的行高度。
-///
-/// 一行只放风格名与字面量，没有图标也没有副标题，比电源行再矮一点；
-/// 九行加起来仍在两行磁贴的高度以内，换菜单时面板不会突然拔高一大截。
 pub const WALL_ROW_H: f32 = 46.0;
 /// 日历表头高度。
 pub const CAL_HEAD_H: f32 = 48.0;
@@ -69,9 +57,7 @@ pub const AUDIO_TRACK_H: f32 = 28.0;
 pub const AUDIO_GAP: f32 = 16.0;
 /// 音量行右侧百分比文字的固定宽度，保证两行滑块右端对齐。
 ///
-/// 必须容得下最长的读数 `100%`：默认字号下它实测 53px，原来的 52 刚好差
-/// 一像素，拖到 100% 时就会被截成 `…`。这里留一点余量，并且文字右对齐，
-/// 个位数涨到三位数时只往左长，`%` 不会跟着跳。
+/// 必须容得下最长的读数 `100%`：默认字号下实测约 53px，此处留少量余量。
 pub const AUDIO_VALUE_W: f32 = 60.0;
 /// 音量行左侧静音按钮的边长。
 pub const AUDIO_MUTE: f32 = 34.0;
@@ -86,9 +72,6 @@ pub const NET_FIELD_H: f32 = 52.0;
 /// IP 设置页顶部网卡信息卡片的高度：图标 + 网卡名 + 连接名 + 实时地址。
 pub const NET_HEAD_H: f32 = 68.0;
 /// 分配方式分段控件的高度。
-///
-/// 40 是 Win11 分段控件的标准高度：再矮点击目标就不到 44 的可触面积，
-/// 再高会把下面四行字段挤到需要滚动。
 pub const NET_SEG_H: f32 = 40.0;
 /// WiFi 行高度：热点名 + 状态两行，比网卡行矮一点，一屏能看更多热点。
 pub const WIFI_ROW_H: f32 = 60.0;
@@ -108,19 +91,12 @@ pub const START_COLS: usize = crate::view::START_COLS;
 pub const START_ROWS: usize = crate::view::START_ROWS;
 pub const START_VISIBLE_ROWS: usize = crate::view::START_VISIBLE_ROWS;
 /// 开始菜单网格单元高度。
-///
-/// 比快捷设置的磁贴矮：网格单元只放「图标 + 一行名字」，没有状态值要显示。
-/// 由网格区高度三等分推出来（280 - 2 × 12）/ 3 ≈ 85.3，不写成整数是
-/// 为了让 3 行单元正好填满 [`START_BODY_H`]，换行间隔不会比行内间隔窄。
 pub const START_TILE_H: f32 = (START_BODY_H - GAP * 2.0) / 3.0;
 /// 开始菜单分区标题行高度（「已固定」/「搜索结果」）。
 pub const START_HEAD_H: f32 = 28.0;
 /// 开始菜单底栏高度：用户名与电源按钮。
 pub const START_FOOTER_H: f32 = 52.0;
 /// 开始菜单网格区高度。
-///
-/// 取 5 行结果的高度（5 × 56 = 280），网格按这个高度三等分，两种内容
-/// 因此占同一块区域：敲字切到结果列表时面板高度不变，不必重建 layer。
 pub const START_BODY_H: f32 = 280.0;
 /// 底栏左侧用户名头像边长。
 pub const START_AVATAR: f32 = 32.0;
@@ -128,10 +104,6 @@ pub const START_AVATAR: f32 = 32.0;
 pub const START_POWER: f32 = 36.0;
 
 /// 表面顶部留给投影的边距。
-///
-/// 面板是从状态栏底下挂出来的浮层：顶缘贴着状态栏，两者之间只有那一档
-/// 窗口间距，没有地方再让投影。表面顶缘就是面板本体顶缘，投影只往两侧和
-/// 下面投，往上那一圈裁在表面之外，不会把本体往下推。
 pub const SHADOW_TOP: f32 = 0.0;
 /// 内容区左上角在表面里的横坐标：投影边距 + 外内边距。
 pub const ORIGIN_X: f32 = SHADOW + PAD;
@@ -151,9 +123,6 @@ pub const fn surface_width() -> u32 {
 }
 
 /// 面板总高度（取整后给 layer 用）。
-///
-/// 列表类视图（启动器 / 剪贴板）的高度按「最多可见条数」算成常量，这样
-/// 打字导致结果条数变化时表面尺寸不变，不必每敲一个键就重建 layer。
 pub fn height(panel: &Panel) -> u32 {
     let content = match panel.view {
         View::Launcher | View::Clipboard => list_height(),
@@ -233,9 +202,6 @@ fn wall_height() -> f32 {
 }
 
 /// 壁纸菜单的行数：内置风格的总数。
-///
-/// 直接取 [`yl_core::wallgen::Style::ALL`] 的长度，新增风格时菜单与绘制
-/// 一起跟着变长，不会出现「画廊里有九种、菜单只列八种」。
 pub fn wall_row_count() -> usize {
     yl_core::wallgen::Style::ALL.len()
 }
@@ -262,8 +228,6 @@ pub fn wall_notice() -> Rect {
 }
 
 /// 网络视图高度：`count` 块网卡的行 + 说明行。
-///
-/// 一块网卡都没有时仍留一行高度，空状态提示要画在里面。
 fn net_height(count: usize) -> f32 {
     let rows = net_row_count(count) as f32;
     rows * NET_ROW_H + (rows - 1.0) * GAP + GAP + QUICK_NOTICE_H
@@ -296,9 +260,6 @@ pub fn net_notice(count: usize) -> Rect {
 }
 
 /// IP 设置页高度：信息卡片 + 分配方式分段 + 字段行 + 说明行。
-///
-/// 行数与 [`NetEdit::rows_for`] 一致（第一行是分配方式，占分段控件的位置），
-/// 自动模式只有 DNS 两行，切分段时表面会变高，上层按新高度重建 layer。
 fn net_form_height(mode: IpMode) -> f32 {
     let fields = (NetEdit::rows_for(mode).len() - 1) as f32;
     NET_HEAD_H
@@ -322,9 +283,6 @@ pub fn net_form_segment() -> Rect {
 }
 
 /// 分段控件里两段的矩形，左「自动」右「手动」。
-///
-/// 与 [`yl_ui::widget::segmented`] 内部的选中块算法一致：先在轨道内缩
-/// 一档留白，再等分，文字因此永远落在高亮块正中。
 pub fn net_segment_cells() -> [Rect; 2] {
     let inner = net_form_segment().shrink(yl_ui::widget::SEGMENT_PAD);
     [
@@ -334,9 +292,6 @@ pub fn net_segment_cells() -> [Rect; 2] {
 }
 
 /// IP 设置页每一行的矩形，下标与 [`NetEdit::rows`] 一一对应。
-///
-/// 第 0 行是分配方式，矩形就是分段控件本身；其余行是字段输入行。行号能
-/// 直接对上，键盘上下切行与指针点选才能共用同一套下标。
 pub fn net_form_rows(mode: IpMode) -> Vec<Rect> {
     let seg = net_form_segment();
     let first = seg.bottom() + GAP;
@@ -363,8 +318,6 @@ pub fn net_form_notice(mode: IpMode) -> Rect {
 }
 
 /// WiFi 列表高度：可见热点行 + 说明行。
-///
-/// 一个热点都没扫到时仍留一行，空状态提示画在里面。
 fn wifi_height(count: usize) -> f32 {
     let rows = wifi_row_count(count) as f32;
     rows * WIFI_ROW_H + (rows - 1.0) * GAP + GAP + QUICK_NOTICE_H
@@ -424,18 +377,11 @@ pub fn wifi_form_notice() -> Rect {
 }
 
 /// 结果行的矩形，按可见条数截断。
-///
-/// `scroll` 是浮点行偏移：滚轮可以停在两行之间，行也跟着挪半行，列表看起来
-/// 才是连续滚动。半行状态下顶端会多露出半条被裁掉的行，因此多排一行，由
-/// 绘制层按列表区裁掉露头的部分。
 pub fn result_rows(count: usize, scroll: f32) -> Vec<Rect> {
     rows_at(ORIGIN_Y + SEARCH_H + GAP, count, scroll, VISIBLE_ROWS)
 }
 
 /// 从 `top` 起铺一串半行偏移的结果行，一屏最多 `visible` 行。
-///
-/// 启动器与开始菜单的搜索结果共用这套排布：`scroll` 是浮点行偏移，
-/// 小数部分把整列往上推，露出来的下一行正好补满底部，滚动看起来是连续的。
 fn rows_at(top: f32, count: usize, scroll: f32, visible: usize) -> Vec<Rect> {
     let scroll = scroll.max(0.0);
     let first = scroll.floor();
@@ -484,9 +430,6 @@ pub fn start_head_rect() -> Rect {
 }
 
 /// 开始菜单的网格 / 结果列表区。
-///
-/// 两种状态共用这一块：网格按行翻页，结果按行滚动，坐标原点一致，
-/// 切换时只有内容变，面板边界不动。
 pub fn start_body_rect() -> Rect {
     Rect::new(
         ORIGIN_X,
@@ -535,9 +478,6 @@ pub fn start_tile_width() -> f32 {
 }
 
 /// 开始菜单的固定应用网格。
-///
-/// 与结果行同一套半行偏移做法：`page` 的小数部分把整片网格往上推，露出
-/// 下一行，滚轮因此是连续滑动而不是整页跳转。
 pub fn start_tiles(count: usize, page: f32) -> Vec<Rect> {
     let page = page.max(0.0);
     let first = page.floor();
@@ -571,9 +511,6 @@ pub fn start_rows(count: usize, scroll: f32) -> Vec<Rect> {
 }
 
 /// 开始菜单电源菜单的行高：与网格单元同高。
-///
-/// 两者都把网格区三等分，所以切到电源菜单时每一行都落在原来某一行
-/// 网格的位置上，视觉上像「同一块区域换了内容」。
 pub const START_POWER_ROW_H: f32 = START_TILE_H;
 
 /// 开始菜单电源菜单的三行。
@@ -597,17 +534,13 @@ fn start_height() -> f32 {
 }
 
 /// 结果行为了避开滚动条要向右缩进多少；不出现滚动条时为 0。
-///
-/// 行底色原来铺满整个内容宽度，滑块压在底色右端上会糊成一条，看不出哪里
-/// 是行、哪里是滚动条；让出这一条之后两者各占各的位置。
 pub fn scroll_gutter(total: usize) -> f32 {
     scroll_gutter_for(total, VISIBLE_ROWS)
 }
 
 /// 按「总条数 / 可见行数」算滚动条让位宽度。
 ///
-/// 启动器和 WiFi 列表的可见行数不同，让位宽度必须各算各的：拿启动器的
-/// 7 行去判 WiFi 的 5 行，热点多于 5 个时就会漏掉让位，滑块压到行底色上。
+/// 启动器与 WiFi 列表的可见行数不同，让位宽度必须各算各的，不能共用同一个常量。
 pub fn scroll_gutter_for(total: usize, visible: usize) -> f32 {
     match total > visible {
         true => SCROLL_W + SCROLL_PAD * 2.0,
@@ -676,8 +609,7 @@ pub fn audio_mute(index: usize) -> Rect {
 
 /// 音量行的滑块轨道：静音按钮右侧到百分比文字左侧。
 ///
-/// 点击轨道按横坐标直接跳到对应音量，所以这里的宽度必须是「可点的有效
-/// 宽度」，而不是画出来的圆角高度。
+/// 点击轨道按横坐标直接跳到对应音量，因此这里的宽度就是可点击的有效区间。
 pub fn audio_track(index: usize) -> Rect {
     let row = audio_rows()[index.min(1)];
     let mute = audio_mute(index);
@@ -742,8 +674,6 @@ pub fn cal_weekdays() -> Vec<(Rect, &'static str)> {
 }
 
 /// 日历格子：`None` 表示该格为空（月初/月末留白）。
-///
-/// 返回 `(矩形, 日号)`，日号从 1 起。
 pub fn cal_cells(month: YearMonth) -> Vec<(Rect, u32)> {
     let cell_w = INNER / 7.0;
     let top = ORIGIN_Y + CAL_HEAD_H + CAL_WEEK_H;
@@ -992,7 +922,7 @@ mod tests {
         for mode in [IpMode::Auto, IpMode::Manual] {
             let rows = net_form_rows(mode);
             assert_eq!(rows.len(), NetEdit::rows_for(mode).len());
-            // 第 0 行就是分段控件本身，两者必须重合。
+            // 第 0 行即分段控件本身，两者必须重合。
             assert_eq!(rows[0], net_form_segment());
             let head = net_form_head();
             assert!(rows[0].y >= head.bottom());

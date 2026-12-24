@@ -1,12 +1,7 @@
 //! 当前壁纸采样结果的派生文件。
 //!
-//! 程序化壁纸只存在于 `yld` 的内存里，没有图片文件可供其他进程解码；若各组件
-//! 各自去解码 `config.wallpaper.path`，在内置壁纸下只会读到「文件不存在」，于是
-//! 「跟随壁纸」在界面上退化成内置默认种子（蓝色）。`yld` 是唯一持有当前壁纸像素
-//! 的进程，由它把采样结果写进派生目录，其余进程直接读这份结果，就能在不解码图片
-//! 的前提下与当前壁纸同调。
-//!
-//! 与 `yl-bar.toml` 这类派生配置同源：内容变了才落盘，`yld` 重载不会白白刷新 mtime。
+//! 程序化壁纸只存在于 `yld` 的内存中，没有图片可供其他进程解码；取色结果因此落盘到
+//! `generated/wallpaper.toml`，供各组件读到同一份种子。
 
 use std::io;
 use std::path::PathBuf;
@@ -20,7 +15,7 @@ use crate::paths::{atomic_write, generated_dir, GENERATED_HEADER};
 /// 派生文件名。
 pub const FILE_NAME: &str = "wallpaper.toml";
 
-/// 落盘格式。色值写成十六进制字符串，便于人眼核对当前取色。
+/// 落盘格式：色值用十六进制字符串，便于人眼核对。
 #[derive(Debug, Serialize, Deserialize)]
 struct SampleFile {
     seeds: Vec<String>,
@@ -72,8 +67,8 @@ pub fn save(sample: Sample) -> io::Result<()> {
 
 /// 删除采样结果。
 ///
-/// 「没有壁纸」（`generate = "none"` 且没有图片）时必须清掉：留着上一张壁纸的
-/// 取色，会让界面一直停在已经不存在的配色上。
+/// 「没有壁纸」时（`generate = "none"` 且未指定图片）必须清掉，否则上一张壁纸的取色
+/// 会被继续沿用。
 pub fn clear() {
     let _ = std::fs::remove_file(path());
 }

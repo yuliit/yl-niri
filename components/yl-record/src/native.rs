@@ -1,19 +1,7 @@
 //! 自研采集后端：`zwlr_screencopy_v1` 抓帧，原始帧经管道交给 `ffmpeg` 编码。
 //!
-//! 与 `wf-recorder` 后端的分工差别在于「谁去抓屏」：这里由我们自己连合成器、
-//! 自己申请共享内存帧，`ffmpeg` 只负责编码容器。好处是录屏不再依赖任何外部
-//! 录屏工具，只要系统有 `ffmpeg` 就能用；代价是抓屏循环跑在独立线程里，
-//! 由 [`Native`] 用一组原子开关控制启停与暂停。
-//!
-//! 线程模型：
-//!
-//! - Wayland 对象不跨线程，因此连接、`wl_output`、帧缓冲全部活在采集线程里；
-//! - 主线程只碰 [`Native`] 的三个原子量（模式 / 结束标志 / 错误槽）；
-//! - 启动时用一次性通道做握手：线程把「首帧已抓到且编码器已起来」回报给
-//!   主线程，失败则把原因原样抛回去，HUD 才能显示可读的错误。
-//!
-//! 暂停不是 `SIGSTOP`，而是「不再往管道写帧」：编码器收到的是定帧率流，
-//! 暂停期间不产生帧，时间轴自然连续，恢复后不会多出一段静止画面。
+//! 与 `wf-recorder` 后端的分工差别在于「谁去抓屏」：这里由本进程连合成器、自己算帧率，
+//! 只把编码交给 `ffmpeg`。
 
 use std::fs::File;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, RawFd};
@@ -97,9 +85,6 @@ impl Drop for Mapping {
 }
 
 /// 当前这一帧占用的协议对象与内存。
-///
-/// 帧缓冲跨帧复用：合成器对同一输出给的格式、步长是稳定的，复用一块共享
-/// 内存能省掉每帧一次 `memfd` + `mmap` + `munmap` 的开销。
 #[derive(Default)]
 struct Slot {
     info: Option<Info>,
@@ -372,11 +357,7 @@ fn pick_output(
 }
 
 /// 抓一帧：发请求，反复派发直到 `ready` / `failed` 或超时。
-///
-/// 关键点：`copy` 之后合成器不会立刻回 `ready` —— 它要先渲染、再把像素写进
-/// 共享内存，这一步可能落在下一个合成帧上。所以不能只跑一次 `roundtrip`
-/// 就断言「没有帧」，而要一直派发到 `ready` 为止；`roundtrip` 每轮都带回一个
-/// `wl_display.sync`，既能保证请求被 flush 出去，也给了超时检查的机会。
+/// 共享内存，这一步可能落在下一个合成帧上。
 fn grab(
     worker: &mut Worker,
     qh: &QueueHandle<Worker>,
@@ -414,9 +395,6 @@ fn grab(
 }
 
 /// 把这一帧像素送进编码器；步长比行宽大时逐行压紧。
-///
-/// 管道是 `O_NONBLOCK` 的：编码器一时吃不下一帧时短暂等待，而不是让采集
-/// 线程死等在被写满的管道上——那样连「停止」都要等到下一帧才生效。
 fn write_frame(slot: &Slot, stdin: &ChildStdin) -> Result<(), String> {
     let Some(info) = slot.info else {
         return Err(String::from("帧缺少尺寸"));
@@ -464,9 +442,6 @@ fn write_all(fd: RawFd, mut data: &[u8]) -> Result<(), String> {
 }
 
 /// 把 `wl_shm` 的像素格式映射成 `ffmpeg` 的 `-pix_fmt`。
-///
-/// `wl_shm` 的格式名按小端字节序描述通道，所以 `Xrgb8888` 在内存里是
-/// `B G R X`，对应 `ffmpeg` 的 `bgra`；`Xbgr8888` 则是 `R G B X`。
 fn pix_fmt(format: wl_shm::Format) -> Result<&'static str, String> {
     match format {
         wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888 => Ok("bgra"),
@@ -491,10 +466,6 @@ fn audio_devices(audio: bool, mic: bool) -> Vec<String> {
 }
 
 /// 起 `ffmpeg`：标准输入吃原始帧，可选再挂音频。
-///
-/// `-max_interleave_delta 0` 是这里的关键：`mp4` 默认会把视频包攒到能和音频
-/// 包交错才落盘，录制不足十秒时文件只有几十字节的头。关掉这个缓冲后，包
-/// 一到就写，短录制也能立刻得到可播放的文件。
 fn spawn_ffmpeg(
     path: &Path,
     format: RecordFormat,
@@ -703,10 +674,6 @@ fn capture(
 }
 
 /// 采集线程的对外句柄。
-///
-/// 起采集完全不阻塞调用方：线程先把首帧抓下来、把编码器拉起来，结果通过
-/// `boot` 通道回报；主线程在事件循环里用 [`Native::poll_boot`] 轮询即可。
-/// 之前这里是同步 `recv_timeout`，一旦合成器慢半拍，整条 HUD 就跟着卡住。
 pub struct Native {
     mode: Arc<AtomicU8>,
     finished: Arc<AtomicBool>,
@@ -757,8 +724,6 @@ impl Native {
     }
 
     /// 轮询启动握手；`Some(Ok)` 表示采集已经真的在跑，`Some(Err)` 是失败原因。
-    ///
-    /// 这个函数永不阻塞，因此可以放心地每帧调用一次。
     pub fn poll_boot(&mut self) -> Option<Result<(), String>> {
         if self.booted {
             return None;
@@ -807,9 +772,6 @@ impl Native {
     }
 
     /// 收尾：停帧、关管道、等编码器写完。
-    ///
-    /// 只等 `STOP_GRACE`，超过就直接脱离线程：线程会在下一次模式检查时
-    /// 自己退出并回收编码器，界面不会为了等 ffmpeg 收尾而卡住。
     pub fn stop(&mut self) -> bool {
         self.mode.store(STOP, Ordering::SeqCst);
         let Some(thread) = self.thread.take() else {

@@ -208,9 +208,6 @@ fn token_color(token: Token, t: &Tokens) -> Color {
 }
 
 /// 预编辑串：从光标处往右排，底下一条细线表示「还没定稿」。
-///
-/// 光标由 [`draw_cursor`] 画在整串末尾，所以这里不再额外让开 2px：让开反而
-/// 会在串首和光标之间留一道缝，看起来像文字排在了光标后面。
 fn draw_preedit(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     if scene.preedit.is_empty() {
         return;
@@ -255,7 +252,7 @@ fn draw_cursor(canvas: &mut Canvas, scene: &Scene) {
         return;
     }
     // 拼写期间光标跟在预编辑串末尾：串是从光标处往右排的，不往后挪这一段，
-    // 竖条就会压在拼音首字母上，屏幕上看起来就是「文字在光标后面」。
+    // 竖条就会压在拼音首字母上，屏幕上看起来即「文字在光标后面」。
     let advance = scene.preedit.chars().count() as f32 * layout.advance;
     let (x, y) = layout::cursor_pixel(layout, scene.buffer);
     let rect = yl_ui::Rect::new(x + advance, y, 2.0, layout.line_h);

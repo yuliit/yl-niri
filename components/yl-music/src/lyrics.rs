@@ -75,8 +75,6 @@ impl Lyrics {
     }
 
     /// 当前位置正在唱的那一行：最后一个 `at <= position` 的行。
-    ///
-    /// 还没唱到第一行（前奏）时返回 `None`；纯文本歌词同样返回 `None`。
     pub fn active(&self, position: f64) -> Option<usize> {
         if !self.timed || self.lines.is_empty() {
             return None;

@@ -1,10 +1,6 @@
 //! 密码输入状态机。
 //!
-//! 锁屏只需要「攒字符 → 提交 → 等结果」这一件事，所以这里刻意做得很小：
-//! 不持有认证逻辑、不碰线程，认证结果由调用方回灌。
-//!
-//! 明文只在 [`Prompt::take`] 里交出去一次，之后缓冲区立刻清空——锁屏进程
-//! 里不该有第二份密码副本，`Debug` 输出也刻意隐藏了内容。
+//! 锁屏只需要「攒字符 → 提交 → 等结果」，因此这里刻意做得很小，不含任何认证逻辑。
 
 use std::fmt;
 
@@ -24,10 +20,7 @@ pub enum Status {
 
 /// 密码框抖动：认证失败时横向晃几下再收住。
 ///
-/// 抖动只是「看得见的反馈」，真正的提示仍是失败原因本身；因此这里只保存
-/// 一个已播放时长，偏移量由正弦 + 衰减算出来，随时可以重算，不需要记帧。
-/// 时长取自 M3 时长令牌的 `medium4`，随 `motion.durations` 三档一起缩放，
-/// 不再单独写死一个 420ms。
+/// 抖动只是看得见的反馈，真正的提示仍是失败原因本身；时长取 M3 `medium4`。
 pub const SHAKE_MS: u32 = Durations::standard().medium4;
 const SHAKE_AMPLITUDE: f32 = 9.0;
 const SHAKE_FREQUENCY: f32 = 0.045;
@@ -66,9 +59,6 @@ impl Prompt {
     }
 
     /// 指定抖动时长（毫秒）构造。
-    ///
-    /// 时长非法（0 或非有限值）时退回默认令牌值：抖动为零长度等于没有反馈，
-    /// 配置写错不该让错误提示彻底静默。
     pub fn with_duration(limit: usize, shake_ms: u32) -> Self {
         let shake_ms = if shake_ms == 0 { SHAKE_MS } else { shake_ms };
         Self {
@@ -81,9 +71,6 @@ impl Prompt {
     }
 
     /// 追加一个字符，返回是否真的吃下了（控制字符与超长输入会被拒绝）。
-    ///
-    /// 重新开始输入时会顺带清掉上一次的错误提示，符合「一动手就收起红字」
-    /// 的交互习惯。
     pub fn push(&mut self, ch: char) -> bool {
         if self.status == Status::Checking
             || ch.is_control()
@@ -120,8 +107,6 @@ impl Prompt {
     }
 
     /// 提交：交出明文并把状态切到「验证中」。
-    ///
-    /// 空输入与重复提交都返回 `None`，调用方据此判断是否需要重绘。
     pub fn take(&mut self) -> Option<String> {
         if self.buffer.is_empty() || self.status == Status::Checking {
             return None;
@@ -131,9 +116,6 @@ impl Prompt {
     }
 
     /// 回到时钟锁屏时把输入框恢复原样：清空已输入内容、收起提示、停掉抖动。
-    ///
-    /// 认证还在路上也没关系——`poll_auth` 只在登录阶段回灌结果，晚到的
-    /// 失败提示不会挂到一个已经收起来的密码框上。
     pub fn reset(&mut self) {
         self.buffer.clear();
         self.status = Status::Idle;
@@ -141,9 +123,6 @@ impl Prompt {
     }
 
     /// 认证失败：记下原因并让密码框抖一下。
-    ///
-    /// 提交时缓冲区已经清空，因此这里不需要再擦一次输入——用户看到的
-    /// 就是「密码消失 + 卡片抖 + 红字提示」。
     pub fn fail(&mut self, reason: impl Into<String>) {
         self.status = Status::Failed(reason.into());
         self.shake_elapsed = Some(0.0);

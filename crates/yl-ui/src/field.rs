@@ -1,16 +1,7 @@
 //! 单行输入框：一份文本、一个光标、一段预编辑，全桌面共用这一份实现。
 //!
-//! 桌面上有输入框的地方——启动器搜索、开始菜单、剪贴板过滤、设置页的搜索
-//! 框——原来各自攥着一个 `String`，靠 `push` / `pop` 改字，光标只能停在末尾，
-//! 预编辑串没有地方放。输入法要接进来，就得每处都补一遍「预编辑画在哪、
-//! 光标报哪个坐标、协议给的字节量怎么折算成字符」，同样的活干好几遍。
-//!
-//! 这里把它收成一个 [`Field`]：文本 + 按字符计的光标 + 预编辑串。组件只需
-//! 给出输入框的内容矩形，光标位置、预编辑排布、输入法结果落字都由这里算，
-//! 输入法接线只剩「把事件转给 [`Field`]、把光标矩形报给合成器」两步。
-//!
-//! 光标用字符下标而不是字节下标：中文一个字符占三个字节，按字节挪光标会
-//! 停在一个字的中间，插进去的字会把前一个字劈成两半。
+//! 桌面上有输入框的地方——启动器搜索、开始菜单、剪贴板过滤、设置页的搜索——
+//! 都指向同一份实现，行为才一致。
 
 use crate::geom::{radius_all, Rect};
 use crate::paint::Canvas;
@@ -27,9 +18,6 @@ const CARET_GAP: f32 = 1.0;
 const CARET_INSET: f32 = 0.28;
 
 /// 单行输入框的文本、光标与预编辑。
-///
-/// `Deref` 到 `str`：判断空、转小写、喂给过滤器这些只读操作用起来跟原来的
-/// `String` 字段一模一样，调用点不必改写成 `field.text()`。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Field {
     text: String,
@@ -106,10 +94,10 @@ impl Field {
         self.insert_str(&ch.to_string());
     }
 
-    /// 在光标处插入一段文本。
-    ///
-    /// 单行输入框不能有换行：上屏文本里带的换行与制表符一律折成空格，否则
-    /// 光标会跑到第二行去，而绘制只画一行。
+/// 在光标处插入一段文本。
+///
+/// 单行输入框不能有换行：上屏文本里带的换行与制表符一律折成空格，
+/// 否则粘贴多行内容会把布局撑坏。
     pub fn insert_str(&mut self, value: &str) {
         let cleaned: String = value
             .chars()
@@ -153,10 +141,6 @@ impl Field {
     }
 
     /// 输入法改写已上屏内容：删掉光标前 `before` 个**字节**、后 `after` 个。
-    ///
-    /// 协议给的是字节数，这里折算成字符数再删：中文一个字三个字节，直接按
-    /// 字节切片会切在字的中间。预编辑串一并清掉——输入法既然开始改正文，
-    /// 就说明这一轮拼写已经结束。
     pub fn delete_surrounding(&mut self, before: u32, after: u32) -> bool {
         self.drop_preedit();
         let head = chars_from_end(self.before(), before as usize);
@@ -187,11 +171,7 @@ impl Field {
         self.caret = self.char_count();
     }
 
-    /// 输入法下发的预编辑串与串内插入点。返回是否真的变了，没变就不必重绘。
-    ///
-    /// `cursor` 是协议 `cursor_end`，按字节、相对串首；负数表示输入法要求
-    /// 隐藏光标，这时没有更好的落点，按串尾算。落点不在字符边界上（协议给
-    /// 的字节数切在字中间）时同样退回串尾，宁可光标靠后也不切坏一个汉字。
+    /// 输入法下发的预编辑串与串内插入点。
     pub fn set_preedit(&mut self, text: &str, cursor: i32) -> bool {
         let caret = preedit_caret(text, cursor);
         if self.preedit == text && self.preedit_caret == caret {
@@ -215,10 +195,6 @@ impl Field {
     }
 
     /// 光标竖条的矩形，坐标即合成器要的「光标在哪」。
-    ///
-    /// 拼写期间光标跟在预编辑串末尾，候选窗也就贴在拼出来的那一串后面。
-    /// 文本宽过内容区时整体左推，保证光标始终留在框里；推送量同时作用在
-    /// 文本绘制上，画面与光标不会错位。
     pub fn caret_rect(
         &self,
         text: &mut TextEngine,
@@ -236,11 +212,6 @@ impl Field {
     }
 
     /// 在 `content` 里画正文、预编辑与光标，返回光标矩形。
-    ///
-    /// 排布顺序是「光标前正文 → 预编辑串里光标前的部分 → 光标 → 预编辑串
-    /// 其余部分（整串底下加一条下划线）→ 光标后正文」。输入法把光标报在
-    /// 串尾（fcitx5 就是这么报的，见 `set_preedit` 的说明）时，屏幕上永远是
-    /// 文字在前、光标在后，上屏那一刻光标原地不动。
     pub fn draw(
         &self,
         canvas: &mut Canvas,
@@ -319,11 +290,9 @@ impl Field {
         caret
     }
 
-    /// 光标在内容区里的横坐标，以及为把光标留在框内所需的左推量。
-    ///
-    /// 坐标算的是光标本身，也就是预编辑串里的插入点（正常就在串尾）；预编辑
-    /// 还没定稿但已经占了宽度，光标得跟着它走，否则拼写时竖条会压在拼音的
-    /// 首字母上，看起来像文字排在光标后面。
+/// 光标在内容区里的横坐标，以及为把光标留在框内所需的左推量。
+///
+/// 预编辑串还没定稿但已经占了宽度，光标得跟着它走，否则拼写时竖条会压在拼音上。
     fn caret_x(
         &self,
         text: &mut TextEngine,
@@ -377,9 +346,6 @@ impl Field {
 }
 
 /// 协议给的预编辑插入点折算成「串内字节下标」，结果一定落在字符边界上。
-///
-/// 输入法报负数是要隐藏光标，报超界或切在字中间都不该照单全收：这两种情况
-/// 统一退回串尾——宁可光标靠后，也不让切片切坏一个汉字。
 fn preedit_caret(text: &str, cursor: i32) -> usize {
     let cursor = usize::try_from(cursor).unwrap_or(usize::MAX);
     match cursor <= text.len() && text.is_char_boundary(cursor) {
@@ -403,9 +369,6 @@ fn chars_from_start(text: &str, bytes: usize) -> usize {
 }
 
 /// `text` 里从尾算能装进 `bytes` 字节的字符数。
-///
-/// 光标前那一段要从尾部数：中文一个字三个字节，从头数会把「前面」的字当成
-/// 要删的那几个。
 fn chars_from_end(text: &str, bytes: usize) -> usize {
     let mut used = 0;
     let mut chars = 0;

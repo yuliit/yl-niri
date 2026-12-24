@@ -1,21 +1,6 @@
 //! 锁屏画面：桌面壁纸 + 翻页时钟抽屉 + 登录层。
 //!
-//! 画面分两层，对应交互的两个阶段：
-//!
-//! - **抽屉层**（`Scene::cover`）：压暗的壁纸 + 六张独立的翻页卡；
-//! - **登录层**：同一张壁纸 + 头像 + 密码框，抽屉向上抽走后露出来。
-//!
-//! 时钟按 Fliqlo 的样式做：每一位数字是一张独立的卡片，卡片在中线处一分为
-//! 二，上下两半各有明暗差和一道接缝。翻页时旧值的上半张绕中线折下去、新值
-//! 的下半张接着压上来，因此六张卡可以各自独立翻。
-//!
-//! 两层共用一张壁纸，因为锁屏客户端拿不到合成器里的桌面内容——只有「用同样的
-//! 参数重新生成」才能和桌面严丝合缝。壁纸在 [`Scene::new`] 里生成一次，直接
-//! 烘进抽屉层；登录层要底图时，把抽屉层整屏铺一遍，再拿一小块纯底图盖回时钟
-//! 区就是完整底图 —— 两份整屏缓冲因此只剩一份。
-//!
-//! 密码用圆点自己画，不依赖字体里的项目符号字形——锁屏是「最后一屏」，
-//! 不能因为某个字体缺字就看不到自己敲了几个字符。
+//! 画面分两层，对应交互的两个阶段：未唤醒时只有壁纸与时钟，唤醒后抽屉上抽、登录层露出。
 
 use std::f32::consts::PI;
 
@@ -44,9 +29,6 @@ const COLON_SLOT: f32 = 0.18;
 const COVER_VEIL: u8 = 78;
 
 /// 卡片投影在卡片外扩散的范围：模糊半径 26px、下移 8px，再加取整余量。
-///
-/// 抽屉层只有「卡片 + 这一圈投影」压在底图上，这块区域之外它与纯底图逐像素
-/// 相同 —— 所以只要裁下这么一小块纯底图，就能把抽屉层还原成完整底图。
 const SHADOW_MARGIN: f32 = 40.0;
 
 const PATCH_SCALE: u32 = 2;
@@ -95,7 +77,7 @@ pub fn layout(width: u32, height: u32, scale: TypeScale) -> Layout {
     let h = height as f32;
     let bounds = Rect::new(0.0, 0.0, w, h);
 
-    // 卡片按屏宽铺满到八成多，再被屏高兜住：Fliqlo 的时钟就是撑满屏幕的，
+    // 卡片按屏宽铺满到八成多，再被屏高兜住：Fliqlo 的时钟即撑满屏幕的，
     // 卡太小既看不清翻页也浪费屏幕。窄屏上仍优先保证六个数字都放得下。
     let raw = ((w * 0.86).max(120.0) / card_span())
         .min(h * 0.34)
@@ -181,8 +163,6 @@ pub fn layout(width: u32, height: u32, scale: TypeScale) -> Layout {
 }
 
 /// 六张卡 + 三组组内缝 + 两个冒号位的总宽，以卡片高度为单位。
-///
-/// 组内缝有三处（时 / 分 / 秒 各一处），别漏了秒针那一组。
 fn card_span() -> f32 {
     6.0 * TILE_RATIO + 3.0 * PAIR_GAP + 2.0 * (2.0 * COLON_GAP + COLON_SLOT)
 }
@@ -219,9 +199,6 @@ fn even_rect(rect: Rect, factor: u32) -> Rect {
 }
 
 /// 从画布的某块区域按 `factor`×`factor` 取平均，缩成一块小画布。
-///
-/// 时钟区的底图是一层平滑的压暗壁纸，按 1/2 存下来肉眼分辨不出，却把这块
-/// 常驻缓冲缩到四分之一。抽屉抽走时再放大回去 —— 只在那几百毫秒的动画里。
 fn shrink_rect(source: &Canvas, rect: Rect, factor: u32) -> Canvas {
     let rect = integral(clamp_to_screen(rect, source.bounds()));
     let factor = factor.max(1);
@@ -266,17 +243,12 @@ fn shrink_rect(source: &Canvas, rect: Rect, factor: u32) -> Canvas {
 }
 
 /// 抽屉层上「不是纯底图」的那块范围：时钟（卡片 + 冒号）连同四周的投影。
-///
-/// 登录层要底图时，整屏铺一遍抽屉层、再把这一块盖回去，得到的就是完整底图。
 fn cover_patch_rect(layout: &Layout) -> Rect {
     let rect = integral(layout.clock.expand(SHADOW_MARGIN));
     clamp_to_screen(rect, layout.bounds)
 }
 
 /// 日期那一行的纯底图范围。
-///
-/// 上下各留几像素：字形在行高里居中，万一某个字体把笔画顶出行框，补画时
-/// 也还盖得住。
 fn date_backdrop_rect(layout: &Layout) -> Rect {
     let rect = integral(layout.date.expand(6.0));
     clamp_to_screen(rect, layout.bounds)
@@ -292,9 +264,6 @@ fn clamp_to_screen(rect: Rect, bounds: Rect) -> Rect {
 }
 
 /// 源像素的通道顺序。
-///
-/// 两种壁纸来源给的字节序不一样，读错就是红蓝对调：暗色的画面上不容易
-/// 察觉，可壁纸里偏蓝的那一片会整块变成暗红，看起来像锁屏换了一张图。
 #[derive(Clone, Copy)]
 enum Source {
     /// 直通 `R,G,B,A`：`wallgen::generate` 与 PNG 解码都是这个顺序。
@@ -313,14 +282,9 @@ impl Source {
 }
 
 /// 上下两半之间的缝宽（像素）。
-///
-/// 只画一条线看不出「两片纸」，留出几像素的空隙才有翻页日历的分片感。
 const SEAM: f32 = 4.0;
 
 /// 在卡片中线上画缝：一道 4px 的暗缝，下沿再补一条细高光。
-///
-/// 卡片底与数字切片都要盖这一层，数字才会被缝切开 —— 翻页日历上的数字
-/// 本来就印在两片纸上。
 fn seam(canvas: &mut Canvas, rect: Rect) {
     let half = (rect.h * 0.5).round();
     let y = rect.y + half - (SEAM * 0.5).round();
@@ -338,22 +302,6 @@ fn seam(canvas: &mut Canvas, rect: Rect) {
 }
 
 /// 锁屏用到的离屏图层。
-///
-/// 壁纸只生成一次，直接烘进抽屉层；其余拆成几块小的：
-///
-/// - `cover`：底图 + 卡片 + 数字拼起来的抽屉层，只有正在翻的那一位会被重画；
-/// - `patch`：时钟区那一小块的纯底图。抽屉层只有在这块区域里与底图不同
-///   （卡片、投影、冒号都压在上面），登录层要底图时整屏铺一遍抽屉层、再把
-///   这一块盖回去就是完整底图 —— 于是不必另存一份整屏的底图副本；
-/// - `cards`：每张卡自己的「底图 + 阴影 + 表面 + 接缝」，只在尺寸或主题
-///   变化时重烘。六张卡的画布加起来只有卡片面积那么大，而以前这里是一整屏
-///   2560×1336 的 `card_bg` —— 卡缝、卡外大片壁纸都是同一张底图，没必要为
-///   每张卡再各存一整屏；
-/// - `date_bg`：日期那一行的纯底图，跨天时原地补画，不必重烘整个抽屉层。
-///
-/// 翻页时每帧只把那一张卡的区域贴回卡片底、再贴一张预先烘好的
-/// 「数字 + 卡片底」切片，其余五位原样留着。整屏 2560×1336 逐像素重画六位
-/// 正是卡顿的根源；脏区裁剪之后，每帧的像素工作量只剩一张卡的零头。
 pub struct Scene {
     cover: Canvas,
     /// 时钟区的纯底图小块，按 1/[`PATCH_SCALE`] 存，位置见 `patch_rect`。
@@ -375,9 +323,6 @@ pub struct Scene {
 }
 
 /// 一张「卡片底 + 一个数字」的切片缓存。
-///
-/// 翻页时新旧两个数字各要一份，所以固定开两格；`value` 是已经烘进去的数字，
-/// [`BLANK`] 表示这一格还没用过。`origin` 是这一格当初从哪张卡上裁下来的 ——
 /// 每张卡在屏幕上的位置不同，切片因此不能互相顶替。
 struct Tile {
     canvas: Canvas,
@@ -389,10 +334,9 @@ struct Tile {
 const BLANK: u8 = 0xFF;
 
 impl Scene {
-    /// 生成壁纸并准备好两层画布。
-    ///
-    /// `style` / `seed` / `base` 必须与桌面壁纸完全一致，否则抽屉抽走时会
-    /// 看到「换了一张壁纸」。
+/// 生成壁纸并准备好两层画布。
+///
+/// `style` / `seed` / `base` 必须与桌面壁纸完全一致，否则抽屉抽走时底色会和桌面错位。
     pub fn new(
         width: u32,
         height: u32,
@@ -413,25 +357,16 @@ impl Scene {
         )
     }
 
-    /// 用一张已经裁好的像素做壁纸（桌面用的是图片文件时走这条路径）。
-    ///
-    /// `pixels` 必须是 [`yl_core::raster::cover`] 的输出：预乘 ARGB8888，
-    /// 小端机器上每像素 `B,G,R,A`。这份字节序与 `wl_shm` 一致，桌面那边
-    /// 拿到就能直接提交；而画布内部是 `R,G,B,A`，读进来时必须换回来，
-    /// 否则红蓝通道对调 —— 壁纸上偏蓝的那半屏会变成暗红色。
+/// 用一张已裁好的像素做壁纸（桌面用图片文件时走这条路径）。
+///
+/// `pixels` 必须是 [`yl_core::raster::cover`] 的输出：预乘 ARGB8888，尺寸与画布一致。
     pub fn from_cover(width: u32, height: u32, pixels: &[u8]) -> Self {
         let width = width.max(1);
         let height = height.max(1);
         Self::bake(width, height, width, height, pixels, Source::PremulArgb)
     }
 
-    /// 把源像素贴进抽屉层，顺手把统一压暗烘进去。
-    ///
-    /// 压暗只在这里做一次：每帧再叠一层半透明黑是整屏逐像素混合，
-    /// 而它画出来的每个像素都一模一样 —— 纯属白烧 CPU。
-    ///
-    /// 壁纸直接落在 `cover` 上，不再另开一份整屏底图：抽屉层在时钟区之外
-    /// 本来就是底图，只有卡片那一块需要另存（见 [`Scene::patch`]）。
+    /// 把源像素贴进抽屉层，顺带把统一压暗烘进去。
     fn bake(
         width: u32,
         height: u32,
@@ -496,7 +431,7 @@ impl Scene {
         self.date_stale = true;
     }
 
-    /// 抽屉层：盖满屏幕时它本身就是屏幕内容，上传直接拿它当像素来源。
+    /// 抽屉层：盖满屏幕时它本身即屏幕内容，上传直接拿它当像素来源。
     pub fn cover(&self) -> &Canvas {
         &self.cover
     }
@@ -636,17 +571,6 @@ impl Scene {
     }
 
     /// 烘「卡片底」：每张卡自己的底图 + 阴影、表面、上下明暗与中线接缝。
-    ///
-    /// 只烘底不烘数字：翻页时才能把任意一张卡的区域整块贴回来重画。
-    ///
-    /// 每张卡只留卡片本身那么大一块画布，六张加起来不过几张卡的面积。卡片
-    /// 外面（卡缝、卡四周）都是同一张底图，拼抽屉层时整屏铺一次就够，不必为
-    /// 每张卡各存一整屏。相邻卡片的投影会越过卡缝落到这张卡上，所以每张卡的
-    /// 画布里都要把六张卡的投影按同样顺序画一遍 —— 与整屏烘出来的结果逐像素
-    /// 一致。
-    ///
-    /// 底图直接取自抽屉层：烘卡片时它还是「壁纸 + 压暗」，卡片那一块尚未被
-    /// 任何东西压过 —— 省掉一份整尺寸底图副本。
     fn bake_cards(&mut self, tokens: &Tokens, layout: &Layout) {
         let Self {
             cover,
@@ -867,11 +791,6 @@ impl Scene {
 }
 
 /// 画一帧，返回「屏幕上这一帧的像素该从哪儿取」。
-///
-/// 返回值是 `true` 表示合成结果在 `frame.canvas` 里（抽屉被抽走、露出了
-/// 登录层，这时屏幕上是「底图 + 登录层 + 半截抽屉」三者的合成）；`false`
-/// 表示屏幕要显示的就是抽屉层本身，调用方直接拿 `scene.cover` 当像素来源
-/// 即可，不必再往画布上拷一份整屏。
 pub fn draw(
     frame: &mut Frame,
     bar: &BarFile,
@@ -896,7 +815,7 @@ pub fn draw(
     }
 
     if offset <= 0 {
-        // 抽屉完全盖住屏幕：屏幕上要显示的就是抽屉层本身。像素来源直接
+        // 抽屉完全盖住屏幕：屏幕上要显示的即抽屉层本身。像素来源直接
         // 是 `cover`，这块画布此刻和屏幕内容完全重复 —— 放掉它，把整屏
         // 内存还给内核；抽屉抽走时再按需分配回来。
         //
@@ -910,7 +829,7 @@ pub fn draw(
         scene.ensure_patch_full();
 
         // 1) 底图：抽屉层在时钟区之外与底图逐像素相同，所以先整屏铺一遍
-        //    抽屉层，再把时钟那一小块纯底图盖回去 —— 两块拼起来就是完整的
+        //    抽屉层，再把时钟那一小块纯底图盖回去 —— 两块拼起来即完整的
         //    底图，登录层直接铺在上面，整屏底图副本因此不必常驻。
         canvas.copy_from(&scene.cover);
         canvas.copy_rect_from(
@@ -951,9 +870,6 @@ pub fn draw(
 }
 
 /// 把一位数字画进切片画布。
-///
-/// 画布上已经有卡片底，所以这里不清空，只叠字形。用等宽字体 + 固定字宽居中：
-/// 比例字体里「1」比「8」窄得多，翻页时数字会左右跳，看起来像在抖。
 fn render_digit(
     canvas: &mut Canvas,
     text: &mut TextEngine,
@@ -1269,7 +1185,7 @@ mod tests {
         let clock = FlipClock::new(Clock::from_epoch_seconds(0));
         let prompt = Prompt::default();
         let mut scene = scene(640, 480);
-        // 抽屉盖满屏幕时屏幕内容就是抽屉层，画布会被释放掉。
+        // 抽屉盖满屏幕时屏幕内容即抽屉层，画布会被释放掉。
         assert!(!draw(
             &mut frame,
             &bar,
@@ -1314,7 +1230,7 @@ mod tests {
     }
 
     /// 登录层的底图是「抽屉层整屏 + 时钟区纯底图小块」拼出来的，必须和壁纸
-    /// 基本一致 —— 拼错就是卡片、投影留在登录层上。
+    /// 基本一致 —— 拼错即卡片、投影留在登录层上。
     #[test]
     fn login_backdrop_is_pure_wallpaper() {
         let (width, height) = (640, 480);
@@ -1326,7 +1242,7 @@ mod tests {
         draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
         draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 1.0));
 
-        // 同一组参数新建的场景还没画卡片，抽屉层里就是「壁纸 + 压暗」本身。
+        // 同一组参数新建的场景还没画卡片，抽屉层里即「壁纸 + 压暗」本身。
         let reference = self::scene(width, height);
         let wallpaper = |x: u32, y: u32| reference.cover.pixel(x, y);
 
@@ -1377,7 +1293,7 @@ mod tests {
         // 阈值放在 12：壁纸自带的颗粒纹理在 1/2 采样后必然丢一点，最多十来个
         // 灰阶；而真正的错位（卡片、投影留在登录层上）会差到上百。
         assert!(worst <= 12, "时钟区底图有重采样痕迹：偏差 {worst}");
-        // 时钟区外：本来就是底图，拼装不该动它。
+        // 时钟区外：本来即底图，拼装不该动它。
         let (ox, oy) = (4, 4);
         assert_eq!(frame.canvas.pixel(ox, oy), wallpaper(ox, oy));
     }
@@ -1530,7 +1446,7 @@ mod tests {
 
         // 逐像素比对整张卡：上半张要跟「新数字」一致，下半张要跟「旧数字」
         // 一致。只比对新旧确实不同的像素，避免拿两边都一样的卡底凑数。
-        // 抽屉盖满屏幕时屏幕内容就是抽屉层本身，所以比的是 `cover`。
+        // 抽屉盖满屏幕时屏幕内容即抽屉层本身，所以比的是 `cover`。
         let cover_old = scene_old.cover();
         let cover_new = scene_new.cover();
         let cover_flip = scene_flip.cover();
@@ -1561,7 +1477,7 @@ mod tests {
         assert!(lower_diff > 0, "下半张应有新旧不同的像素可供比对");
     }
 
-    /// 图片壁纸走 `raster::cover`，字节序是预乘 `B,G,R,A`；读错就是红蓝对调。
+    /// 图片壁纸走 `raster::cover`，字节序是预乘 `B,G,R,A`；读错即红蓝对调。
     #[test]
     fn file_wallpaper_keeps_channel_order() {
         let (width, height) = (64, 48);
@@ -1576,7 +1492,7 @@ mod tests {
         let clock = FlipClock::new(Clock::from_epoch_seconds(0));
         let prompt = Prompt::default();
         draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
-        // 左上角落在卡片外，看到的就是压暗后的壁纸本身（抽屉层即屏幕内容）。
+        // 左上角落在卡片外，看到的即压暗后的壁纸本身（抽屉层即屏幕内容）。
         let px = scene.cover().pixel(1, 1);
         assert!(
             px[2] > px[0],
@@ -1633,8 +1549,6 @@ mod tests {
     }
 
     /// 帧耗时探针：翻页时每帧只重画正在翻的那张卡。
-    ///
-    /// 手动跑：`cargo test -p yl-lock perf_probe -- --ignored --nocapture`
     #[test]
     #[ignore = "手动跑，看翻页帧耗时"]
     fn perf_probe() {
@@ -1829,10 +1743,9 @@ mod tests {
         }
     }
 
-    /// 抽屉抽走后合回来时，屏幕上必须整屏回到抽屉层，登录层不能有残留。
-    ///
-    /// 脏区由行指纹算出，未必是「整屏一块」，但只要逐像素对得上就说明
-    /// 增量提交没有漏行——这比断言脏区形状更贴近真正要保证的东西。
+/// 抽屉抽走后合回来时，屏幕上必须整屏回到抽屉层，登录层不能有残留。
+///
+/// 脏区由行指纹算出，未必是整屏一块；只要逐像素对得上，就说明增量上传没有漏行。
     #[test]
     fn cover_comes_back_without_login_leftovers() {
         let (width, height) = (640, 480);
@@ -1862,7 +1775,7 @@ mod tests {
         );
     }
 
-    /// 静止锁屏时画布像素缓冲必须被释放：屏幕上那份就是抽屉层本身，
+    /// 静止锁屏时画布像素缓冲必须被释放：屏幕上那份即抽屉层本身，
     /// 再留一份整屏副本纯属重复。抽屉抽走后要能按需分配回来。
     #[test]
     fn idle_cover_releases_the_composite_canvas() {

@@ -11,10 +11,6 @@ use yl_ui::{Durations, Easing};
 pub const MAX_VISIBLE: usize = 4;
 
 /// 退场动画时长（毫秒），取自统一时长令牌。
-///
-/// 条目被关闭后不会立刻消失，而是先播一段淡出滑出，动画结束才真正移除；
-/// 这样点击关闭时不会出现「卡片瞬间蒸发」的突兀感。退场比入场短一档：
-/// 用户已经决定关掉它，动画只需交代「它走了」。
 pub const LEAVE_MS: u64 = Durations::standard().short3 as u64;
 
 /// 一条通知。
@@ -44,9 +40,6 @@ impl Notification {
     }
 
     /// 退场进度 0..1；未在退场时为 0。
-    ///
-    /// 走 M3 强调加速曲线：起步时还看得见，随后加速离开，比线性淡出更像
-    /// 「被用户推走」而不是「原地蒸发」。
     pub fn leave_progress(&self, now: Instant) -> f32 {
         let Some(start) = self.leaving else {
             return 0.0;
@@ -75,9 +68,6 @@ pub struct Stack {
 
 impl Stack {
     /// 压入一条通知，返回它的 id。
-    ///
-    /// `ttl_ms` 为 0 时视为「不自动消失」，与 freedesktop 通知规范的
-    /// `expire_timeout = 0` 语义对齐。
     pub fn push(
         &mut self,
         app: impl Into<String>,
@@ -100,9 +90,6 @@ impl Stack {
     }
 
     /// 用总线给的 id 压入通知。
-    ///
-    /// `replaces` 非 0 且命中现有条目时原地替换内容并重置计时，返回原 id，
-    /// 这是 freedesktop 规范里「同一应用更新同一条通知」的语义。
     pub fn push_with_id(
         &mut self,
         id: u32,
@@ -171,8 +158,6 @@ impl Stack {
     }
 
     /// 请求关闭指定 id：开始退场动画而不是立刻移除。
-    ///
-    /// 已经在退场的条目不会重新计时，避免重复触发把动画卡在半路。
     pub fn dismiss(&mut self, id: u32, now: Instant) -> bool {
         match self.items.iter_mut().find(|item| item.id == id) {
             Some(item) if item.leaving.is_none() => {

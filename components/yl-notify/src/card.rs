@@ -12,9 +12,7 @@ use yl_ui::{Durations, Easing, Spacing, TextEngine, TypeRole, TypeScale};
 use crate::stack::Notification;
 
 /// 卡片四周留给投影的透明边距。
-///
-/// 通知是叠在别的窗口上的浮层，没有投影就会「贴」在背景上。投影必须画在卡片
-/// 轮廓之外，因此表面尺寸要比卡片大出两圈边距。
+/// 通知是叠在别的窗口上的浮层，没有投影就会「贴」在背景上。
 pub const SHADOW: f32 = 14.0;
 /// 入场动画时长（毫秒），取自统一时长令牌。
 pub const ENTER_MS: u64 = Durations::standard().short4 as u64;
@@ -55,7 +53,7 @@ pub struct Card {
 /// 入场进度：按 `created` 到现在的时长走 M3 强调减速曲线。
 ///
 /// 只影响绘制偏移，不影响排版矩形——表面高度必须在动画全程保持稳定，
-/// 否则每帧都会重建 layer，动画会变成闪烁。
+/// 否则卡片入场时会挤动相邻项。
 pub fn enter_progress(item: &Notification, now: Instant) -> f32 {
     let elapsed =
         now.saturating_duration_since(item.created).as_millis() as f32;
@@ -155,10 +153,6 @@ pub fn stack_height(cards: &[Card], _file: &NotifyFile) -> f32 {
 }
 
 /// 命中测试：返回指针所在卡片的通知 id。
-///
-/// 指针坐标就是表面局部坐标，而卡片矩形已经包含投影边距，所以可以直接比较。
-/// 命中区用排版的静止矩形而不是入场动画偏移后的位置——动画只有 200 ms，
-/// 让点击区域保持稳定比逐帧跟随更不容易误触。正在退场的卡片不再响应点击。
 pub fn card_at(cards: &[Card], x: f32, y: f32) -> Option<u32> {
     cards
         .iter()

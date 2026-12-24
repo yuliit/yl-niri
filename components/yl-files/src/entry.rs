@@ -82,10 +82,6 @@ pub struct FileEntry {
 }
 
 /// 列表上显示的名字：`show_ext` 关掉时去掉扩展名，只留主干。
-///
-/// 目录名里常带点（`yl-niri-shell`、`foo.bar`），它们不是扩展名，一律原样显示。
-/// 以点开头的隐藏文件（`.bashrc`）整名都是名字，去掉扩展名会只剩一个空串，
-/// 因此同样原样保留。
 pub fn display_name(name: &str, is_dir: bool, show_ext: bool) -> &str {
     if show_ext || is_dir {
         return name;
@@ -116,9 +112,6 @@ impl FileEntry {
 }
 
 /// 把字节数写成人类可读的形式。
-///
-/// 单位阶梯与取整规则由 [`yl_core::units::human_bytes`] 统一提供，文件管理器
-/// 只是把它套进列表的「大小 · 时间」一行。
 pub fn human_size(size: u64) -> String {
     yl_core::units::human_bytes(size)
 }

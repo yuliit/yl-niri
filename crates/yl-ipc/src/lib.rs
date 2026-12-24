@@ -1,11 +1,5 @@
 //! `yl-ipc` —— `yl` / `yld` / `yl-bar` / `yl-notify` 之间的消息协议。
-//!
 //! 协议本体是纯数据，序列化为单行 JSON，因此可以在任何平台上编译与单测。
-//! 真正的 Unix Socket 传输放在 [`transport`] 模块并仅对 Unix 平台编译。
-//!
-//! 设计上每个常驻进程各自监听一个 Socket，`yld` 是唯一的编排者：
-//! 配置变化时由 `yld` 向各组件推送 [`ComponentRequest::Reload`]，组件不需要
-//! 自己监听配置文件。
 
 use serde::{Deserialize, Serialize};
 
@@ -110,10 +104,6 @@ impl Component {
 }
 
 /// 配置已变：逐个通知所有组件重读派生配置。
-///
-/// 单向发送：`Reload` 没有可用的返回值，等应答只会陪着某个卡住的组件等满
-/// 读超时——调用方若在守护的请求处理路径上，一卡就是所有 `yl` 命令一起卡。
-/// 组件没在运行时忽略错误。
 pub fn broadcast_reload() {
     for component in Component::ALL {
         let _ =
@@ -215,19 +205,11 @@ pub enum Event {
 }
 
 /// 浮层锚点：状态栏按点击位置算出，面板据此贴边弹出。
-///
-/// 横向只记一条「目标中线的屏幕横坐标」：面板把自己的中线对到那条线上，
-/// 再按屏幕宽度夹回屏幕内，于是点哪个图标就从哪个图标正下方掉出来——
-/// Win11 / macOS / DMS 的状态栏弹出都是这个位置关系。早先记「距右缘」
-/// 会让面板从图标右侧往左展开，图标看着像被面板推到左边去了。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Anchor {
     /// 被点目标中线的屏幕横坐标（像素）。
     pub center: i32,
     /// 浮层本体上缘距屏幕顶缘的距离（像素）。
-    ///
-    /// 记的是看得见的那块面板的上缘，不是承载它的 layer 表面的上缘：
-    /// 表面比本体大出投影留白，由面板自己减掉，状态栏只需给本体的位置。
     pub top: i32,
     /// 屏幕宽度，面板用它把浮层夹在屏幕内，避免点靠左的图标时溢出。
     pub screen: i32,
@@ -244,16 +226,8 @@ pub enum ComponentRequest {
     /// 显示某个视图（仅 `yl-panel` 使用）。
     Show { view: String },
     /// 显示某个视图并锚定到点击位置（仅 `yl-panel` 使用）。
-    ///
-    /// 与 [`Show`](Self::Show) 的区别只有锚点：`Show` 由合成器居中，
-    /// 适合键盘拉起的启动器；托盘面板这类由状态栏点出来的浮层要贴着
-    /// 被点的图标弹出，才符合「点哪儿出哪儿」的直觉。
     ShowAnchored { view: String, anchor: Anchor },
     /// 抽屉的附着状态：`yl-panel` 展开 / 收起时发给 `yl-bar`。
-    ///
-    /// 面板是独立进程，状态栏看不到它的抽屉动画；靠这条消息，状态栏才能
-    /// 在面板展开期间把被挂载的那块岛屿收成实心，收起后再放回玻璃。
-    /// `anchor` 是面板的贴靠点，状态栏按它认出来是哪一块岛屿被挂上了。
     Attach {
         attached: bool,
         anchor: Option<Anchor>,

@@ -10,10 +10,6 @@ use crate::geom::Rect;
 use super::{Easing, Interpolate, MotionSpec, Spring};
 
 /// 单轴滑动：把「当前下标」平滑地推向目标下标。
-///
-/// 侧栏选中项的高亮块、标签栏的下划线都按「第几项」定位；直接跳到新下标
-/// 会显得生硬，这里用一个弹簧把下标本身变成连续量，绘制层再用它插值出
-/// 两个相邻项之间的中间位置。弹簧收敛后不再请求帧，静止 CPU 仍为 0。
 #[derive(Clone, Copy, Debug)]
 pub struct Slide {
     spring: Spring,
@@ -64,9 +60,6 @@ impl Slide {
 }
 
 /// 把 [`Slide`] 给出的连续下标换算成一块会移动的矩形。
-///
-/// 位置夹在首尾项之间，落在两项之间时按小数部分插值，因此切换时高亮块是
-/// 「滑过去」而不是「跳过去」。空列表返回 `None`。
 pub fn slide_rect(rects: &[Rect], position: f32) -> Option<Rect> {
     let last = rects.len().checked_sub(1)?;
     let position = position.clamp(0.0, last as f32);
@@ -76,9 +69,6 @@ pub fn slide_rect(rects: &[Rect], position: f32) -> Option<Rect> {
 }
 
 /// 入场 / 退场进度：从 `started_at` 起算，按 `duration_ms` 走 M3 强调减速。
-///
-/// 所有浮层（通知卡片、面板、独立窗口）共用这一条曲线，保证各处淡入淡出手感
-/// 一致；`now` 早于起点或时长非法时返回 0，超时后恒为 1。
 pub fn enter_progress(
     started_at: Instant,
     now: Instant,

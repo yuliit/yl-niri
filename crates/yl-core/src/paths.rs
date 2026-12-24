@@ -7,7 +7,6 @@ use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 /// 派生文件头，写入每个生成物第一行。
 pub const GENERATED_HEADER: &str =
@@ -31,43 +30,9 @@ pub fn config_home() -> PathBuf {
 /// 配置、状态、运行时目录统一用这个名字。
 const DIR_NAME: &str = "yl-niri-shell";
 
-/// 改名前的目录名：仓库还叫 `yl-niri` 时，配置与状态都挂在它下面。
-const LEGACY_DIR_NAME: &str = "yl-niri";
-
-/// 搬迁只在首次取用时做一次，之后直接命中缓存：这两个目录会被反复取用，
-/// 而且「搬不搬」的结论在进程生命周期内不会变。
-static CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
-static STATE_DIR: OnceLock<PathBuf> = OnceLock::new();
-
 /// `~/.config/yl-niri-shell`。
 pub fn yl_dir() -> PathBuf {
-    CONFIG_DIR.get_or_init(|| adopt(&config_home())).clone()
-}
-
-/// 取 `<base>/yl-niri-shell`，旧目录还在而新目录还没有时顺手搬过来。
-///
-/// 仓库改名后，老用户的配置、剪贴板历史、窗口尺寸都还留在 `yl-niri` 里；
-/// 不搬的话组件看到的是一个空的新目录，等于配置凭空消失。
-///
-/// 搬迁失败时退回旧目录继续用——宁可继续跑旧路径，也不能让组件对着空目录
-/// 写出一份新配置，把用户原来的设置顶掉。
-fn adopt(base: &Path) -> PathBuf {
-    let current = base.join(DIR_NAME);
-    let legacy = base.join(LEGACY_DIR_NAME);
-    if current.exists() || !legacy.is_dir() {
-        return current;
-    }
-    match fs::rename(&legacy, &current) {
-        Ok(()) => current,
-        Err(error) => {
-            eprintln!(
-                "[yl] 无法把 {} 搬到 {}：{error}",
-                legacy.display(),
-                current.display()
-            );
-            legacy
-        }
-    }
+    config_home().join(DIR_NAME)
 }
 
 /// `$XDG_DATA_HOME`，缺省 `~/.local/share`。
@@ -78,9 +43,6 @@ pub fn data_home() -> PathBuf {
 }
 
 /// `$XDG_DATA_DIRS` 按冒号拆分，缺省 `/usr/local/share:/usr/share`。
-///
-/// 启动器按「用户目录在前、系统目录在后」的顺序扫描 `.desktop`，
-/// 这样用户覆盖安装的应用会排在系统条目之前。
 pub fn data_dirs() -> Vec<PathBuf> {
     match env::var_os("XDG_DATA_DIRS") {
         Some(value) => env::split_paths(&value).collect(),
@@ -114,11 +76,8 @@ pub fn state_home() -> PathBuf {
 }
 
 /// 持久化状态目录：`~/.local/state/yl-niri-shell`。
-///
-/// 与 [`runtime_dir`] 的区别是「重启后仍然有用」：窗口尺寸这类用户调过的
-/// 设置写在这里，关机也不会丢；运行时锁文件之类写进 `XDG_RUNTIME_DIR`。
 pub fn state_dir() -> PathBuf {
-    STATE_DIR.get_or_init(|| adopt(&state_home())).clone()
+    state_home().join(DIR_NAME)
 }
 
 /// 某个窗口记住的尺寸：`~/.local/state/yl-niri-shell/windows/<app_id>.toml`。
@@ -146,9 +105,6 @@ pub fn expand_tilde(input: &str) -> PathBuf {
 }
 
 /// 把家目录前缀折成 `~`，用于界面上显示路径。
-///
-/// 与 [`expand_tilde`] 互逆：面板与弹窗里的路径动辄五六层，直接显示会把
-/// 一行文字挤到省略号，折成 `~/…` 之后剩下的部分才是用户真正关心的。
 pub fn shorten_home(path: &str) -> String {
     let home = home();
     let home = home.to_string_lossy();
@@ -169,7 +125,7 @@ pub fn ensure_dirs() -> io::Result<()> {
 pub fn atomic_write(path: &Path, contents: &str) -> io::Result<()> {
     // 内容与磁盘上完全一致时直接返回：派生配置每次重载都会整体重算一遍，内容
     // 通常没变；此时若照常改名落盘，mtime 会跟着变，正在监听这些文件的外部
-    // 程序（niri 读生成的 kdl、终端读 yl-term.toml）就会白白重新解析一次。
+    // 程序（niri 读生成的 kdl、终端读 yl-term.toml）就会空重新解析一次。
     if fs::read_to_string(path).is_ok_and(|existing| existing == contents) {
         return Ok(());
     }
@@ -256,24 +212,4 @@ mod tests {
         assert!(config_file().ends_with("config.toml"));
     }
 
-    #[test]
-    fn legacy_directory_is_adopted_with_its_contents() {
-        let base = env::temp_dir().join("yl-core-paths-adopt");
-        let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(base.join(LEGACY_DIR_NAME)).unwrap();
-        fs::write(base.join(LEGACY_DIR_NAME).join("config.toml"), "keep")
-            .unwrap();
-
-        let adopted = adopt(&base);
-        assert_eq!(adopted, base.join(DIR_NAME));
-        assert_eq!(
-            read_to_string(&adopted.join("config.toml")).as_deref(),
-            Some("keep")
-        );
-        // 搬完旧目录就没了，不会被第二次调用重新捡回来。
-        assert!(!base.join(LEGACY_DIR_NAME).exists());
-        assert_eq!(adopt(&base), base.join(DIR_NAME));
-
-        let _ = fs::remove_dir_all(&base);
-    }
 }

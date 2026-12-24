@@ -1,10 +1,6 @@
 //! `org.freedesktop.Notifications` 服务端。
 //!
-//! 总线读写在独立线程里跑，主线程只通过两条 `mpsc` 交换事件与指令：
-//! - 事件：收到了新的 `Notify`，或者被要求关闭某条通知
-//! - 指令：某条通知已经从界面上消失，需要广播 `NotificationClosed`
-//!
-//! 这样通知排版与 Wayland 事件循环完全不用关心 D-Bus 的阻塞读。
+//! 总线读写在独立线程里跑，主线程只通过两条 `mpsc` 交换事件与指令，不直接碰 socket。
 
 /// 服务端发回的事件。
 #[derive(Clone, Debug, PartialEq)]
@@ -299,7 +295,6 @@ mod imp {
     }
 
     /// 解析 `Notify` 的 `susssasa{sv}i` 参数。
-    ///
     /// 图标名、actions、hints 都不参与排版，但要按下标取到正确位置。
     fn parse_notify(
         body: &[Value],

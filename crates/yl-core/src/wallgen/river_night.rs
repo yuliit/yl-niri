@@ -35,10 +35,7 @@ fn fir(image: &mut Image, x: f32, base: f32, h: f32, tiers: u32, color: RgbF) {
     }
 }
 
-/// 月河：天顶近黑、贴地平线泛靛青；两道山脊横在中上部，月亮挂在山脊上
-/// 方；河从画面一侧横着蜿蜒到另一侧，河道中心线随 x 起伏，宽度也略有呼
-/// 吸。月亮那一列的水面上浮着一条被涟漪切碎的月光带，近岸是浅滩、远处是
-/// 被月光压暗的沙滩，两岸各有一排树影。
+/// 月河：天顶近黑，贴地平线泛靛青，月光在水面带出一道倒影。
 pub(super) fn river_night(image: &mut Image, hue: f64, seed: u64) {
     let width = image.width;
     let height = image.height;
@@ -325,7 +322,7 @@ pub(super) fn river_night(image: &mut Image, hue: f64, seed: u64) {
     }
 
     // 前景滩地：把画面底部压成一片近黑的岸，顶边随水岸起伏。
-    // 没有这一层，河以下就是一大块空着的平滩，视线收不住。
+    // 没有这一层，河以下即一大块空着的平滩，视线收不住。
     let fg = RgbF::hsl(hue + 4.0, 0.26, 0.020);
     let fg_phase = rand(seed, 600) * tau;
     let fg_top = |nx: f32| {

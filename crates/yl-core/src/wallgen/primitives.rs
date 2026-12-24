@@ -7,9 +7,6 @@ use crate::color::{Hsl, Rgb};
 use crate::png::Image;
 
 /// 浮点颜色，逐通道 0..255。
-///
-/// 用浮点而不是 `u8`：渐变要在插值之后再取整一次，逐像素取整会把渐变切成
-/// 一层层台阶。
 #[derive(Clone, Copy)]
 pub(super) struct RgbF {
     pub(super) r: f32,
@@ -71,9 +68,6 @@ pub(super) fn capsule(
     (dx * dx + dy * dy).sqrt() - r
 }
 /// 圆锥（树冠）的近似符号距离。
-///
-/// `dy` 从底边向上为正，`h` 是锥高，`hw` 是底边半宽。精确的三角形距离要解
-/// 三条边，这里只需要软边，用「当前高度允许的半宽」做差就够用。
 pub(super) fn cone(dx: f32, dy: f32, hw: f32, h: f32) -> f32 {
     if h <= 0.0 {
         return 1e3;
@@ -95,9 +89,6 @@ pub(super) fn ellipse(
     ((nx * nx + ny * ny).sqrt() - 1.0) * rx.min(ry)
 }
 /// 把 `color` 按 `alpha` 混到已有像素上。
-///
-/// 形状（月亮、树、星星）画在底色之上，需要一个「读回再写」的混合，
-/// 与 `put` 的「直接覆盖」区分开。
 pub(super) fn blend(
     image: &mut Image,
     x: u32,
@@ -119,9 +110,6 @@ pub(super) fn blend(
     image.pixels[index + 2] = mix(image.pixels[index + 2], color.b);
 }
 /// 一株雪松：四层三角叠成塔形，每层顶端压一片雪。
-///
-/// 雪不是另画的形状，而是同一顶点、更矮更窄的一层三角——这样雪的边缘
-/// 正好贴着树冠的斜边，看着才是「雪落在树上」而不是贴了个白三角。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn pine(
     image: &mut Image,

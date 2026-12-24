@@ -102,7 +102,7 @@ impl Conn {
         Ok(line)
     }
 
-    /// 向总线注册一个名字，成功后本进程就是该名字的唯一所有者。
+    /// 向总线注册一个名字，成功后本进程即该名字的唯一所有者。
     pub fn request_name(&mut self, name: &str) -> Result<(), String> {
         let serial = self.next_serial();
         let mut call = Message::method_call(
@@ -165,11 +165,9 @@ impl Conn {
         }
     }
 
-    /// 发送一条消息。
-    ///
-    /// 每条外发消息都必须带一个非零且递增的序列号；`method_return` / `error`
-    /// / `signal` 构造时序列号默认为 0，直接发送会被总线判定为非法消息并断开
-    /// 连接，因此这里统一补齐。
+/// 发送一条消息。
+///
+/// 每条外发消息都必须带一个非零且递增的序列号；序列号在这里统一分配，调用方不必自己填。
     pub fn send(&mut self, message: &mut Message) -> Result<(), String> {
         if message.serial == 0 {
             message.serial = self.next_serial();

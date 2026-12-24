@@ -1,19 +1,12 @@
 //! 跨线程唤醒用的自管道。
 //!
-//! 组件的主循环阻塞在 Wayland 的 `poll` 上，后台线程（niri 事件流、IPC 监听、
-//! D-Bus 总线、守护请求）有了新数据要立刻把它叫醒：拿一根 `UnixStream` 管道，
-//! 读端并进 `poll`，写端交给后台线程，写一个字节就够了。
-//!
-//! 读端必须非阻塞，否则「唤醒后清空管道」会反过来把主循环卡住——四处监听器
-//! 曾各写一遍这段创建逻辑，漏掉非阻塞就变成偶发卡死。这里只留一份。
+//! 组件主循环阻塞在 Wayland 的 `poll` 上，后台线程（niri 事件流、IPC 监听、动画定时器）
+//! 需让主循环立即醒来时，向管道写入一个字节即可。
 
 use std::io;
 use std::os::unix::net::UnixStream;
 
 /// 创建一对唤醒管道，读端已设为非阻塞。
-///
-/// 读端并进 `poll` 等待可读，写端随事件一起交给后台线程；`poll` 醒来后把读端
-/// 读到空即可（非阻塞下会立刻返回 `WouldBlock`）。
 pub fn pair() -> io::Result<(UnixStream, UnixStream)> {
     let (reader, writer) = UnixStream::pair()?;
     reader.set_nonblocking(true)?;

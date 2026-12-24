@@ -1,10 +1,5 @@
 //! PAM 认证：直接链接系统 `libpam`，不引第三方 crate。
-//!
 //! 只走两步：`pam_authenticate` 验密码，`pam_acct_mgmt` 确认账户还能登录。
-//! 会话建立（`pam_open_session`）留给登录管理器，锁屏只需要判断「这个人
-//! 是不是本人」，不该顺手改系统状态。
-//!
-//! 明文密码在调用方转成 `CString` 后只在本次调用期间存在，函数返回时即释放。
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 
@@ -144,7 +139,7 @@ pub fn authenticate(
     user: &str,
     password: &str,
 ) -> Result<(), String> {
-    // 空密码交给 PAM 只是白白多一次失败尝试，这里先挡掉
+    // 空密码交给 PAM 只是空多一次失败尝试，这里先挡掉
     if password.is_empty() {
         return Err("密码不能为空".to_string());
     }

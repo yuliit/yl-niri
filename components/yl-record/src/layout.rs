@@ -124,8 +124,6 @@ pub fn button_at(layout: &Layout, x: f32, y: f32) -> Option<Button> {
 }
 
 /// 面板空白处是否是拖动把手：面板内，且不在关闭按钮与暂停 / 停止按钮上。
-///
-/// HUD 没有独立的标题栏，状态灯与文字那一行就是拖动把手。
 pub fn title_at(layout: &Layout, x: f32, y: f32) -> bool {
     layout.panel.contains(x, y)
         && !close_at(layout, x, y)

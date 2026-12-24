@@ -68,10 +68,6 @@ cd yl-niri-shell
 5. 在 `~/.config/niri/config.kdl` 追加 `include` 绝对路径（已存在则先备份原文件）
 6. 调用 `yl doctor` 自检，并提示背光权限等常见问题
 
-从旧名 `yl-niri` 升级：`yl` 首次运行会把 `~/.config/yl-niri` 与 `~/.local/state/yl-niri`
-原地改名成 `yl-niri-shell`，`install.sh` 同时把 `~/.config/niri/config.kdl` 里指向旧目录的
-`include` 换成新路径，不需要手工搬文件。
-
 可选参数：
 
 ```bash

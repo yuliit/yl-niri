@@ -44,10 +44,6 @@ pub const CLOSE_SIZE: f32 = yl_ui::chrome::CLOSE_SIZE;
 /// 标题至少要留出的宽度。
 pub const TITLE_MIN_W: f32 = 110.0;
 /// 标题栏搜索框高度：取文件管理器搜索框与确认框输入行的同一档。
-///
-/// 圆角是全桌面共用的那一档，框越矮曲率看起来越圆：同样的半径放在更矮的
-/// 框里会明显「圆一圈」。高度对齐之后，任务管理器、文件管理器、设置页的
-/// 输入框拐角在视觉上才完全重合。
 pub const SEARCH_H: f32 = 40.0;
 /// 搜索框期望宽度。
 pub const SEARCH_W: f32 = 200.0;
@@ -76,9 +72,6 @@ pub struct Columns {
 }
 
 /// 服务与启动项表头、行共用的四列矩形。
-///
-/// 两页签的列语义一致：主体、补充说明、状态、来源，因此共用同一份切分，
-/// 少一份会漂移的几何。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ServiceColumns {
     pub name: Rect,
@@ -201,10 +194,7 @@ fn metric_cards(band: Rect) -> Vec<Rect> {
 }
 
 /// 搜索框矩形：右边缘贴住排序控件，宽度按可用空间收缩。
-///
 /// 可用空间要先扣掉标题的最小宽度：标题是窗口身份，不能被搜索框挤没。
-/// 挤到 [`SEARCH_MIN_W`] 以下时整块让给标题，宁可不显示搜索框，
-/// 也不留一条读不出内容的窄缝。
 fn search_rect(right: f32) -> Rect {
     let available = (right - CHROME_PAD - TITLE_MIN_W - GAP).max(0.0);
     let w = available.min(SEARCH_W);
@@ -240,10 +230,6 @@ fn tab_control(band: Rect) -> (Rect, Vec<Rect>) {
 }
 
 /// 排序分段控件：轨道与各段矩形；命中测试与绘制共用。
-///
-/// 与页签栏的分段控件同一套几何：轨道是一条胶囊，段之间不留缝，选中块在
-/// 轨道内部滑动。轨道右侧贴住关闭键左侧的 `GAP`，左侧与标题之间再留一道
-/// `GAP`，窄窗口时整条轨道按 [`CHIP_MIN_W`] 收缩，不会压到标题。
 fn sort_control(close: Rect, count: usize) -> (Rect, Vec<Rect>) {
     if count == 0 {
         return (Rect::new(0.0, 0.0, 0.0, 0.0), Vec::new());
@@ -361,9 +347,6 @@ pub fn sort_at(layout: &Layout, x: f32, y: f32) -> Option<usize> {
 }
 
 /// 工具栏空白处是否是拖动把手：工具栏内，且不在关闭按钮、搜索框与排序
-/// 控件上。
-///
-/// 标题与指标数字只是文字，不响应点击，因此页头大部分都能拖动；搜索框要
 /// 接受点击聚焦，落在它上面不能变成拖窗口。
 pub fn title_at(layout: &Layout, x: f32, y: f32) -> bool {
     layout.toolbar.contains(x, y)

@@ -9,10 +9,6 @@ use std::time::Instant;
 use super::{spatial_token, MotionSpec, Speed, Spring};
 
 /// 一组控件的悬停进度。
-///
-/// 组件每帧把「指针落在第几个控件上」告诉它，它把该控件推向 1、其余推向 0。
-/// 进度按时间做指数平滑，与帧率无关；全部收敛后 [`HoverSet::is_animating`]
-/// 返回 `false`，组件即可回到事件阻塞，不会为一次悬停常驻重绘。
 pub struct HoverSet {
     values: Vec<f32>,
     targets: Vec<f32>,
@@ -42,9 +38,6 @@ impl HoverSet {
     }
 
     /// 同步目标并推进一帧，返回是否还有动画在跑。
-    ///
-    /// `count` 是当前控件总数（结果条数变化时自动伸缩），`hovered` 是指针
-    /// 命中的下标，`None` 表示指针不在任何控件上。
     pub fn sync(
         &mut self,
         count: usize,
@@ -101,10 +94,6 @@ impl std::fmt::Debug for HoverSet {
 }
 
 /// 一组连续量的平滑跟随：每个槽位各自朝自己的目标值收敛。
-///
-/// 开关的滑块位置、进度环的填充比例都是「0 到 1 之间的连续量」，
-/// 直接跳变会让状态切换显得生硬。与 [`HoverSet`] 的区别是目标值来自
-/// 数据本身（例如开关是否开启），而不是「指针落在第几个控件上」。
 pub struct ValueSet {
     values: Vec<f32>,
     targets: Vec<f32>,
@@ -134,8 +123,6 @@ impl ValueSet {
     }
 
     /// 同步目标并推进一帧，返回是否还有过渡在跑。
-    ///
-    /// `targets` 的长度即槽位数量，长度变化时自动伸缩。
     pub fn sync(&mut self, targets: &[f32], now: Instant) -> bool {
         self.values.resize(targets.len(), 0.0);
         self.targets.clear();
@@ -164,11 +151,10 @@ impl ValueSet {
         self.values.copy_from_slice(&self.targets);
     }
 
-    /// 用一批当前值重新播种，并把时间基准清零。
-    ///
-    /// 动效配置变化后进度集要按新曲线重建，但「当前滑到哪了」这个状态仍然
-    /// 有效：播种后第一次 [`Self::sync`] 的 `dt` 为 0，值停在原处，之后接着
-    /// 向新目标过渡，而不是从 0 重新滑一遍（那看起来就是闪一下）。
+/// 用一批当前值重新播种，并把时间基准清零。
+///
+/// 动效配置变化后进度集要按新曲线重建，但「当前滑到哪了」这个状态仍然要保留，
+/// 否则改一次配置画面会闪一下。
     pub fn seed(&mut self, values: &[f32]) {
         self.values.clear();
         self.values.extend_from_slice(values);
@@ -193,11 +179,6 @@ impl std::fmt::Debug for ValueSet {
 }
 
 /// 一组连续量的弹簧过渡：每个槽位用自己的弹簧从当前值走到目标值。
-///
-/// 与 [`ValueSet`] 的指数平滑不同，弹簧从静止起步：第一帧只走几个百分点，
-/// 随后加速、再收尾，整段是「滑过去」的弧线；指数平滑起步那一帧就吃掉三成
-/// 路程，开关这种「位移只有几十像素、快慢一眼就能看出来」的小控件会显得冲。
-/// 刚度与阻尼取自 M3 空间弹簧令牌，`Expressive` 方案下自动换成更松的一组。
 pub struct SpringSet {
     springs: Vec<Spring>,
     values: Vec<f32>,
@@ -229,9 +210,6 @@ impl SpringSet {
     }
 
     /// 同步目标并推进一帧，返回是否还有过渡在跑。
-    ///
-    /// 换目标时只改弹簧的终点，速度不归零，因此连点两下开关也是从半路折返
-    /// 回去，不会先跳回起点再走。
     pub fn sync(&mut self, targets: &[f32], now: Instant) -> bool {
         if self.springs.len() != targets.len() {
             let token = spatial_token(self.spec.scheme, Speed::Default);
@@ -274,10 +252,9 @@ impl SpringSet {
         self.values.extend_from_slice(&self.targets);
     }
 
-    /// 用一批当前值重新播种，并把时间基准清零。
-    ///
-    /// 与 [`ValueSet::seed`] 同一用途：动效配置变了要按新曲线重建，但「当前
-    /// 滑到哪了」仍然有效，重建后从原处接着走到新目标，而不是从 0 重滑一遍。
+/// 用一批当前值重新播种，并把时间基准清零。
+///
+/// 与 [`ValueSet::seed`] 同一用途：动效配置变了要按新曲线重建，但当前进度要保留。
     pub fn seed(&mut self, values: &[f32]) {
         self.springs.clear();
         let token = spatial_token(self.spec.scheme, Speed::Default);
@@ -310,9 +287,6 @@ impl std::fmt::Debug for SpringSet {
 }
 
 /// 单个控件的交互反馈进度：悬停与按下各一条曲线。
-///
-/// 只描述「进度」而不描述「画什么」，绘制层据此决定状态层的浓度：
-/// 悬停满进度等价于 `WidgetState::Hover`，再叠满按下进度等价于 `Press`。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Feedback {
     pub hover: f32,
@@ -350,9 +324,6 @@ impl Feedback {
 const PRESS_RATE: f32 = 2.5;
 
 /// 多控件的反馈进度集：悬停与按下各自平滑，全部收敛后不再请求帧。
-///
-/// 与 [`HoverSet`] 的区别是它能同时表达「悬停中」和「按下中」两种状态，
-/// 从而让按钮在点击瞬间也有连续过渡，而不是从悬停直接跳到按下。
 pub struct FeedbackSet {
     hover: HoverSet,
     press: HoverSet,

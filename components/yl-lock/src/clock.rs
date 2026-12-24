@@ -56,9 +56,6 @@ impl Clock {
     }
 
     /// 六个数字位：时十、时个、分十、分个、秒十、秒个。
-    ///
-    /// 翻页时钟每一位都是独立的卡片，因此这里直接按位拆开，绘制层不必再
-    /// 去解析 `HH:MM:SS` 字符串。
     pub fn digits(&self) -> [u8; 6] {
         [
             self.hour / 10,
@@ -72,9 +69,6 @@ impl Clock {
 }
 
 /// 距离下一个整秒还有多少毫秒。
-///
-/// 翻页动画要卡在整秒上，所以调用方需要「当前秒内已经走了多少毫秒」这个
-/// 小数部分——它来自 `clock_gettime`，纯整数的时间戳拿不到。
 pub fn millis_until_next_second(within_ms: u32) -> u32 {
     (1_000u32.saturating_sub(within_ms.min(999))).max(1)
 }

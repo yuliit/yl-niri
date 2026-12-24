@@ -39,10 +39,6 @@ pub enum Kind {
     /// 布尔开关。
     Toggle,
     /// 开关：界面上是滑块，落盘却是一个非布尔的字面量。
-    ///
-    /// 用于「一个开关控制多值键」的场景，例如 `bar.dock`：开写 `on`
-    /// （`always`），关写 `off`（`hidden`）；读的时候只要不是 `off`
-    /// 就算开，`autohide` 之类的中间态因此不会被误判成关。
     Switch { on: &'static str, off: &'static str },
     /// 整数滑块。
     Int { min: i64, max: i64, step: i64 },
@@ -61,9 +57,6 @@ pub enum Kind {
     /// 只读展示 + 点击执行动作（例如打开图片选择器）。
     Action,
     /// 快捷键：点一下进入捕获，随后按下的组合键直接写回。
-    ///
-    /// 落盘的是 niri 键位写法（`Mod+Alt+D`），配置里没写这个键时展示默认
-    /// 键位——缺省即「默认值正在生效」，界面上不该显示成空白。
     Key,
 }
 
@@ -288,12 +281,7 @@ pub fn nudge(kind: Kind, value: &Value, direction: i64) -> Value {
     }
 }
 
-/// 天气城市选项：第一项是空串，表示「自动定位」——空串写回配置就是让
-/// `wttr.in` 按公网 IP 猜，和没设置过完全一样。
-///
-/// 后面的城市名直接用中文：`wttr.in` 认 UTF-8 路径，写「北京」比拼音更准。
-/// 这里只列常见城市，够不到的写在 `config.toml` 的 `[plugins] weather_city`
-/// 里也一样生效。
+/// 天气城市选项：第一项是空串，表示自动定位，空串写回配置即由后台按 IP 定位。
 pub const WEATHER_CITIES: &[&str] = &[
     "", "北京", "上海", "广州", "深圳", "杭州", "南京", "苏州", "成都", "重庆",
     "武汉", "西安", "天津",
@@ -1274,7 +1262,7 @@ pub static PAGES: &[Page] = &[
         title: "插件",
         icon: PageIcon::Plugin,
         hint: "可选能力的安装与卸载",
-        // 插件都是本仓库自带的可选组件，装 / 卸就是把开关拨过去：关掉的
+        // 插件都是本仓库自带的可选组件，装 / 卸即把开关拨过去：关掉的
         // 插件不再随会话启动，也不再发任何网络请求。开关大多落在 `[plugins]`
         // 段，只有停靠栏沿用 `[bar] dock`——它还要同时表达「常驻 / 自动隐藏」。
         rows: &[
@@ -1332,16 +1320,6 @@ pub static PAGES: &[Page] = &[
 ];
 
 /// 侧栏的一级分组：组名 + 组内页面的 id。
-///
-/// 侧栏按一级 / 二级两层排布：一级是可折叠的分组头，二级是组内的页项。
-/// 组内记 id 而不是下标，页面顺序调整时分组仍然指向正确的页。
-///
-/// 五组依次是：个性化（外观 / 壁纸 / 布局 / 显示）、状态栏（状态栏 / 通知）、
-/// 系统与硬件（输入 / 动效 / 夜间 / 空闲 / 电源 / 快捷键）、应用
-/// （终端 / 文件管理器 / 应用 / 设置）、插件（输入法 / 停靠栏 / 天气这些
-/// 有独立进程的可选能力）。
-/// 账户页不进侧栏，入口是侧栏顶部的头像——所以这里不再留「应用与账户」
-/// 这种名不副实的组名：组里根本没有账户页。
 pub struct NavGroup {
     pub title: &'static str,
     /// 一级标题的图标，跟二级页项一样按枚举取字形。
@@ -1407,19 +1385,12 @@ pub fn group_of(page: usize) -> Option<usize> {
 }
 
 /// 按展开状态铺出整条侧栏的行序列：分组头在前，组内页项紧跟其后。
-///
-/// 折叠的组也照样保留页项，只是 `reveal` 为 `0`：行高收成 0，整行看不见，
-/// 但行序、槽位与命中都不变。折叠动画要的正是「行还在、只是高度连续变小」，
-/// 若直接把行删掉，行序整体跳变，就没有可插值的中间态了。
+/// 但行序、槽位与命中都不变。
 pub fn nav_entries(expanded: &[bool]) -> Vec<NavEntry> {
     nav_entries_open(expanded, &[])
 }
 
 /// 同 [`nav_entries`]，但展开进度取自动画状态而不是布尔开关。
-///
-/// `open` 是每个分组当前的展开进度（`0..=1`）；缺省时按布尔状态取 `0` / `1`。
-/// 箭头朝向跟布尔目标走，行高跟连续进度走，两者互不干扰：点下分组头的瞬间
-/// 箭头就翻过去，行高再慢慢收。
 pub fn nav_entries_open(expanded: &[bool], open: &[f32]) -> Vec<NavEntry> {
     let mut entries = Vec::new();
     for (group, def) in NAV_GROUPS.iter().enumerate() {
@@ -1449,8 +1420,7 @@ pub fn nav_entries_open(expanded: &[bool], open: &[f32]) -> Vec<NavEntry> {
 
 /// 搜索命中的页项：搜索结果不分组，直接平铺成一列。
 ///
-/// 账户页只从侧栏顶部头像进入，搜索结果里也不再列出它，否则菜单里又会
-/// 冒出一个「用户」条目。
+/// 账户页只从侧栏顶部头像进入，搜索结果里也不再列出它，否则会出现两条通往同一页的入口。
 pub fn search_entries(query: &str) -> Vec<NavEntry> {
     search(query)
         .into_iter()
@@ -1465,9 +1435,6 @@ pub fn search_entries(query: &str) -> Vec<NavEntry> {
 }
 
 /// 按关键词筛出侧栏要显示的页下标。
-///
-/// 标题、说明文字与 id 都参与匹配：输入「声音」能命中说明里提到声音的页，
-/// 输入 `bar` 也能直接找到状态栏。空关键词返回整张表，导航因此保持原序。
 pub fn search(query: &str) -> Vec<usize> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
@@ -1577,9 +1544,7 @@ pub fn page_index(id: &str) -> Option<usize> {
     PAGES.iter().position(|page| page.id == id)
 }
 
-/// 行列表的分组断点：`section` 一变就是新的一组。
-///
-/// 返回的是每组第一行的下标，绘制层据此把相邻行拼成一张连续卡片。
+/// 行列表的分组断点：`section` 一变即新的一组。
 pub fn section_breaks(page: &Page) -> Vec<usize> {
     let mut breaks = Vec::new();
     let mut last = None;

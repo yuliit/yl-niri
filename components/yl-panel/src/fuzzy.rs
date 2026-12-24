@@ -12,8 +12,6 @@ pub struct Match {
 }
 
 /// 在 `haystack` 中查找 `query`；不匹配时返回 `None`。
-///
-/// 空查询视为匹配一切，得分为 0。
 pub fn fuzzy(query: &str, haystack: &str) -> Option<Match> {
     if query.is_empty() {
         return Some(Match {

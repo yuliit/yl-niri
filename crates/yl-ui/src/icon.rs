@@ -10,11 +10,6 @@ use crate::paint::{Canvas, Color};
 const GRID: f32 = 24.0;
 
 /// 图标在 24 网格里实际画出来的外框（单位：网格单位）。
-///
-/// 每个图标的构图宽高比天生不同：电池是横的、蓝牙是竖的、四宫格是方的。
-/// 只按画布尺寸摆放会让它们各占一块、看起来大小不一。这里记下每个图标
-/// 真实的墨迹外框，调用方按「墨迹高度」换算画布边长，一排图标才有统一的
-/// 视觉高度。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ink {
     pub w: f32,
@@ -27,10 +22,6 @@ impl Ink {
     }
 
     /// 想让墨迹高度等于 `height` 时，`Grid::new` 需要的正方形边长。
-    ///
-    /// `Grid::new` 把矩形的短边铺成 24 单位，所以边长 = 24 × height / 墨迹高。
-    /// 16px 外框里墨迹约 13px（24 网格四周各留 2 单位安全区），传 13 得到的
-    /// 画布正好接近 16px，正方形图标的外框就落在 16×16。
     pub fn frame(self, height: f32) -> f32 {
         GRID * height / self.h
     }
@@ -350,7 +341,7 @@ pub const TILES_INK: Ink = Ink::new(18.0, 18.75);
 pub fn panel_tiles(canvas: &mut Canvas, rect: Rect, color: Color) {
     let g = Grid::new(rect);
     // 2×2 圆角方块。按 24 网格画满 8.5 单位、间隙只留 2 单位时，16px 下
-    // 上下两块会被抗锯齿糊在一起，整幅图变成两根竖条，远看就是个暂停符号；
+    // 上下两块会被抗锯齿糊在一起，整幅图变成两根竖条，远看即个暂停符号；
     // 这里缩到 7 单位、把间隙拉到 4 单位，四块各自独立，才读得出「四宫格」。
     for row in 0..2 {
         for col in 0..2 {
@@ -366,10 +357,6 @@ pub fn panel_tiles(canvas: &mut Canvas, rect: Rect, color: Color) {
 pub const QUICK_INK: Ink = Ink::new(21.0, 16.5);
 
 /// 快捷设置入口：一枚「开」状态的拨动开关。
-///
-/// 快捷设置面板里全是一排开关磁贴，入口画成开关最直白。这里刻意不用方块：
-/// 开始菜单入口是 2×2 实心磁贴，两个入口都画方块时远看就是同一幅图。
-/// 开关是「横向长胶囊 + 右侧滑块」，16px 下轮廓与四宫格完全不同。
 pub fn quick_toggle(canvas: &mut Canvas, rect: Rect, color: Color) {
     let g = Grid::new(rect);
     let body = g.rect(2.0, 4.0, 20.0, 16.0);
@@ -381,10 +368,6 @@ pub fn quick_toggle(canvas: &mut Canvas, rect: Rect, color: Color) {
 }
 
 /// 启动器图标：一枚竖直起飞的火箭（Launchpad 的意象）。
-///
-/// 这里刻意不用网格/磁贴：开始菜单与「文件」都用方块表达「一堆东西」，
-/// 再画一组方块只会让人在两个入口之间认错。火箭的轮廓在上、尾焰在下，
-/// 是这组内置图标里唯一的纵向构图，16px 缩到只剩色块时也不会撞。
 pub fn launcher(canvas: &mut Canvas, rect: Rect, color: Color) {
     let g = Grid::new(rect);
     let w = g.len(1.6).clamp(1.0, 2.2);
@@ -508,10 +491,6 @@ fn fill_triangle(
 pub const CHEVRON_INK: Ink = Ink::new(12.0, 12.0);
 
 /// V 形箭头的骨架：尖端朝 `dir`。
-///
-/// `reach` 是中点到尖端、也是中点到两条腿端点的距离，`arm` 是两腿的横向
-/// 张开半径。`reach` 与 `arm` 相等时每腿与轴成 45°，整撇深浅与宽度相当；
-/// `reach` 小于 `arm` 就是一撇更宽更浅的箭头。
 fn chevron_span(
     canvas: &mut Canvas,
     rect: Rect,
@@ -557,10 +536,7 @@ pub fn chevron_dir(
 }
 
 /// 宽扁的折叠箭头：状态栏托盘入口专用。
-///
-/// 与 [`chevron_dir`] 是同一套骨架，但两腿只往后收一半。托盘箭头画在
-/// 16px 图标格里，按小箭头的比例铺开会占掉整格高度、看起来像两条长腿；
-/// 收成 Win11 那种宽扁的一撇，一眼才读得出「往下展开」。
+/// 与 [`chevron_dir`] 是同一套骨架，但两腿只往后收一半。
 pub fn chevron_flat(
     canvas: &mut Canvas,
     rect: Rect,
@@ -583,9 +559,6 @@ pub fn search(canvas: &mut Canvas, rect: Rect, color: Color) {
 }
 
 /// 加号：笔画跨度与 [`close`] 的叉号一致（6..18）。
-///
-/// 两者都是标题栏里并排的小图标，跨度不一致时加号会显得比叉号大一圈；
-/// 收成同一档之后，同一行图标的光学大小才齐。
 pub fn plus(canvas: &mut Canvas, rect: Rect, color: Color) {
     let g = Grid::new(rect);
     let w = g.w();
@@ -599,9 +572,6 @@ pub fn minus(canvas: &mut Canvas, rect: Rect, color: Color) {
 }
 
 /// 竖排三点：搜索框右端的选项入口。
-///
-/// 纵向从 6 铺到 18，与 [`plus`]、[`close`] 的笔画同高；圆点比笔画略轻，
-/// 三颗排开后的墨量才和一条竖笔相当，整条标题栏的图标看起来一样重。
 pub fn more_vertical(canvas: &mut Canvas, rect: Rect, color: Color) {
     let g = Grid::new(rect);
     let r = g.len(1.9);
@@ -983,9 +953,6 @@ pub fn music(canvas: &mut Canvas, rect: Rect, color: Color) {
 }
 
 /// 影片：圆角画框里一颗播放三角。
-///
-/// 与 [`image`] 的区别在内部：图片是太阳与山，影片是播放符号，18px 下也能
-/// 分开认。
 pub fn video(canvas: &mut Canvas, rect: Rect, color: Color) {
     let g = Grid::new(rect);
     let w = g.w();
@@ -1050,10 +1017,6 @@ pub fn record(canvas: &mut Canvas, rect: Rect, color: Color) {
 }
 
 /// 插件：Material Symbols 的 `extension`（拼图块）。
-///
-/// 一块圆角方砖，顶边中央鼓出一个半圆凸起——凸起与砖身同色、无缝相接，
-/// 读起来就是「可以插拔的一小块能力」。左侧那处凹口在纯色绘制下画不出来
-/// （没有减法混合），省掉它也不影响辨识。
 pub fn extension(canvas: &mut Canvas, rect: Rect, color: Color) {
     let g = Grid::new(rect);
     let body = g.rect(4.5, 7.5, 15.0, 12.0);
@@ -1064,14 +1027,10 @@ pub fn extension(canvas: &mut Canvas, rect: Rect, color: Color) {
 
 /// 天气图标墨迹：整组共用一个方形外框。
 ///
-/// 天气会换、气温会跳，但每一格都必须占同样的宽高，否则中岛会跟着左右
-/// 抖动。这组图标因此全部画在 `2..22` 的同一个方框里，互相替换时轮廓
-/// 不越界。
+/// 天气会换、气温会跳，但每一格都必须占同样的宽高，否则中岛会跟着左右跳动。
 pub const WEATHER_INK: Ink = Ink::new(20.0, 20.0);
 
 /// 太阳：实心圆 + 八道短线。
-///
-/// 16px 下空心圆环只剩一圈灰边，实心圆加放射线才读得出「晴」。
 fn sun_disc(
     canvas: &mut Canvas,
     g: &Grid,
@@ -1100,11 +1059,6 @@ fn sun_disc(
 }
 
 /// 月牙：一条沿弧线铺开的粗带，两端收成尖角。
-///
-/// 早先的做法是两道同心细弧错开，16px 下只剩两条细线，看着又窄又碎。这里
-/// 改成沿外弧密排一圈圆点、圆点直径就是弧带厚度：月牙的身子随半径按比例
-/// 变粗，外缘是圆的、内缘是一段圆弧，形状与 Material Symbols 的
-/// `clear_night` 对齐。两端用更小的圆点收窄，尖角才不会鼓成两个球。
 fn crescent(
     canvas: &mut Canvas,
     g: &Grid,
@@ -1196,9 +1150,6 @@ pub fn weather_rain(canvas: &mut Canvas, rect: Rect, color: Color) {
 }
 
 /// 雪：云下三颗小圆点。
-///
-/// 16px 下雪花的六角星只剩一团灰，圆点反而更清楚是「落下来的东西」；
-/// 与雨的斜线一比，雪和雨立刻能分开。
 pub fn weather_snow(canvas: &mut Canvas, rect: Rect, color: Color) {
     let g = Grid::new(rect);
     cloud(canvas, &g, -1.5, color);
@@ -1238,9 +1189,6 @@ pub fn weather_fog(canvas: &mut Canvas, rect: Rect, color: Color) {
 }
 
 /// 套件组件的内置图标：按名字画一个，返回是否命中。
-///
-/// 名字由 [`yl_core::icons::builtin`] 给出，与图标主题无关。状态栏窗口胶囊和
-/// 启动器结果行共用这一份分发，同一个组件在哪出现都长一样。
 pub fn builtin(
     canvas: &mut Canvas,
     rect: Rect,
@@ -1549,8 +1497,7 @@ mod tests {
     }
 
     /// 天气那一组：形状差异很大（云是横的、月牙是竖的），不可能都填满
-    /// 同一个方框，所以不进「登记值必须等于绘制」的墨迹表。它们共用一条
-    /// 更弱的约束：谁都不许画到预留框外面，否则中岛会跟着天气变化抖。
+    /// 同一个方框，所以不进「登记值必须等于绘制」的墨迹表。
     fn weather_glyphs() -> Vec<(&'static str, Glyph)> {
         vec![
             ("clear", |c, r, col| weather_clear(c, r, false, col)),

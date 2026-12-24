@@ -174,9 +174,6 @@ impl Session {
     }
 
     /// 红灯呼吸相位，0..1，录制中每 1.2 秒一个周期。
-    ///
-    /// 1 s 太急促，2 s 又像卡住；1.2 s 在 30 fps 下正好 36 帧一循环，
-    /// 每帧的亮度步进足够小，呼吸不会看出台阶。
     pub fn pulse(&self) -> f32 {
         let phase = (self.elapsed * TAU / 1.2) as f32;
         0.5 + 0.5 * phase.sin()

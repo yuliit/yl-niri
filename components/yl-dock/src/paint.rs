@@ -18,20 +18,11 @@ use crate::state::DockState;
 /// 套件自绘图标的边长。
 const GLYPH_SIDE: f32 = 34.0;
 /// 图标主题位图的边长。
-///
-/// 自绘图标是描边图形，墨迹只占画框七成多（见 `icon` 里对墨迹外框的上界
-/// 断言 30/32）；位图徽标是整块铺满的方形，同样的边长看起来会大一号。
-/// 所以位图取描边画框的 0.79 倍，让两者的墨迹尺寸对齐，一排图标的视觉
-/// 重量才一致。
 const IMAGE_SIDE: f32 = GLYPH_SIDE * 0.79;
 /// 运行中小圆点的半径。
 const DOT_RADIUS: f32 = 2.6;
 
 /// 画一帧 Dock。
-///
-/// 只画内容，不碰表面的平移：进出场位移由主循环用
-/// [`yl_ui::Frame::drawer`] 统一套在外面，这里画出来的是「静止在底边」
-/// 的那一版，滑进滑出都不用另算坐标。
 pub fn draw(
     canvas: &mut Canvas,
     text: &mut TextEngine,
@@ -86,7 +77,7 @@ pub fn draw(
         draw_chip(canvas, tokens, lifted, feedback, &shape);
         draw_icon(canvas, text, tokens, &shape, cache, app, lifted);
         // 圆点跟着进度走：应用刚关掉时 `running()` 已经是 false，但进度还没
-        // 收完，这一帧仍要画——淡出的最后几帧就是「关闭」的那个效果。
+        // 收完，这一帧仍要画——淡出的最后几帧即「关闭」的那个效果。
         if state.dot(index) > 0.01 {
             draw_dot(canvas, tokens, *cell, state.dot(index), app.focused);
         }
@@ -94,9 +85,6 @@ pub fn draw(
 }
 
 /// 运行中小圆点：窗口开出来时从中心长出来，最后一个窗口关掉时缩回去。
-///
-/// 圆点钉在底板内缘不动，不跟着图标的放大和弹跳走——它是「这个应用有窗口」
-/// 的标记，位置跳来跳去反而会让人以为它换了应用。
 fn draw_dot(
     canvas: &mut Canvas,
     tokens: &Tokens,

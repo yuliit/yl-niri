@@ -1,13 +1,5 @@
 //! 终端组件：窗口生命周期、事件分发与帧提交。
-//!
 //! 与 `yl-panel` 采用同一套结构：阻塞等事件、按需重绘、尺寸变化才重建表面。
-//! 唯一的差别是事件源有多个——Wayland 连接、每个窗格的 PTY 唤醒管道、IPC
-//! 唤醒管道，全部并进同一次 `poll`，因此任何一路有事件都能立刻醒来，静止时
-//! 进程只挂在一个阻塞点上。
-//!
-//! 一个窗口里可以有多个标签页，每个标签页又可以被拆成多个窗格，每个窗格都是
-//! 一个独立的 PTY 子进程，因此 `vim` 与 `htop` 可以并排跑在同一个窗口里。
-//! 标签条与窗格树的几何在 `layout` 里推导，这里只把状态、事件、像素串起来。
 
 use std::os::unix::io::RawFd;
 use std::process::ExitCode;
@@ -55,7 +47,7 @@ enum MenuAction {
     Clear,
 }
 
-/// 菜单项：文案与动作一一对应，顺序就是显示顺序。
+/// 菜单项：文案与动作一一对应，顺序即显示顺序。
 const MENU_ITEMS: [(&str, MenuAction); 4] = [
     ("复制", MenuAction::Copy),
     ("粘贴", MenuAction::Paste),
@@ -71,14 +63,10 @@ struct MenuState {
 }
 
 /// 一个窗格：一个 PTY 子进程 + 它自己的屏幕模型与视图。
-///
-/// 窗格是「终端」的最小单位：拆出来的每一块、每个标签页里的每一块都是一个
-/// 独立的 `Pane`，彼此不共享解析器与滚动历史。
 struct Pane {
     id: u64,
-    /// 读端必须排在 `pty` 之前：结构体按声明顺序释放，读线程要先停下来，
-    /// 之后才能关掉主端 fd——否则线程可能还在 `poll` 一个已被关闭、
-    /// 甚至已被别的窗格复用的 fd 号。
+/// 读端必须排在 `pty` 之前：结构体按声明顺序释放，读线程要先停下，
+/// 之后才能关掉主端 fd，否则线程可能还在 `poll` 一个已被关闭的 fd。
     reader: Reader,
     pty: Pty,
     parser: Parser,
@@ -135,9 +123,6 @@ impl Pane {
     }
 
     /// 喂一段 PTY 输出，返回是否需要重绘。
-    ///
-    /// shell 与 `vim`、`htop` 这类程序会通过 OSC 上报标题，标签条跟着它走，
-    /// 和真实终端一致：标签上显示的是「这里正在跑什么」，而不是固定编号。
     fn feed(&mut self, bytes: &[u8]) -> bool {
         let outcome = self.parser.feed(bytes);
         if !outcome.replies.is_empty() {
@@ -586,9 +571,6 @@ impl Term {
     }
 
     /// 排空每个窗格的输出；返回是否需要重绘。
-    ///
-    /// 只有可见标签页的输出会重绘，后台标签页照常解析、照常累积历史，
-    /// 切回来时内容已经是新的。任何一个窗格改了标题都要重算标签条几何，
     /// 否则标签宽度会和文字对不上。
     fn drain(&mut self) -> bool {
         let active = self.active;
@@ -653,8 +635,6 @@ impl Term {
     }
 
     /// 处理一次按键，返回是否需要重绘。
-    ///
-    /// 组合键的顺序有讲究：先拦终端自己的快捷键（标签、窗格），剩下的才编码
     /// 成字节交给 shell——否则 `Ctrl+Shift+T` 会被当成 `Ctrl+T` 写进去。
     fn on_key(&mut self, code: u32, pressed: bool) -> bool {
         if self.mods.update(code, pressed) {
@@ -759,9 +739,6 @@ impl Term {
     }
 
     /// 全选：从最早一行选到最后一行的末尾。
-    ///
-    /// 选区用绝对行号，所以历史区也一并选中；真按 `Ctrl+C` 时会得到整屏文本，
-    /// 与在别的终端里「三击」的效果一致。
     fn select_all(&mut self) {
         let Some(pane) = self.focused_pane_mut() else {
             return;
@@ -778,11 +755,6 @@ impl Term {
     }
 
     /// 清屏：丢掉滚动历史，再让 shell 自己把屏幕擦干净。
-    ///
-    /// 只清本地历史的话，屏幕上已经显示的内容不会动——用户点「清屏」看到的
-    /// 画面一模一样，自然觉得没反应。所以清完历史还要往 PTY 写一个 FF（即
-    /// `Ctrl+L`）：zsh/bash 的 zle 收到它会清屏并重绘提示符，`vim`、`less`
-    /// 这类全屏程序收到它会重绘，和真实终端的「清屏」是同一套做法。
     fn clear_screen(&mut self) {
         let Some(pane) = self.focused_pane_mut() else {
             return;
@@ -790,7 +762,7 @@ impl Term {
         pane.parser.grid_mut().clear_scrollback();
         pane.view.scroll = 0;
         // 选区是按绝对行号记的，历史一清行号就全变了，留着会选到乱七八糟的
-        // 内容，顺手一起收掉。
+        // 内容，顺带一起收掉。
         pane.view.selection = None;
         pane.pty.write(b"\x0c");
     }
@@ -857,7 +829,7 @@ impl Term {
             return false;
         }
         // 菜单开着时，左键先归菜单：点中某项就执行，点在别处只收起。
-        // 收起之后不再往下传，避免「关掉菜单顺手把正文的选区也清了」。
+        // 收起之后不再往下传，避免「关掉菜单顺带把正文的选区也清了」。
         if let Some(open) = self.menu.take() {
             if let Some(index) = layout::menu_at(&open.geom, x, y) {
                 if let Some((_, action)) = MENU_ITEMS.get(index) {
@@ -888,9 +860,6 @@ impl Term {
     }
 
     /// 指针抬起：在标签条上就执行动作，在正文里就收尾选区。
-    ///
-    /// 「按下记目标、抬起再执行」是按钮的通行做法：按下后把指针移开再松开
-    /// 不该误触发，标签条上的加号与叉号因此不会被拖拽误伤。
     fn on_release(&mut self, button: PointerButton, x: f32, y: f32) -> bool {
         if button != PointerButton::Left {
             return false;
@@ -1012,8 +981,6 @@ impl Term {
     }
 
     /// 指针离开窗口：所有悬停态立刻归零，避免留下一个「一直亮着」的按钮。
-    ///
-    /// 右键菜单也一并收起：指针已经不在窗口里，菜单既点不到也看不该继续占位。
     fn reset_feedback(&mut self) {
         self.hover = None;
         self.press = None;
@@ -1281,9 +1248,6 @@ fn draw_split(canvas: &mut Canvas, rect: Rect, vertical: bool, color: Color) {
 }
 
 /// 启动子进程：优先命令行给的命令，其次 `$SHELL`，最后退回 `/bin/sh`。
-///
-/// 兼容 `yl-term -e <命令>` 这种各启动器通用的写法：`-e`（或 `--`）只是
-/// 分隔符，后面的第一个词才是要跑的程序。
 fn command() -> (String, Vec<String>) {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if matches!(args.first().map(String::as_str), Some("-e" | "--")) {
@@ -1306,9 +1270,6 @@ pub fn run() -> ExitCode {
 }
 
 /// 主循环：Wayland、每个窗格的 PTY、IPC 唤醒管道全部并进同一次 `poll`。
-///
-/// 静止时进程只挂在一个阻塞点上，没有任何定时器轮询；只有标签条反馈动画与
-/// 入场淡入期间才会以 60fps 采样，动画一收敛立刻回到阻塞等待。
 fn main_loop() -> Result<(), String> {
     let (program, args) = command();
     let (program, args) = prompt::decorate(&program, args);

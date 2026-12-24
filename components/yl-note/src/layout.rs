@@ -101,8 +101,6 @@ pub fn close_at(layout: &Layout, x: f32, y: f32) -> bool {
 }
 
 /// 工具栏空白处是否是拖动把手：工具栏内、且不在关闭按钮上。
-///
-/// 工具栏里的标题与提示都只是文字，不响应点击，因此整条都能拖动。
 pub fn title_at(layout: &Layout, x: f32, y: f32) -> bool {
     layout.chrome.hits_drag(x, y)
 }

@@ -1,13 +1,5 @@
 //! 空闲策略的纯逻辑：从「已经空闲多少秒」推出该变暗、锁屏还是挂起。
-//!
-//! 这里只做判断，不做动作。变暗要调合成器亮度、锁屏要拉起 `yl-lock`、挂起
-//! 要调 logind，这些都在 `yld`。分层的意义在于：阈值与阶段的先后关系最容易
-//! 写错（比如把锁屏配得比变暗还早），而这类错误在真机上要等十分钟才暴露，
-//! 必须能在单测里瞬间验证。
-//!
-//! 阈值语义：`0` 表示该阶段关闭。三个阶段按「挂起 > 锁屏 > 变暗」的严格程度
-//! 取最高者，因此即使用户把锁屏时间配得比变暗还短，也不会出现「先锁屏、
-//! 再变暗」这种倒序动作。
+//! 这里只做判断，不做动作。
 
 use crate::config::Idle;
 
@@ -93,9 +85,6 @@ impl Policy {
     }
 
     /// 下一个阶段的触发时刻（秒），用于把主循环的等待精确卡在阈值上。
-    ///
-    /// 返回严格大于 `idle_secs` 的最小启用阈值；已经越过全部阶段时返回
-    /// `None`，此时调用方不需要再为「下一次变化」设超时。
     pub fn deadline(&self, idle_secs: u32) -> Option<u32> {
         if !self.is_active() {
             return None;
@@ -107,9 +96,6 @@ impl Policy {
     }
 
     /// 所有启用阶段的阈值（秒），去重后从小到大排列。
-    ///
-    /// 供平台层按阈值逐个订阅合成器的空闲通知：让合成器自己计时比自己累计
-    /// 更准，也免去每次事件循环的算术。全部阶段关闭时返回空。
     pub fn timeouts(&self) -> Vec<u32> {
         if !self.enabled {
             return Vec::new();
@@ -126,9 +112,6 @@ impl Policy {
 }
 
 /// 带状态的调度器：避免同一阶段被重复触发。
-///
-/// 主循环每 200 毫秒看一次时间，如果不记「已经锁过了」，就会每轮都去拉一次
-/// 锁屏进程。`applied` 就是这个去重状态。
 #[derive(Clone, Debug)]
 pub struct Scheduler {
     policy: Policy,
@@ -158,10 +141,9 @@ impl Scheduler {
         self.applied
     }
 
-    /// 按当前空闲时长推进状态，只在**升级**时返回新阶段。
-    ///
-    /// 降级不在这里返回：空闲时长只会因为用户操作归零，那条路径走
-    /// [`Scheduler::activity`]，语义更清楚。
+/// 按当前空闲时长推进状态，只在**升级**时返回新阶段。
+///
+/// 降级不在这里返回：空闲时长只会因用户操作归零，那条路径走 [`Self::reset`]。
     pub fn update(&mut self, idle_secs: u32) -> Option<Action> {
         let target = self.policy.action(idle_secs)?;
         let stricter = match self.applied {
@@ -179,9 +161,6 @@ impl Scheduler {
     }
 
     /// 用户有活动：清空已应用阶段，返回刚才处于的阶段，供调用方撤销。
-    ///
-    /// 返回值是「曾经到了哪一步」：变暗要恢复亮度，锁屏要解锁，挂起则无从
-    /// 撤销（用户能操作就说明系统没挂起，状态本来就该清）。
     pub fn activity(&mut self) -> Option<Action> {
         self.applied.take()
     }

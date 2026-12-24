@@ -1,10 +1,7 @@
 //! 视频解码：用 `ffmpeg` 子进程输出 RGBA 原始帧。
 //!
-//! 不引第三方解码库：`ffmpeg -f rawvideo -pix_fmt rgba` 把每一帧写成定长字节块，
-//! 后台线程按块读出来塞进容量很小的通道，界面线程再按播放时钟取帧。这样
-//! 解码快于实时也不会无限堆积，慢于实时则自然降帧。
-//!
-//! 探测走 `ffprobe`，同样只用命令行，解析 `key=value` 行，不依赖 JSON 库。
+//! 不引第三方解码库：`ffmpeg -f rawvideo -pix_fmt rgba` 把每帧写成定长字节块，
+//! 读端按帧长切块即可得到完整帧，无需处理封装格式。
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

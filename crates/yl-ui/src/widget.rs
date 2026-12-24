@@ -1,15 +1,5 @@
 //! Material 3 控件绘制层。
-//!
 //! 这一层只负责「把控件状态画成像素」：不持有状态、不建节点树、不派发事件。
-//! 每个函数接收「矩形 + 状态 + 令牌」，画出外观并返回内容可用区域，
-//! 文本与图标由调用方用自己的 `TextEngine` 与 `icon` 填进去。
-//!
-//! 这样同一套圆角、状态层、层级叠加只有一份实现，`yl-bar` / `yl-notify` /
-//! `yl-panel` / 未来的 `yl-files` 与 `yl-settings` 全部复用，主题间距改一次
-//! 就全桌面一致，不会出现五份控件各自漂移。
-//!
-//! 所有函数只调用 `Canvas` 的图元方法，不碰它的任何字段。GPU 后端只要提供
-//! 同名同签名的图元，这一层可以原样复用，不需要改任何一个控件函数。
 
 use crate::geom::{radius_all, Insets, Radii, Rect};
 use crate::motion::{slide_rect, Feedback};
@@ -25,16 +15,7 @@ pub const ROW_RADIUS: f32 = RADIUS;
 
 /// 全桌面唯一的控件圆角公式：基准半径，被短边的一半封顶。
 ///
-/// 所有方块控件（按钮、输入框、标签、卡片、浮层、菜单、键帽）都调这一个
-/// 函数，圆角因此只由「控件多大」决定，不会因为谁高谁矮就换个风格：
-///
-/// - 短边 ≥ 28：圆角恒为 [`RADIUS`]，32 的按钮和 40 的输入框拐角完全重合；
-/// - 短边 < 28：按短边一半收边，矮标签、开关轨道不会画出畸形圆角，也不会
-///   意外收成正圆；
-/// - 细长条（进度条、滚动条、分隔线）：自然落成圆头，本来就没有方块可言。
-///
-/// 只有「图标格」不走这条曲线——图标格是包住十几像素墨迹的一小块底色，
-/// 见 [`icon_layer_radius`]。
+/// 所有控件共用同一个函数，圆角只由控件尺寸决定，不会谁高谁矮就换个风格。
 pub fn radius(w: f32, h: f32) -> f32 {
     RADIUS.min(w * 0.5).min(h * 0.5)
 }
@@ -55,10 +36,6 @@ pub fn control_radius(h: f32) -> f32 {
 }
 
 /// 图标格（图标按钮的悬停 / 按下状态层）的圆角：取边长的 32%，再由统一圆角封顶。
-///
-/// 图标格比按钮小一圈，用固定像素半径会显得过圆；按边长比例收边之后，
-/// 工具栏的 32px 按钮、标签页的关闭键、分段格的小图标看起来是同一种曲率，
-/// 也与状态栏、任务栏里已有的图标格完全一致。
 pub fn icon_layer_radius(side: f32) -> f32 {
     (side * 0.32).min(RADIUS)
 }
@@ -67,17 +44,11 @@ pub const SWITCH_W: f32 = 52.0;
 /// 开关轨道的标准高度。
 pub const SWITCH_H: f32 = 32.0;
 /// 开关轨道的圆角：与按钮同一条曲线，轨道再矮时按半高收边。
-///
-/// 滑块是正圆，轨道两端用统一圆角而不是半圆，开关才和旁边的按钮、
-/// 标签是同一套曲率。
 pub fn switch_radius(track_h: f32) -> f32 {
     radius(track_h, track_h)
 }
 
 /// 在控件区域右侧摆一枚开关，返回轨道矩形。
-///
-/// 尺寸按 [`SWITCH_W`] / [`SWITCH_H`] 取，区域放不下时按高度等比缩，
-/// 比例始终不变。绘制与命中都用这一份几何，点到的位置永远落在画出来的轨道上。
 pub fn switch_track(area: Rect) -> Rect {
     let h = SWITCH_H.min(area.h).max(0.0);
     let w = (h * SWITCH_W / SWITCH_H).min(area.w);
@@ -170,9 +141,6 @@ pub fn button_colors(
 }
 
 /// 按钮内容（文字 / 图标）的颜色，含禁用态。
-///
-/// [`button_colors`] 只描述可用状态的容器与内容色；禁用态的文字按 M3 取
-/// `on_surface` 的 38%，与容器上那层 12% 的灰一起，才凑成完整的禁用外观。
 pub fn button_content_color(
     tokens: &Tokens,
     variant: ButtonVariant,
@@ -185,8 +153,6 @@ pub fn button_content_color(
 }
 
 /// 画按钮，返回去掉左右内边距后的内容区。
-///
-/// 内容区高度与入参一致，调用方直接用它居中画文字或图标即可。
 pub fn button(
     canvas: &mut Canvas,
     rect: Rect,
@@ -250,9 +216,6 @@ pub fn button(
 }
 
 /// 画图标按钮的状态层，返回居中的方形内容区（边长 72%）。
-///
-/// 状态层是圆角方块而不是正圆：整桌面的按钮、标签、输入框都是同一种曲率，
-/// 图标按钮若单独画成圆，一排图标里就会混进另一种形状。
 pub fn icon_button(
     canvas: &mut Canvas,
     rect: Rect,
@@ -272,12 +235,7 @@ pub fn icon_button(
 }
 
 /// 开关滑块的几何：`on_t ∈ [0, 1]` 为开启动画进度，返回滑块圆的外接矩形。
-///
-/// 滑块尺寸按 M3 开关的三档取：关 0.5 轨道高、开 0.75、按下 0.875。
-/// 关时缩在轨道一端，开时既长大又靠向另一端——拨动是「长大并滑过去」，
 /// 而不是一枚小圆平移，这也是它看起来比固定大小滑块更有分量的原因。
-///
-/// 抽成公开函数，动画与命中测试都用同一份几何，避免视觉位置和点击区域对不上。
 pub fn switch_thumb(rect: Rect, on_t: f32) -> Rect {
     switch_thumb_at(rect, on_t, false)
 }
@@ -294,13 +252,7 @@ fn switch_thumb_at(rect: Rect, on_t: f32, pressed: bool) -> Rect {
     Rect::new(x, track.center_y() - side * 0.5, side, side)
 }
 
-/// 画 M3 开关。`on_t` 由动画层提供，0 为关、1 为开，中间值画出过渡态。
-///
-/// 关着的开关是一枚 2px 描边的空轨道，开启过程中描边随进度淡出、底色转主色：
-/// 「开 / 关」因此有两种不同的轮廓，而不只是灰底和彩底的区别。
-///
-/// 轨道取 [`switch_radius`]（半高）收成胶囊：滑块是圆形的，只有轨道两端也是
-/// 半圆时两者才同心，轨道与滑块之间不会留下月牙状的缝。
+/// 画 M3 开关。
 pub fn switch(
     canvas: &mut Canvas,
     rect: Rect,
@@ -370,10 +322,6 @@ pub fn switch(
 }
 
 /// 滑杆的几何：轨道矩形、滑块在轨道内的水平内缩、滑块宽高。
-///
-/// 绘制与命中换算共用这一份几何：滑块的中心活动范围是「轨道两端各缩进
-/// `inset`」，`inset` 取滑块半宽，滑块端点在 0 与 1 时正好贴住轨道两端，
-/// 而不是缩在离端点还有一截的地方。
 pub struct SliderMetrics {
     pub track: Rect,
     pub inset: f32,
@@ -397,21 +345,7 @@ pub fn slider_metrics(rect: Rect) -> SliderMetrics {
     }
 }
 
-/// 画滑杆，返回滑块的外接矩形。`value ∈ [0, 1]`。
-///
-/// 造型取自音量滑杆：一条 16px 厚的胶囊轨道，配一根比轨道更高、更窄的竖条
-/// 滑块。轨道先整条铺底再叠填充段，是**一根连续**的滑轨——滑块不把轨道
-/// 切成两截；滑块上下各探出轨道 6px，即使同为主色也能一眼看出它在哪。
-///
-/// 悬停与按下都不另画状态层：滑块本身只有 4px 宽，在它后面铺一块比轨道还高
-/// 的色块，看起来是「多出来一层底」而不是滑块在响应指针。滑块自己就是指针
-/// 位置的直接读数，悬停时保持干净。
-///
-/// 填充段只在轨道起点那端收圆角，靠滑块的一侧切平：跟着值一起跑的圆头
-/// 会一直浮在轨道中间，看着像另一颗药丸叠上来。
-///
-/// 滑块画成「亮芯 + 一圈底板色缝隙」的胶囊：缝隙顺着圆角兜住上下两端，
-/// 整条读作「亮条 + 一圈黑边」。
+/// 画滑杆，返回滑块的外接矩形。
 pub fn slider(
     canvas: &mut Canvas,
     rect: Rect,
@@ -601,9 +535,6 @@ pub fn chip(
 }
 
 /// 非交互的胶囊标签：格式、状态、计数这类小块文字的底色。
-///
-/// 用实心色调差而不是描边，和 [`chip`]（可选中、带描边的筛选器）区分开：
-/// 标签只表达「是什么」，不需要悬停反馈。返回去掉内边距后的文字区。
 pub fn badge(
     canvas: &mut Canvas,
     rect: Rect,
@@ -625,15 +556,9 @@ pub fn segment_rect(rect: Rect, index: usize, count: usize) -> Rect {
 }
 
 /// 标签轨道与选中块之间的留白：与列表行高亮块同一档。
-///
-/// 播放器、任务管理器的标签栏都按这一档留白，两个窗口的标签切换因此长得
-/// 一模一样：选中块四周永远能看到一圈轨道底色。
 pub const SEGMENT_PAD: f32 = 4.0;
 
 /// 一组互斥标签的外框：把所有项的包围盒向外扩出 [`SEGMENT_PAD`]。
-///
-/// 标签项之间可以留缝（播放器按固定宽度排、任务管理器等分），外框只看首尾
-/// 两项，缝宽不影响轨道尺寸。
 pub fn segment_track(items: &[Rect]) -> Option<Rect> {
     let first = items.first()?;
     let last = items.last()?;
@@ -646,18 +571,12 @@ pub fn segment_track(items: &[Rect]) -> Option<Rect> {
 }
 
 /// 画标签轨道：一条胶囊底，给「一组互斥选项」一个明确边界。
-///
-/// 轨道色由调用方给：它坐在标题栏上取 `surface_container`，坐在卡片上取
-/// `surface_highest`，形状与留白不随之改变。
 pub fn segmented_track(canvas: &mut Canvas, track: Rect, tone: Color) {
     let radii = radius_of(track.w, track.h);
     canvas.fill_rounded_rect(track, radii, tone);
 }
 
 /// 画选中块：`position` 是连续下标，切换时在相邻两项之间滑过去。
-///
-/// 传入的是标签项矩形而不是整数下标，于是「等分」与「定宽留缝」两种排布
-/// 共用同一份插值，调用方不必自己算位置。
 pub fn segmented_indicator(
     canvas: &mut Canvas,
     items: &[Rect],
@@ -699,9 +618,6 @@ pub fn segmented(
 }
 
 /// 下拉选择器的触发键：收起时是表面色胶囊，展开时换成主色容器。
-///
-/// 展开态与弹出的菜单同色，视觉上连成一体，用户一眼能看出「这个控件开着」。
-/// 返回去掉内边距后的内容区，文字与箭头都由调用方放进去。
 pub fn menu_button(
     canvas: &mut Canvas,
     rect: Rect,
@@ -743,20 +659,11 @@ pub fn card(
 }
 
 /// 画浮层底板：一块实心的 M3 表面。
-///
-/// 状态栏岛屿、通知卡片、面板浮层、锁屏卡片共用这份实现。M3 不靠透出
-/// 桌面来表达层级，`color` 直接是不透明的表面色，调用方用不同的
-/// `surface_container_*` 明度区分层次。
-///
-/// 名字沿用 `glass` 是为了不动调用点，实现已经是纯色表面。
 pub fn glass(canvas: &mut Canvas, rect: Rect, radius: f32, color: Color) {
     canvas.fill_rounded_rect(rect, radius_all(radius), color);
 }
 
 /// 一层浮层投影：投影只落在轮廓之外，不会盖住主体本身。
-///
-/// 调用顺序永远是「先投影、后主体」，所以浮层底板的三段式（投影、填充、
-/// 描边）在这里拆成两个可组合的图元，由 [`floating`] 拼起来。
 pub fn shadow(
     canvas: &mut Canvas,
     rect: Rect,
@@ -775,10 +682,6 @@ pub fn shadow(
 }
 
 /// 实心表面 + 1px 轮廓：浮层底板本体，不带投影。
-///
-/// 表面色与窗口底色只差一档明度，落在深色窗口上时轮廓看不出来，眼睛会把
-/// 内部第一行内容当成浮层上缘。描一圈 `outline_variant` 把上缘画实。描边
-/// 向内收半像素，整条线都落在表面之内，贴着表面边缘也不会被裁掉一半。
 pub fn outlined(
     canvas: &mut Canvas,
     rect: Rect,
@@ -797,10 +700,7 @@ pub fn outlined(
 }
 
 /// 浮层卡片：投影 + 实心表面 + 1px 轮廓。
-///
-/// 状态栏弹出的抽屉、托盘浮层、右键菜单、通知卡片都压在别的东西之上，
-/// 只靠表面色的明度差不足以分层，必须补一层投影。`level` 决定投影高度，
-/// 投影刻度见 [`Elevation::standard`]。
+/// 只靠表面色的明度差不足以分层，必须补一层投影。
 pub fn floating(
     canvas: &mut Canvas,
     rect: Rect,
@@ -814,21 +714,11 @@ pub fn floating(
 }
 
 /// 整窗底色：一块带透明度的 M3 表面色，不描边也不做圆角。
-///
-/// 播放器、设置页这类「整个窗口」的场景用这块底板。圆角由合成器按窗口
-/// 规则裁，这里再画一圈圆角会和它打架。
-///
-/// 颜色与不透明度都来自 [`Tokens::window`]：组件构造令牌时套上材质，
-/// 窗口就跟着设置里的透明度一起透出壁纸。
 pub fn window_glass(canvas: &mut Canvas, rect: Rect, tokens: &Tokens) {
     canvas.fill_rect(rect, tokens.window);
 }
 
 /// 压在整窗底色上的薄板：页头、侧栏、状态栏、标签轨道、播放条。
-///
-/// `color` 应当是表面容器色（`surface_container_low/high`）。透明度已经
-/// 烘进表面色阶（见 [`Tokens::with_material`]）：薄板比整窗厚一档，
-/// 在透明窗口上仍能读出边界，又不会重新变成一块不透明色块。
 pub fn plate(
     canvas: &mut Canvas,
     rect: Rect,
@@ -845,9 +735,6 @@ pub fn scrim(canvas: &mut Canvas, rect: Rect) {
 }
 
 /// 模态对话框底板：大圆角表面 + 投影 + 细描边。
-///
-/// 对话框压在被遮罩的窗口上，投影是它和遮罩之间唯一的分层线索，
-/// 所以这里固定带一层高投影，不像普通卡片那样可以选。
 pub fn dialog(
     canvas: &mut Canvas,
     rect: Rect,
@@ -858,11 +745,7 @@ pub fn dialog(
 }
 
 /// 浮在内容之上的菜单底板：投影 + 近不透明表面 + 细描边。
-///
-/// 下拉菜单、右键菜单、选择器弹出的列表都属于「压在已有内容之上」的浮层，
-/// 只靠表面色的明度差不足以分层，必须补一层投影把它抬起来。之前文件管理器
-/// 的右键菜单有投影、设置页的下拉菜单没有，同一套桌面里出现了两种浮层高度；
-/// 收敛到这一份实现后，所有菜单的层级一致。
+/// 只靠表面色的明度差不足以分层，必须补一层投影把它抬起来。
 pub fn menu_surface(
     canvas: &mut Canvas,
     rect: Rect,
@@ -880,10 +763,6 @@ pub fn menu_surface(
 }
 
 /// 一列等高行的可见行数：给定可摆行的区域高度与行高，能完整放几行。
-///
-/// 文件管理器、任务管理器、设置页的列表都是等高行，滚动以整行为单位。
-/// 三处曾各写一份取整公式，`floor` 与 `max` 的先后稍有差别就会差一行，
-/// 收敛到这一份之后「能滚到底」在所有列表上表现一致。
 pub fn visible_rows(height: f32, row_height: f32) -> usize {
     if height <= 0.0 || row_height <= 0.0 {
         return 0;
@@ -892,8 +771,6 @@ pub fn visible_rows(height: f32, row_height: f32) -> usize {
 }
 
 /// 第 `index` 行（从列表顶部数）的矩形，`scroll` 以行为单位。
-///
-/// `area` 是行可以铺开的区域（已经扣掉内边距），行高由调用方给定。
 pub fn row_rect(
     area: Rect,
     row_height: f32,
@@ -928,9 +805,6 @@ pub fn list_row(
 }
 
 /// 按悬停进度画列表行：`t = 0` 与未悬停一致，`t = 1` 与 [`list_row`] 的悬停态一致。
-///
-/// 进度由 [`crate::motion::HoverSet`] 给出，中间值让状态层平滑淡入淡出，
-/// 不会出现「指针一进就整块变色」的生硬切换。
 pub fn list_row_fade(
     canvas: &mut Canvas,
     rect: Rect,
@@ -961,9 +835,6 @@ pub fn hover_overlay(
 }
 
 /// 按反馈进度铺一层状态覆盖：悬停走满等价于 `Hover`，再叠满按下等价于 `Press`。
-///
-/// 这是所有可交互控件的共用底座。控件先用静止态画出底色与内容，再把这一层
-/// 盖上去，就能得到连续的悬停 → 按下过渡，不需要为每个控件各写一套插值。
 pub fn feedback_overlay(
     canvas: &mut Canvas,
     rect: Rect,
@@ -977,7 +848,7 @@ pub fn feedback_overlay(
 /// [`feedback_overlay`] 的带透明度版本：状态层整体再乘 `alpha`。
 ///
 /// 通知卡片、播放控制条这类表面会整体淡入淡出，状态层必须跟着一起淡，
-/// 否则淡出后会出现「底没了、悬停色还在」的残影。
+/// 否则淡出后还剩一块不透明的色块。
 pub fn feedback_overlay_faded(
     canvas: &mut Canvas,
     rect: Rect,
@@ -994,12 +865,6 @@ pub fn feedback_overlay_faded(
 }
 
 /// 淡染悬停层：`base` 是悬停吃满时的透明度，按下再叠 0.6 倍。
-///
-/// 默认状态层是 8% 表面色，压在表面上几乎看不出来。胶囊、窗口块这类
-/// 一行高的小面积控件需要更高的对比度，所以统一改成淡染：悬停吃满
-/// `base`，按下再叠 `0.6 * base`——和 Material 的 hover / press 层级一致，
-/// 只换了色相。`color` 通常是主色；破坏性操作（如关闭窗口）传错误色，
-/// 悬停即可读出「这一下会出事」。
 pub fn hover_tint(
     canvas: &mut Canvas,
     rect: Rect,
@@ -1047,10 +912,6 @@ pub const CHIP_TRAY: ChipSpec = ChipSpec {
 };
 
 /// 图标格的悬停胶囊：绕 `base` 中心按悬停进度长到满格，主色淡染并可按需描边。
-///
-/// 图标只有十几像素，整格铺 8% 表面色几乎看不出来；这里换成主色淡染的
-/// 方块，面积刚好包住图标，指针一放上去就有一块明确的「可点」高亮。
-/// 圆角取 [`icon_layer_radius`]，再由 `radius_cap` 封顶，与工具栏图标按钮同一种曲率。
 pub fn hover_chip(
     canvas: &mut Canvas,
     base: Rect,
@@ -1091,9 +952,6 @@ pub fn hover_chip(
 }
 
 /// 在给定形状的实心按钮上叠状态层，并把覆盖层透明度乘上底色透明度。
-///
-/// 播放控制条会整体淡入淡出，底色带 alpha；状态层如果按满透明度叠上去，
-/// 淡出时会出现「底没了、悬停色还在」的残影。这里让覆盖层跟随底色一起淡。
 fn shape_button_feedback(
     canvas: &mut Canvas,
     rect: Rect,
@@ -1113,10 +971,6 @@ fn shape_button_feedback(
 }
 
 /// 实心图标按钮：播放/暂停、前后切换这类「实心底 + 图标」的控件。
-///
-/// `fill` 与 `content` 由调用方按语义给（主色、容器色或强调色），这里只负责
-/// 底片、状态层和图标可用区，三处播放器因此不会各写一套半径与叠加浓度。
-/// 底片走统一圆角，与旁边的按钮、标签是同一种曲率，不再单独做成圆形。
 pub fn solid_button(
     canvas: &mut Canvas,
     rect: Rect,
@@ -1200,10 +1054,6 @@ pub fn button_feedback(
 }
 
 /// 按反馈进度画按钮，同时允许指定静止态。
-///
-/// 工具栏里的按钮常常「默认可用、选中后变主色、条件不满足时置灰」，
-/// 这三种静止态各对应 [`WidgetState`] 的一档。把它们交给统一的按钮实现，
-/// 各组件就不必自己拼底色，选中态与禁用态的明暗也不会各写一套。
 pub fn button_feedback_state(
     canvas: &mut Canvas,
     rect: Rect,
@@ -1227,8 +1077,6 @@ pub fn button_feedback_state(
 }
 
 /// 按反馈进度画列表行，与 [`list_row_fade`] 的区别是同时支持按下进度。
-///
-/// 圆角与 [`list_row`] 同一条曲线，`shape` 只为保持调用方签名不变，不再参与计算：
 /// 菜单、列表、侧栏的选中与悬停必须长得一模一样。
 pub fn list_row_feedback(
     canvas: &mut Canvas,
@@ -1242,8 +1090,6 @@ pub fn list_row_feedback(
 }
 
 /// 画选中态的列表行：主色容器铺底，内容区与 [`list_row`] 完全一致。
-///
-/// 选中不是交互态，所以不叠状态层——高亮本身就是选中反馈。
 pub fn selected_row(
     canvas: &mut Canvas,
     rect: Rect,
@@ -1263,11 +1109,7 @@ const FOCUS_RING_W: f32 = 2.0;
 
 /// 键盘焦点环：描一圈主色，叠在行的状态层之上。
 ///
-/// 焦点不能只靠状态层表达——12% 的淡色和悬停几乎一样，键盘用户分不清
-/// 「光标在哪一行」和「鼠标停在哪一行」。这里描边而不是铺底，因此可以和
-/// 选中态的主色底色共存，不会互相盖住。
-///
-/// 描边内缩半个线宽，让 2px 的环完整落在圆角内侧，不会被窗口边界裁掉。
+/// 焦点不能只靠状态层表达——12% 的淡色和悬停几乎一样，键盘用户分不清自己在哪一行。
 pub fn focus_ring(
     canvas: &mut Canvas,
     rect: Rect,
@@ -1289,7 +1131,7 @@ const TILE_PAD: f32 = Spacing::standard().card_pad();
 /// 快捷设置磁贴：启用时主色实心，未启用时描边卡片。
 ///
 /// 返回「内容区 + 前景色」，因为启用与否会同时决定底色和文字颜色，
-/// 拆成两个函数调用方每次都要自己配对，容易配错。
+/// 分成两次查询容易画出底色与文字不搭的组合。
 pub fn tile(
     canvas: &mut Canvas,
     rect: Rect,
@@ -1313,11 +1155,7 @@ pub fn tile(
 }
 
 /// 按启用进度画磁贴，几何与 [`tile`] 完全一致。
-///
-/// `active_t` 是 0 到 1 的连续进度：0 是描边卡片，1 是主色实心，中间是两者的
-/// 混合。启用态是主色实心，状态层必须用 `on_primary` 这类浅色叠加；未启用态是
-/// 描边卡片，沿用默认的表面色覆盖层——两者的叠加色也按进度插值，切换时不会
-/// 出现「底色渐变、文字突然变白」的割裂。
+/// 混合。
 pub fn tile_feedback(
     canvas: &mut Canvas,
     rect: Rect,
@@ -1374,11 +1212,8 @@ pub fn tile_feedback(
 
 /// 媒体格：图像已经画在格里，这里只补状态层与边框。
 ///
-/// 壁纸缩略图、图片缩略图这类「内容本身占满整格」的控件不能铺底色，
-/// 否则会把图压暗。所以只叠一层悬停/按下覆盖色，再用主色描边标出当前项。
-///
-/// `radii` 由调用方给：缩略图在生成时就按这个半径裁了角，描边必须用同一
-/// 份半径，否则图上圆角与框上圆角差半个像素，边缘会露出一圈锯齿。
+/// 壁纸缩略图、图片缩略图这类内容本身占满整格的控件不能铺底色，
+/// 否则缩略图会被一层半透明色罩住。
 pub fn media_tile(
     canvas: &mut Canvas,
     rect: Rect,
@@ -1401,9 +1236,6 @@ pub fn media_tile(
 }
 
 /// 日历日期格：选中（今天）时在格子中心画一个圆形高亮。
-///
-/// 圆用格子短边推出来，换字号或换行高时圆会跟着缩放，不会出现
-/// 「字变大了、圆还是 30 像素」的错位。文字仍居中在整格里，所以返回原矩形。
 pub fn date_cell(
     canvas: &mut Canvas,
     rect: Rect,
@@ -1459,10 +1291,6 @@ pub fn progress(canvas: &mut Canvas, rect: Rect, value: f32, tokens: &Tokens) {
 }
 
 /// 可拖动的媒体进度轨：胶囊底 + 已播填充 + 圆形把手。
-///
-/// 播放器与视频播放条共用这一份几何：填充至少留一个轨道高度，短进度也是
-/// 圆头而不是一条尖线；把手内芯挖成表面色，压在填充上仍然看得清位置。
-/// `opacity` 让整条控制栏淡入淡出时轨道一起淡，不会留下悬空的把手。
 pub fn media_progress(
     canvas: &mut Canvas,
     rect: Rect,
@@ -1501,10 +1329,6 @@ pub enum TextFieldVariant {
 }
 
 /// M3 文本字段的几何结果。
-///
-/// 标签与输入文本仍由调用方用自己的 `TextEngine` 画，这一层只负责容器、
-/// 指示线与 M3 的间距：浮起标签贴顶，输入文本落在标签下方；静止时标签
-/// 与输入文本共用同一块居中区域。
 #[derive(Clone, Copy, Debug)]
 pub struct TextFieldLayout {
     /// 容器矩形；画描边式标签缺口时要用它定位顶边。
@@ -1531,14 +1355,6 @@ fn field_inset(rect: Rect) -> Rect {
 }
 
 /// 画 M3 文本字段，返回标签与输入区的几何。
-///
-/// `focused` 决定描边是否换成 2dp 主色；`floating` 表示标签要
-/// 浮起——M3 里「聚焦」与「有内容」都会让标签让位给输入文本，所以调用方
-/// 一般传 `focused || !value.is_empty()`；没有标签的字段（对话框输入行）
-/// 直接传 `false`，输入文本就始终在整行里垂直居中。
-///
-/// 圆角固定取 [`FIELD_RADIUS`]，与搜索栏同一档：填充式、描边式都收成
-/// 同一档圆角的矩形，不再有「只圆上两角、底边拉一条线」的异形轮廓。
 #[allow(clippy::too_many_arguments)]
 pub fn text_field_layout(
     canvas: &mut Canvas,
@@ -1629,9 +1445,6 @@ pub fn text_field_layout(
 }
 
 /// 描边式文本字段的标签缺口：擦掉标签底下的顶边描边，再让调用方画标签。
-///
-/// `backing` 是字段背后的底色（通常是卡片色）。M3 的缺口是带圆角的短槽，
-/// 这里用矩形近似——缺口只有 4dp 高，在 1dp 描边上分辨不出圆角。
 pub fn text_field_notch(
     canvas: &mut Canvas,
     layout: &TextFieldLayout,
@@ -1651,9 +1464,6 @@ pub fn text_field_notch(
 }
 
 /// 无标签的 M3 填充式输入框，返回输入文本区域。
-///
-/// 需要标签浮起效果（表单行）时用 [`text_field_layout`]，这里只服务
-/// 「对话框里一行文字」这类没有标签的场景：容器与指示线照 M3 填充式画，
 /// 但不预留浮起标签的位置，输入文本始终在整行里垂直居中。
 pub fn text_field(
     canvas: &mut Canvas,
@@ -1677,13 +1487,6 @@ pub fn text_field(
 }
 
 /// 输入框的聚焦指示：只把底边点亮成主色，而不是整圈高亮。
-///
-/// 与 Win11 设置里的搜索框同一套语言：焦点落在输入框上时，容器保持原来的
-/// 填充 / 描边，只有底边浮出一条 2dp 主色线。搜索栏、对话框输入框、设置页
-/// 的文本字段都调用这一份实现，输入框的焦点效果因此全桌面统一。
-///
-/// 底边沿着容器的圆角走：先把绘制裁到底部一条窄带，再按整块圆角形状填色，
-/// 得到的正是圆角矩形自己的底边，不会在两端戳出胶囊之外。
 pub fn focus_underline(canvas: &mut Canvas, rect: Rect, tokens: &Tokens) {
     if rect.w <= 0.0 || rect.h <= 0.0 {
         return;
@@ -1697,14 +1500,7 @@ pub fn focus_underline(canvas: &mut Canvas, rect: Rect, tokens: &Tokens) {
 }
 
 /// 搜索栏（M3 search bar）：胶囊容器、无描边，左侧留给图标的槽位。
-///
-/// M3 的搜索栏是「填充容器」而不是描边输入框：容器取
-/// `surface_container_high`，靠色调差浮在内容之上。聚焦时容器本身不换色，
-/// 只在底边点亮一条主色线，与其它输入框共用同一份焦点效果。
-///
-/// 圆角取 [`radius`] 的同一条曲线：启动器的大搜索栏、设置侧栏的窄输入框、
 /// 面板里的筛选框都是同一档曲率，不会因为谁高谁矮就换个形状。
-/// 返回去掉左右留白后的内容区，调用方在左端画放大镜、右端排文字。
 pub fn search_field(
     canvas: &mut Canvas,
     rect: Rect,
@@ -1720,17 +1516,11 @@ pub fn search_field(
 }
 
 /// 字母头像的字号：按头像半径推导，圆越大字越大。
-///
-/// 锁屏、设置侧栏、账户卡片三处的头像直径差了三倍多，各自挑一档字号会
-/// 出现「大圆里一个小字」；按半径换算后同一形态在任意尺寸下比例一致。
 pub fn avatar_initial_size(radius: f32) -> f32 {
     (radius * 1.25).max(1.0)
 }
 
 /// 字母头像：没有应用图标时用「色调块 + 首字母」表达一个条目。
-///
-/// 圆角取 [`radius`] 的同一条曲线，与其它方块控件同一种曲率。
-/// 返回前景色，调用方用它画首字母。
 pub fn avatar(
     canvas: &mut Canvas,
     rect: Rect,
@@ -1745,9 +1535,6 @@ pub fn avatar(
 }
 
 /// 键帽：把快捷键提示画成一颗小圆角块，返回文字内容区。
-///
-/// 键帽只画外壳，标签仍由调用方绘制——这样一行里排「↑↓ / Enter / Esc」
-/// 三颗键帽时，宽度可以按各自文字宽度算出来，不会被固定尺寸裁掉。
 pub fn keycap(
     canvas: &mut Canvas,
     rect: Rect,
@@ -1766,9 +1553,6 @@ pub fn keycap(
 }
 
 /// 空状态底板：在内容区中央画一个淡色圆，返回圆心处的图标区。
-///
-/// 列表为空时只留一行底部提示会显得整块面板「空了」，这里给一个图标位，
-/// 让空状态看起来是有意设计的，而不是渲染失败。
 pub fn empty_state(canvas: &mut Canvas, rect: Rect, tokens: &Tokens) -> Rect {
     let side = 56.0_f32.min(rect.w.min(rect.h) * 0.6);
     let center = Rect::new(
@@ -1792,9 +1576,6 @@ pub fn divider(canvas: &mut Canvas, rect: Rect, tokens: &Tokens) {
 }
 
 /// 左右等距内缩，`pad` 超过一半时退化为零宽。
-///
-/// 搜索框的内容区就按 [`search_field`] 里的同一份内缩算，绘制与输入法光标
-/// 上报共用，两边才不会错位。
 pub fn content_inset(rect: Rect, pad: f32) -> Rect {
     rect.inset(Insets {
         left: pad,
@@ -1842,10 +1623,10 @@ mod tests {
         count
     }
 
-    /// 断言圆角矩形的中间竖直段左右边缘都贴住矩形本身。
-    ///
-    /// 圆角只占上下各 `radius` 行，中间那一段必须是笔直的一条边；一旦
-    /// 圆弧越过圆心继续内收，高卡片两侧就会鼓出一弯「耳朵」状缺口。
+/// 断言圆角矩形的中间竖直段左右边缘都贴住矩形本身。
+///
+/// 圆角只占上下各 `radius` 行，中间那一段必须是笔直的一条边，
+/// 否则圆角与直线段的接缝会露出来。
     fn assert_straight_side_edges(canvas: &Canvas, rect: Rect, radius: f32) {
         let first = (rect.y + radius) as u32;
         let last = (rect.bottom() - radius) as u32;
@@ -1902,7 +1683,7 @@ mod tests {
         let radius = super::icon_layer_radius(32.0);
         assert!(radius < 16.0, "圆角必须小于半高，否则就成了正圆");
         // 状态层本身带透明度，所以拿「边的中点」当基准：中点必须是满的，
-        // 四角必须是空的——这就是圆角方块与正圆的分界。
+        // 四角必须是空的——这即圆角方块与正圆的分界。
         let edge = canvas.pixel(16, 0)[3];
         assert!(edge > 0, "状态层应当有可见的覆盖");
         for (x, y) in [(16, 31), (0, 16), (31, 16)] {

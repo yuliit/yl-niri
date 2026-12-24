@@ -14,9 +14,7 @@ use crate::net::{IpSettings, Network, Wifi};
 
 /// 列表类视图一次能显示多少条结果。
 ///
-/// 结果条数常常超过这个值，所以「选中项」与「可见窗口起点」必须分开存：
-/// 前者指向完整结果集，后者只决定从哪一条开始画。两处不能混用下标，否则
-/// 键盘选到第 7 条时画面还在画前 6 条，看起来就像方向键失灵。
+/// 结果条数常超过此值，因此「选中项」与「可见窗口起点」必须分开存。
 pub const VISIBLE_ROWS: usize = 6;
 
 /// WiFi 列表一屏能显示几个热点。真源在这里，几何层引用它，两边不会错位。
@@ -29,24 +27,14 @@ pub const START_COLS: usize = 6;
 pub const START_ROWS: usize = 3;
 
 /// 开始菜单搜索结果的可见行数。
-///
-/// 与网格一屏同高（5 × 56 = 3 × 88 + 2 × 8 = 280）：输入前后切换时面板
-/// 高度不变，不必每敲一个键就重建 layer。
 pub const START_VISIBLE_ROWS: usize = 5;
 
 /// 开始菜单最多固定多少个应用。
-///
-/// 3 × 6 = 18 正好一屏：再多就要翻页才能看到常用的那几个。
 pub const START_PINNED_MAX: usize = START_COLS * START_ROWS;
 
 /// 开始菜单默认固定的应用，按 `.desktop` 文件名（不含后缀）匹配。
 ///
-/// 前一半是套件自己的组件，后一半是常见的第三方应用；空位由其余应用按
-/// 名字补齐，所以开始菜单始终是「所有应用」的入口，而不是一份要手工维护
-/// 的收藏夹。
-///
-/// 套件组件必须逐个列全：一屏十八格被第三方占满时，没列出的组件就只能
-/// 靠搜索找到，用户会以为「开始菜单里根本没有它」。
+/// 套件组件必须逐个列全：一屏十八格被第三方占满时，没列出的组件只能靠搜索找到。
 pub const START_PINNED: &[&str] = &[
     "yl-launcher",
     "yl-term",
@@ -69,8 +57,6 @@ pub const START_PINNED: &[&str] = &[
 ];
 
 /// 把可见窗口的起点挪到能看见 `selected` 的位置。
-///
-/// 只在必要时滚一格，选中项在窗口里时起点不动，避免上下移动时整列乱跳。
 fn follow(selected: usize, offset: usize, total: usize) -> usize {
     if total <= VISIBLE_ROWS {
         return 0;
@@ -85,10 +71,6 @@ fn follow(selected: usize, offset: usize, total: usize) -> usize {
 }
 
 /// 面板的七个视图。
-///
-/// 这些视图共用同一套浮层行为（浮出、独占键盘、关闭即销毁表面），因此同属
-/// 一个二进制；`yl panel <view>` 里的名字与本枚举一一对应。启动器与开始菜单
-/// 是两个组件：前者居中、上来就打字，后者贴左上角、先铺常用应用网格。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     Launcher,
@@ -115,9 +97,6 @@ impl View {
     }
 
     /// 由名字解析；未知名字回落到启动器。
-    ///
-    /// 命令行入口由 `yl panel <view>` 的枚举先校验，这里的回落只用于
-    /// 外部直接发 IPC 的场景。
     pub fn from_name(name: &str) -> Self {
         match name {
             "calendar" => View::Calendar,
@@ -131,9 +110,6 @@ impl View {
     }
 
     /// 切到下一个视图，供 Tab 循环切换。
-    ///
-    /// 开始菜单不在循环里：它是左上角标题的专属入口，从 Dock 或 Tab 里
-    /// 转到它会把「先看装了些什么」的总览入口变成第六个搜索页。
     pub fn next(self) -> Self {
         match self {
             View::Launcher => View::Calendar,
@@ -163,9 +139,6 @@ pub struct Launcher {
     pub query: Field,
     pub selected: usize,
     /// 列表顶端停在第一行的多少：`0.0` 是第一行贴顶，`0.5` 是滚了半行。
-    ///
-    /// 存浮点而不是整行下标：滚轮一格只挪两行，触控板的细碎事件还能停在两
-    /// 行之间，列表看起来才是连续滚动，而不是「一格就甩到尽头」。
     pub scroll: f32,
 }
 
@@ -219,10 +192,6 @@ impl Launcher {
     }
 
     /// 滚轮滚动：一次挪 `delta` 行，正数往下。
-    ///
-    /// 偏移与选中项同步挪动，选中项在屏幕上停在原处、底下的条目往上走，
-    /// 与系统设置里的应用列表是同一手感。挪到两端时偏移先停住，选中项继续
-    /// 收口到最后一行，不会出现「选中项在屏幕外」的画面。
     pub fn scroll(&mut self, delta: f32, total: usize) {
         if total == 0 {
             self.selected = 0;
@@ -247,9 +216,6 @@ impl Launcher {
     }
 
     /// 把滚动窗口挪到能看见选中项的位置。
-    ///
-    /// 只在必要时滚，选中项在窗口里时偏移不动，避免上下移动时整列乱跳；
-    /// 滚动量正好是让它贴边的那一行。
     fn follow(&mut self, total: usize) {
         if total <= VISIBLE_ROWS {
             self.scroll = 0.0;
@@ -267,18 +233,13 @@ impl Launcher {
 
 /// 开始菜单（Win11 风格）的状态：已固定网格 + 搜索结果 + 电源菜单。
 ///
-/// 与启动器分开建模，因为两者回答的不是同一个问题：启动器是「我知道要找
-/// 什么」，呼出就该打字；开始菜单是「先看看装了些什么」，先把常用应用铺成
-/// 网格，搜索框只作兜底。共用同一块浮层只是省掉一套窗口生命周期，状态与
-/// 交互各管各的。
+/// 与启动器分开建模：启动器是「我知道要找什么」，开始菜单是「看看装了些什么」，
+/// 两者的搜索行为、空态与默认焦点都不同。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Start {
     /// 搜索框内容；为空时显示已固定网格。
     pub query: Field,
     /// 网格或结果列表里键盘选中的下标。
-    ///
-    /// 网格下标指向 `Panel::pinned`，搜索下标指向 `hits`；两者不会同时
-    /// 有效——输入一个字就切到结果列表，清空又回到网格。
     pub selected: usize,
     /// 搜索结果的浮点行偏移，语义与启动器的 `scroll` 相同。
     pub scroll: f32,
@@ -441,9 +402,6 @@ impl Start {
 }
 
 /// 剪贴板历史视图的状态。
-///
-/// 条目本身由 `yld` 采集并落盘，这里只负责「拿到的一份快照 + 过滤 + 选中」。
-/// 过滤用子串匹配而非模糊匹配：剪贴板条目是自由文本，模糊打分没有意义。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Clipboard {
     /// 全部条目，最新在前。
@@ -566,9 +524,6 @@ impl Clipboard {
 }
 
 /// 音量视图的状态：输出与麦克风各占一行。
-///
-/// 数据来自 [`yl_core::audio`]，与状态栏的音量图标走同一份接口，面板上调完
-/// 状态栏下一次采样就能读到同一个值。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AudioState {
     pub sink: Device,
@@ -655,11 +610,7 @@ impl NetField {
     }
 }
 
-/// 网络视图里的「IP 设置」页，照 Win11 的编辑对话框分三段：分配方式、
-/// 手动分配时的地址三项、以及两个 DNS。
-///
-/// 面板只负责收集字段，真正的写入交给 [`crate::net::apply`]：走
-/// NetworkManager 的连接配置，由 polkit 授权，不需要用户自己开终端敲命令。
+/// 网络视图的「IP 设置」页，参考 Win11 的编辑对话框分三段：分配方式、地址与 DNS。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetEdit {
     /// 正在编辑的网卡在 `Panel::net.interfaces` 里的下标。
@@ -766,9 +717,6 @@ impl NetEdit {
     }
 
     /// 切换分配方式，光标回到第一行。
-    ///
-    /// 字段行会随模式增减，光标留在原来的位置就可能指到一个已经藏起来的
-    /// 字段上，所以一律回到「IP 分配」这一行。
     pub fn set_mode(&mut self, mode: IpMode) {
         self.mode = mode;
         self.field = NetField::Mode;
@@ -810,8 +758,6 @@ impl NetEdit {
     }
 
     /// 往当前字段追加一个字符；只收数字与点，避免敲进 `;` 之类的东西。
-    ///
-    /// 返回是否真的吃掉了这个字符，调用方据此决定要不要重绘。
     pub fn push(&mut self, ch: char) -> bool {
         if !(ch.is_ascii_digit() || ch == '.') {
             return false;
@@ -877,8 +823,6 @@ impl NetEdit {
     }
 
     /// 校验字段；`Err` 里是给用户看的一句话。
-    ///
-    /// 自动分配时地址三项由 DHCP 给，不校验；DNS 两种模式都能自己填。
     pub fn check(&self) -> Result<(), String> {
         if self.mode == IpMode::Manual {
             if !is_ipv4(&self.ip) {
@@ -932,9 +876,6 @@ impl WifiEdit {
     }
 
     /// 收一个可打印字符。
-    ///
-    /// 密码会原样交给 `nmcli` 当命令行参数，控制字符和换行会把它拆成
-    /// 两条参数，所以只收可打印 ASCII。
     pub fn push(&mut self, ch: char) -> bool {
         if !ch.is_ascii_graphic() || self.password.len() >= Self::MAX {
             return false;
@@ -980,9 +921,6 @@ fn is_ipv4(text: &str) -> bool {
 }
 
 /// 网络视图的四个层次。
-///
-/// 网卡列表是最外一层；点无线网卡进热点列表，选加密热点进密码表单，
-/// 选已连接的热点（或点有线网卡）进地址表单。层与层之间用 Esc 逐层退回，
 /// 所以必须能一眼看出「现在在第几层」。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetStage {
@@ -1008,10 +946,9 @@ pub struct Panel {
     pub audio: AudioState,
     /// 网络视图的网卡与地址快照。
     pub net: Network,
-    /// 是否正在后台采集网络快照。
-    ///
-    /// 采集要跑 `ip` 与 `nmcli`，不能卡在主循环里等；这期间画「正在读取」，
-    /// 而不是把空快照当成「这台机器没有网卡」。
+/// 是否正在后台采集网络快照。
+///
+/// 采集要跑 `ip` 与 `nmcli`，不能卡在主循环里等；这段时间视图显示上一次的快照。
     pub net_loading: bool,
     /// 是否正在后台采集音量状态。
     pub audio_loading: bool,
@@ -1024,45 +961,27 @@ pub struct Panel {
     /// 扫描失败或没扫到热点时的一句话。
     pub wifi_note: Option<String>,
     /// 是否正在后台扫描热点。
-    ///
-    /// 扫描要等网卡把每个信道扫一遍，实测几秒；这期间列表是空的，没有这个
     /// 标记就只能画成「没扫到热点」，用户会以为网卡坏了。
     pub wifi_scanning: bool,
-    /// WiFi 列表的滚动窗口起点。
-    ///
-    /// 热点可能多到一屏放不下，选中项与窗口起点必须分开存，理由与启动器
-    /// 结果列表相同：混用下标会「选到了却画不出来」。
+/// WiFi 列表的滚动窗口起点。
+///
+/// 热点可能多到一屏放不下，选中项与窗口起点必须分开存，理由与启动器列表相同。
     pub wifi_offset: usize,
-    /// WiFi 列表里键盘选中的热点下标。
-    ///
-    /// 网卡列表只有几行，靠悬停就够了；热点列表可能一屏放不下，必须有
-    /// 一个跟键盘走的选中项，否则方向键选到的和画出来的不是同一条。
+/// WiFi 列表里键盘选中的热点下标。
+///
+/// 网卡列表只有几行，靠悬停就够了；热点列表可能很长，必须支持键盘选择。
     pub wifi_selected: usize,
     /// 密码表单；`None` 表示没在输入密码。
     pub wifi_edit: Option<WifiEdit>,
     /// 搜索框光标当前是否点亮；主循环按时间翻转，绘制层只负责读。
     pub caret_on: bool,
     /// 快捷设置里是否展开了电源菜单（锁屏 / 重启 / 关机）。
-    ///
-    /// 电源菜单不另开表面：它把磁贴整块换成三行列表，面板尺寸随之变化，
-    /// 由主循环按高度重建 layer。这样不需要处理弹出层的锚点与叠放顺序，
-    /// 也和「网络视图逐层退回」是同一套心智模型。
     pub power_menu: bool,
     /// 快捷设置里是否展开了壁纸菜单（九种内置风格一行一张）。
-    ///
-    /// 与电源菜单同一套做法：把磁贴整块换成列表，面板高度随之变化。九种
-    /// 风格平铺成磁贴会挤成三列小方块，列成一行一张反而一眼扫得完，还能
-    /// 把「当前用的是哪张」标在行尾。
     pub wall_menu: bool,
     /// 开始菜单的状态（已固定网格、搜索结果与电源菜单）。
-    ///
-    /// 与启动器分两套状态：两个入口（左上角标题、Dock 里的启动器槽位）
-    /// 打开的是不同组件，互不共享查询与选中项。
     pub start: Start,
     /// 开始菜单「已固定」区里每一项指向 `entries` 的下标。
-    ///
-    /// 存下标而不是条目本身：应用目录重扫之后条目会整体换新，固定区跟着
-    /// 重算一遍就能对上，不必维护一份会过期的副本。
     pub pinned: Vec<usize>,
 }
 
@@ -1148,9 +1067,6 @@ impl Panel {
     }
 
     /// 进入某块网卡的热点列表，并标上「扫描中」。
-    ///
-    /// 列表先清空：上一块网卡的热点留着会让人以为已经扫完了，点下去却是
-    /// 另一块网卡的网。扫描结果回来时按网卡下标校验，过期结果直接丢掉。
     pub fn wifi_scan_start(&mut self, iface: usize) {
         self.wifi_reset(iface, Vec::new());
         self.wifi_note = None;
@@ -1158,9 +1074,6 @@ impl Panel {
     }
 
     /// 收下扫描结果；返回是否采纳。
-    ///
-    /// 只采纳当前这块网卡的结果：用户可能在扫描期间按 Esc 退出去点了另一块
-    /// 网卡，这时旧结果如果盖上去，列表就会挂着上一块网卡的热点。
     pub fn wifi_scan_done(&mut self, iface: usize, wifi: Vec<Wifi>) -> bool {
         if self.wifi_iface != Some(iface) {
             return false;
@@ -1187,9 +1100,6 @@ impl Panel {
     }
 
     /// 把 WiFi 列表的选中行挪到能看见的位置。
-    ///
-    /// `selected` 是完整热点表里的下标，行窗口最多 [`WIFI_ROWS`]
-    /// 条；`offset` 只在不必要时不动，避免上下移动时整列跟着乱跳。
     pub fn wifi_follow(&mut self, selected: usize) {
         let total = self.wifi.len();
         if total <= WIFI_ROWS {
@@ -1213,10 +1123,6 @@ impl Panel {
     }
 
     /// 按当前查询重算命中列表。
-    ///
-    /// 空查询铺全部应用：启动器一打开就该看到装了什么，而不是一片空白等着
-    /// 用户先打字。`fuzzy` 把空查询视为「匹配一切」，所以这里不必单独分支，
-    /// 直接走 [`filter`] 即可，排序按名字升序。
     pub fn refilter(&mut self, entries: &[AppEntry]) {
         self.hits = filter(entries, &self.launcher.query);
         self.launcher.clamp(self.hits.len());
@@ -1234,9 +1140,6 @@ impl Panel {
     }
 
     /// 重铺开始菜单的固定区：默认清单里的应用排前面，其余应用按名字补齐。
-    ///
-    /// 按 `.desktop` 文件名匹配而不是显示名：显示名会被翻译成「终端」「文件」
-    /// 这类本地化字符串，拿它做键会随语言漂移。
     pub fn repin(&mut self, entries: &[AppEntry]) {
         let mut pinned: Vec<usize> = Vec::with_capacity(START_PINNED_MAX);
         for stem in START_PINNED {
@@ -1482,7 +1385,7 @@ mod tests {
 
     #[test]
     fn start_half_row_scroll_is_preserved_for_trackpads() {
-        // 网格同样要能停在两行之间，否则触控板滚一格就是一次硬跳。
+        // 网格同样要能停在两行之间，否则触控板滚一格即一次硬跳。
         let mut start = Start::default();
         start.scroll_grid(0.5, 24);
         assert!((start.page - 0.5).abs() < 0.01);

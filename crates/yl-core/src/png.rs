@@ -1,19 +1,7 @@
 //! 极简 PNG 解码器：只做壁纸需要的那件事——把 PNG 解成 RGBA8。
 //!
-//! 为什么自己写：项目约定不引第三方 crate，而壁纸只有一条需求——拿到一张
-//! 可以直接塞进 `wl_shm` 的位图。为了这一条需求引一个 `image` 依赖，会连带
-//! 拉进 jpeg/webp/tiff/gif 的整套解码器与它们的安全面，得不偿失。
-//!
-//! 支持范围刻意收窄，遇到范围外的输入一律返回 [`Error::Unsupported`]，绝不
-//! 猜着解：非隔行扫描、压缩方法 0、滤波方法 0、灰度/RGB/调色板/灰度加 Alpha/
-//! RGBA 五种色彩类型、1/2/4/8/16 位深。
-//!
-//! 明确不做：Adam7 隔行扫描（壁纸不需要渐进显示）、`gAMA` / `iCCP` 色彩管理、
-//! `tRNS` 对灰度与 RGB 的透明色（只处理调色板透明度）。这些都不影响像素值
-//! 的正确性，只影响「显示时是否更贴近原意」。
-//!
-//! 本模块是纯计算：只接收字节、返回像素，不读文件、不碰 Wayland，因此可以
-//! 在任何平台跑单测。读文件由 `yld` 负责。
+//! 自研的原因：项目约定不引第三方 crate，而壁纸只需把文件解成像素，
+//! 无需完整格式支持。
 
 use std::fmt;
 
@@ -26,10 +14,6 @@ const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 const MAX_PIXELS: u64 = 268_435_456;
 
 /// 解码后的图像，统一成**非预乘** RGBA8888。
-///
-/// 之所以统一到非预乘：`yl-wayland` 上传给 `wl_shm` 时要求 ARGB8888 预乘，
-/// 那一步转换只该在「已知目标格式」的地方做一次。这里保持非预乘，方便上层
-/// 做任何合成、缩放、取色之后再决定怎么预乘。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
     pub width: u32,
@@ -244,8 +228,7 @@ pub fn decode(bytes: &[u8]) -> Result<Image, Error> {
 
 /// 把解压层的错误映射成 PNG 的错误。
 ///
-/// 解压只关心「数据不够」与「结构不对」两种情况；预置字典虽然合法，但 PNG
-/// 从不用它，归到不支持即可。
+/// 解压只关心「数据不够」与「结构不对」两种情况，其余细节对调用方没有意义。
 fn inflate_error(error: inflate::Error) -> Error {
     match error {
         inflate::Error::Truncated => Error::Truncated,
@@ -255,9 +238,6 @@ fn inflate_error(error: inflate::Error) -> Error {
 }
 
 /// 反滤波：PNG 每行开头一个滤波类型字节，其余是逐字节差分。
-///
-/// 五种滤波是 PNG 规范里最容易写错的地方（尤其是 Paeth 的方向），所以单独
-/// 抽出来，测试可以针对每一种滤波构造最小的输入。
 fn unfilter(raw: &[u8], header: &Header) -> Result<Vec<u8>, Error> {
     let stride = header.stride;
     let bpp = header.bpp;
@@ -310,10 +290,6 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
 }
 
 /// 把反滤波后的行数据摊成 RGBA8。
-///
-/// 16 位样本一律取高字节：PNG 的样本是无符号整数，`>> 8` 就是最接近的 8 位
-/// 表示；再按 65535→255 精确舍入只会多一次除法，视觉上看不出差别。
-/// 低位深（1/2/4）的灰度按最大可表示值线性放大，保证 0 仍为 0、满值仍为 255。
 fn convert(
     header: &Header,
     palette: &[u8],
@@ -431,9 +407,7 @@ fn crc32(table: &[u32; 256], kind: &[u8], data: &[u8]) -> u32 {
 
 /// 把 RGBA8 图像编码成 PNG。
 ///
-/// 编码用 zlib 的「存储块」（BTYPE=00），即不做实际压缩。这样做是为了复用
-/// 解码侧已有的 CRC 表、不引入压缩器实现；产物体积比压缩后大，但结构完全
-/// 合法，任何标准解码器都能读。图片查看器的导出量级（单张图片）可以接受。
+/// 复用解码侧已有的 CRC 表，压缩只用存储模式，不引入压缩器实现。
 pub fn encode(image: &Image) -> Vec<u8> {
     let stride = image.width as usize * 4;
     let mut raw = Vec::with_capacity((stride + 1) * image.height as usize);
