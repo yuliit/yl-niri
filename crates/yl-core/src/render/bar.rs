@@ -68,6 +68,7 @@ struct BarFile {
     clock_seconds: bool,
     clock_date: bool,
     weather: bool,
+    weather_city: String,
     modules: Modules,
     colors: BarColors,
 }
@@ -152,7 +153,10 @@ pub fn render(input: &RenderInput<'_>) -> String {
         font_size: bar.font_size,
         clock_seconds: bar.clock_seconds,
         clock_date: bar.clock_date,
-        weather: bar.weather,
+        // 天气插件没装就彻底不显示：`bar.weather` 管的是「栏上要不要这一格」，
+        // 插件开关管的是「这套能力装没装」，两者都开才真正拉数据。
+        weather: bar.weather && input.config.plugins.weather,
+        weather_city: input.config.plugins.weather_city.clone(),
         modules: Modules {
             window: modules.window,
             media: modules.media,

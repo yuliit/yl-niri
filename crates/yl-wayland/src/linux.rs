@@ -36,6 +36,9 @@ use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
     zwp_keyboard_shortcuts_inhibit_manager_v1,
     zwp_keyboard_shortcuts_inhibitor_v1,
 };
+use wayland_protocols::wp::text_input::zv3::client::{
+    zwp_text_input_manager_v3, zwp_text_input_v3,
+};
 use wayland_protocols::xdg::shell::client::{
     xdg_surface, xdg_toplevel, xdg_wm_base,
 };
@@ -47,9 +50,9 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 use crate::types::{
-    Anchors, Error, Event, InputEvent, Keyboard, Layer, LayerOptions,
-    OutputInfo, PointerButton, ResizeEdges, SurfaceId, WindowOptions,
-    WorkspaceInfo,
+    Anchors, CursorRect, Error, Event, InputEvent, Keyboard, Layer,
+    LayerOptions, OutputInfo, PointerButton, ResizeEdges, SurfaceId,
+    TextInputEvent, WindowOptions, WorkspaceInfo,
 };
 
 /// 每个表面维护的共享内存槽：一个 memfd + 两个可轮换的 buffer。
@@ -368,6 +371,28 @@ struct SeatEntry {
     keyboard: Option<wl_keyboard::WlKeyboard>,
 }
 
+/// 一个 seat 上挂着的一个文本输入对象（`zwp_text_input_v3`）。
+///
+/// 协议把「这一批输入结果发给谁」交给合成器决定（`enter`），应用这边则
+/// 只能说明「我要在哪个表面里输入」（`enable`）。两边都要记：合成器回的
+/// `enter` 可能晚于 `enable` 到达，只认其中一边就会丢事件。
+struct TextInputEntry {
+    input: zwp_text_input_v3::ZwpTextInputV3,
+    /// 本端请求激活的表面。
+    enabled: Option<SurfaceId>,
+    /// 合成器回的 `enter` 指向的表面。
+    entered: Option<SurfaceId>,
+    /// 一批事件里的预编辑串（`None` 表示这一批没提到它）。
+    ///
+    /// 第二个元素是输入法给的插入点（协议 `cursor_end`，按字节）：光标报成
+    /// `cursor_begin..cursor_end` 一段区间，两端相等才是插入点，应用只认末端。
+    preedit: Option<(String, i32)>,
+    /// 一批事件里的上屏内容。
+    commit: Option<String>,
+    /// 一批事件里的删除量。
+    delete: Option<(u32, u32)>,
+}
+
 /// 一次会话锁：锁对象 + 每个 output 对应的锁表面。
 struct LockEntry {
     lock: ext_session_lock_v1::ExtSessionLockV1,
@@ -457,6 +482,10 @@ struct State {
     workspaces_dirty: bool,
     outputs: Vec<OutputEntry>,
     seats: Vec<SeatEntry>,
+    /// `zwp_text_input_manager_v3`：接入输入法的入口，合成器不支持时为 `None`。
+    text_input_manager: Option<zwp_text_input_manager_v3::ZwpTextInputManagerV3>,
+    /// 当前 seat 上的文本输入对象，随第一个 seat 一起创建。
+    text_input: Option<TextInputEntry>,
     surfaces: HashMap<SurfaceId, SurfaceEntry>,
     surface_ids: HashMap<ObjectId, SurfaceId>,
     next_surface: SurfaceId,
@@ -508,6 +537,8 @@ impl Default for State {
             workspaces_dirty: false,
             outputs: Vec::new(),
             seats: Vec::new(),
+            text_input_manager: None,
+            text_input: None,
             surfaces: HashMap::new(),
             surface_ids: HashMap::new(),
             next_surface: 1,
@@ -826,6 +857,73 @@ impl App {
         }
     }
 
+    /// 这个合成器能不能接输入法（有没有 `zwp_text_input_manager_v3`）。
+    ///
+    /// 不能时组件不必改变任何行为：键盘事件照旧直接到 [`InputEvent::Key`]，
+    /// 只是没有输入法参与。
+    pub fn supports_text_input(&self) -> bool {
+        self.state.text_input.is_some()
+    }
+
+    /// 请输入法为这个表面激活，光标矩形用来摆放候选窗。
+    ///
+    /// 必须在表面已建好之后调用。合成器不一定立刻确认：`enter` 要等键盘
+    /// 焦点真正落到这个表面才下发，那之前输入法不会产生任何文本。
+    pub fn enable_text_input(&mut self, id: SurfaceId, cursor: CursorRect) -> bool {
+        if !self.state.surfaces.contains_key(&id) {
+            return false;
+        }
+        let Some(entry) = self.state.text_input.as_mut() else {
+            return false;
+        };
+        entry.input.set_cursor_rectangle(
+            cursor.x,
+            cursor.y,
+            cursor.width,
+            cursor.height,
+        );
+        entry.input.enable();
+        entry.input.commit();
+        entry.enabled = Some(id);
+        let _ = self.queue.flush();
+        true
+    }
+
+    /// 光标移动后更新候选窗的落点。
+    ///
+    /// 协议要求「提交」才会生效，因此这里单独 commit 一次；没有请求过
+    /// 文本输入的表面直接忽略，避免给没在输入的表面平白发包。
+    pub fn set_text_cursor(&mut self, id: SurfaceId, cursor: CursorRect) {
+        let Some(entry) = self.state.text_input.as_mut() else {
+            return;
+        };
+        if entry.enabled != Some(id) {
+            return;
+        }
+        entry.input.set_cursor_rectangle(
+            cursor.x,
+            cursor.y,
+            cursor.width,
+            cursor.height,
+        );
+        entry.input.commit();
+        let _ = self.queue.flush();
+    }
+
+    /// 交还文本输入：输入法收起候选窗、退出拼写状态。
+    pub fn disable_text_input(&mut self, id: SurfaceId) {
+        let Some(entry) = self.state.text_input.as_mut() else {
+            return;
+        };
+        if entry.enabled != Some(id) {
+            return;
+        }
+        entry.input.disable();
+        entry.input.commit();
+        entry.enabled = None;
+        let _ = self.queue.flush();
+    }
+
     /// 让合成器接管一次窗口拖动（按住标题栏拖动窗口）。
     ///
     /// `xdg_toplevel.move` 的 serial 必须是「发起这次交互的指针按下事件」的
@@ -1050,6 +1148,9 @@ impl App {
     /// 上点哪个组件都没反应。显式交还键盘是客户端能做的最强保证。
     pub fn destroy_surface(&mut self, id: SurfaceId) {
         let focused = self.state.keyboard_focus == Some(id);
+        // 表面没了就不能继续占着文本输入：否则输入法还以为光标在某个
+        // 已经消失的表面上，候选窗会挂在半空。
+        self.disable_text_input(id);
         // 抑制器绑在这个表面上，表面没了就必须一起销毁：留着它会让合成器
         // 以为「某个已经不存在的窗口仍要独占按键」。
         if let Some(inhibitor) = self.state.inhibitors.remove(&id) {
@@ -1450,6 +1551,33 @@ impl State {
                 });
             }
         }
+    }
+
+    /// 为还没有文本输入对象的 seat 补建。
+    ///
+    /// 幂等：`zwp_text_input_manager_v3` 与 `wl_seat` 谁先到都会调用一次。
+    /// 只建一个对象：桌面只有一套键盘焦点，多建出来的那几个永远收不到
+    /// `enter`，反而让事件分不清该走哪份状态。
+    fn ensure_text_input(&mut self, qh: &QueueHandle<State>) {
+        if self.text_input.is_some() {
+            return;
+        }
+        let Some(manager) = self.text_input_manager.clone() else {
+            return;
+        };
+        let Some(seat) = self.seats.iter().find_map(|entry| entry.wl.clone())
+        else {
+            return;
+        };
+        let input = manager.get_text_input(&seat, qh, ());
+        self.text_input = Some(TextInputEntry {
+            input,
+            enabled: None,
+            entered: None,
+            preedit: None,
+            commit: None,
+            delete: None,
+        });
     }
 
     /// 为还没有 gamma 控制对象的 output 补建。
@@ -2112,6 +2240,13 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                         registry.bind(name, version.min(1), qh, ());
                     state.inhibit_manager = Some(proxy);
                 }
+                "zwp_text_input_manager_v3" => {
+                    let proxy: zwp_text_input_manager_v3::ZwpTextInputManagerV3 =
+                        registry.bind(name, version.min(1), qh, ());
+                    state.text_input_manager = Some(proxy);
+                    // 管理器与 seat 谁先到不确定，两边都补建一次。
+                    state.ensure_text_input(qh);
+                }
                 "wl_seat" => {
                     let index = state.seats.len();
                     let proxy: wl_seat::WlSeat =
@@ -2122,6 +2257,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                         keyboard: None,
                     });
                     state.ensure_idle_notifications(qh);
+                    state.ensure_text_input(qh);
                 }
                 "wl_output" => {
                     let index = state.outputs.len();
@@ -2418,6 +2554,99 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, SurfaceId> for State {
         }
         if closed {
             state.push(Event::Closed { id: *id });
+        }
+    }
+}
+
+impl Dispatch<zwp_text_input_manager_v3::ZwpTextInputManagerV3, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _proxy: &zwp_text_input_manager_v3::ZwpTextInputManagerV3,
+        _event: <zwp_text_input_manager_v3::ZwpTextInputManagerV3 as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        // 管理器本身没有事件：所有内容都走它建出来的 `zwp_text_input_v3`。
+    }
+}
+
+impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for State {
+    fn event(
+        state: &mut Self,
+        _proxy: &zwp_text_input_v3::ZwpTextInputV3,
+        event: zwp_text_input_v3::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        // `Done` 要把攒下的一批内容交给上层，而 `push` 又要可变借用
+        // `state`：先在块里取完数据、把借用收干净，再统一发出去。
+        if let zwp_text_input_v3::Event::Done { .. } = event {
+            let batch = {
+                let Some(entry) = state.text_input.as_mut() else {
+                    return;
+                };
+                // 事件该发给谁：优先用合成器点名的表面，其次用本端请求
+                // 激活的那个。两者都没有说明这批内容与任何表面无关。
+                let Some(id) = entry.entered.or(entry.enabled) else {
+                    return;
+                };
+                let mut batch: Vec<TextInputEvent> = Vec::new();
+                if let Some((text, cursor)) = entry.preedit.take() {
+                    batch.push(TextInputEvent::Preedit { text, cursor });
+                }
+                if let Some(text) = entry.commit.take() {
+                    batch.push(TextInputEvent::Commit { text });
+                }
+                if let Some((before, after)) = entry.delete.take() {
+                    batch.push(TextInputEvent::Delete { before, after });
+                }
+                (id, batch)
+            };
+            for event in batch.1 {
+                state.push(Event::TextInput { id: batch.0, event });
+            }
+            return;
+        }
+        // `Enter` 要先查表把 `wl_surface` 换成表面下标，这一步借用 `state`
+        // 自身；先做完再拿 `text_input` 的可变借用，否则借用冲突。
+        if let zwp_text_input_v3::Event::Enter { surface } = &event {
+            let id = state.surface_of(surface);
+            if let Some(entry) = state.text_input.as_mut() {
+                entry.entered = id;
+            }
+            return;
+        }
+        let Some(entry) = state.text_input.as_mut() else {
+            return;
+        };
+        match event {
+            zwp_text_input_v3::Event::Leave { .. } => {
+                entry.entered = None;
+            }
+            // 协议把预编辑、上屏、删除攒成一批，`done` 才让它们同时生效；
+            // 这里先记下来，等 `done` 一次性交出去，顺序才不会乱。
+            zwp_text_input_v3::Event::PreeditString {
+                text,
+                cursor_end,
+                ..
+            } => {
+                // 协议允许把 `text` 发成 null，语义等同于空串（清掉预编辑）。
+                // `cursor_end` 是插入点在串内的字节位置；`cursor_begin` 只在
+                // 画选区时才有意义，应用这边不画选区，取末端就够了。
+                entry.preedit = Some((text.unwrap_or_default(), cursor_end));
+            }
+            zwp_text_input_v3::Event::CommitString { text } => {
+                entry.commit = Some(text.unwrap_or_default());
+            }
+            zwp_text_input_v3::Event::DeleteSurroundingText {
+                before_length,
+                after_length,
+            } => {
+                entry.delete = Some((before_length, after_length));
+            }
+            _ => {}
         }
     }
 }

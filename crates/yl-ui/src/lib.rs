@@ -14,6 +14,7 @@
 pub mod change;
 pub mod chrome;
 pub mod config;
+pub mod field;
 pub mod geom;
 pub mod hit;
 pub mod icon;
@@ -28,6 +29,7 @@ pub mod widget;
 
 pub use chrome::{Chrome, ChromeScene, ChromeSpec};
 pub use config::{load_bar, load_config, load_notify, load_term, palette_from};
+pub use field::Field;
 pub use geom::{radius_all, radius_pill, Align, Insets, Radii, Rect};
 pub use layer::{Layer, LayerCache};
 pub use material::{Material, SurfaceStyle};

@@ -1,17 +1,16 @@
 //! 右岛状态图标的采样：输入法、音量、网络、蓝牙。
 //!
 //! 网络与蓝牙直接读 sysfs / procfs；音量问 `wpctl`（读写逻辑在
-//! `yl_core::audio`，与快捷设置的音量行共用一份实现）；输入法问
-//! `fcitx5-remote` / `ibus`。读不到时按「不可用」画，而不是让状态栏整块
-//! 消失；采样结果带 `PartialEq`，没变化就不重绘。
+//! `yl_core::audio`，与快捷设置的音量行共用一份实现）；输入法读 yl-ime
+//! 写下的状态文件（见 [`crate::ime`]），不启任何外部进程。读不到时按
+//! 「不可用」画，而不是让状态栏整块消失；采样结果带 `PartialEq`，没变化
+//! 就不重绘。
 //!
 //! 音量与麦克风合并成一个扬声器图标（与 Win11 一致）：状态栏上只留一个
 //! 「当前放多大」的读数，麦克风音量在点开音量面板后单独调，两个图标并排
 //! 只会让右岛变宽而信息量不变。
 
 use std::path::Path;
-use std::process::Command;
-use std::time::Duration;
 
 use yl_core::audio;
 use yl_core::generated::BarModules;
@@ -93,51 +92,40 @@ fn volume() -> TrayItem {
     }
 }
 
-/// 输入法图标：有输入法框架在跑就显示，没有就不占位。
+/// 只重采输入法那一格。
+///
+/// 切换中英文是「立刻就该看到」的小事件，不值得为它重跑一次 `wpctl` 那种
+/// 要启进程的采样，所以主循环收到输入法的唤醒后走这条；其余图标照旧按
+/// 3 秒周期走。
+pub fn refresh_ime(items: &mut Vec<TrayItem>, modules: &BarModules) {
+    if !modules.ime {
+        return;
+    }
+    let fresh = ime();
+    match (
+        items.iter_mut().find(|item| item.kind == TrayKind::Ime),
+        fresh,
+    ) {
+        (Some(existing), Some(item)) => *existing = item,
+        // 输入法刚起来：插在最前面，和 [`read`] 的顺序一致。
+        (None, Some(item)) => items.insert(0, item),
+        (Some(_), None) => items.retain(|item| item.kind != TrayKind::Ime),
+        (None, None) => {}
+    }
+}
+
+/// 输入法图标：yl-ime 在跑就显示，没在跑就不占位。
+///
+/// 只读一个状态文件，不启任何外部进程：采样每几秒一次，启进程的成本和
+/// 卡住的风险都省掉了。
 fn ime() -> Option<TrayItem> {
-    let active = ime_state()?;
+    let active = crate::ime::state()?;
     Some(TrayItem {
         kind: TrayKind::Ime,
         active,
         level: 0,
         muted: false,
     })
-}
-
-/// 当前输入法是否处于中文（激活）状态。
-///
-/// 先问 fcitx5，再问 ibus；两者都不在就返回 `None`，右岛不留空位。
-fn ime_state() -> Option<bool> {
-    if let Some(state) = stdout("fcitx5-remote", &[]) {
-        return Some(state.trim() == "2");
-    }
-    if let Some(engine) = stdout("ibus", &["engine"]) {
-        return Some(!engine.trim().is_empty());
-    }
-    None
-}
-
-/// 切换输入法激活状态，返回是否切换成功。
-pub fn toggle_ime() -> bool {
-    stdout("fcitx5-remote", &["-t"]).is_some()
-        || stdout("ibus", &["engine"]).is_some()
-}
-
-/// 问输入法状态的上限。
-///
-/// `fcitx5-remote` / `ibus` 都要走 D-Bus，输入法进程卡住时它们会一直等。
-/// 状态栏每几秒采样一次，卡一次就是整条栏冻住，点击自然也没反应。
-const IME_TIMEOUT: Duration = Duration::from_secs(1);
-
-/// 跑一个命令并拿 stdout；命令不存在、失败或超时都返回 `None`。
-fn stdout(program: &str, args: &[&str]) -> Option<String> {
-    let mut command = Command::new(program);
-    command.args(args);
-    let output = yl_core::proc::output(&mut command, IME_TIMEOUT)?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).to_string())
 }
 
 /// 网络图标：有线通、无线通、离线三种状态都画出来。

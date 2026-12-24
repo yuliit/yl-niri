@@ -121,13 +121,21 @@ fn render_outputs(out: &mut String, input: &RenderInput<'_>) {
 /// 只改 `~/.config/icons/default/index.theme` 对 Wayland 客户端并不完全可靠。
 fn render_environment(out: &mut String, input: &RenderInput<'_>) {
     let cursor = &input.config.cursor;
-    if !cursor.is_custom() {
-        return;
-    }
-    let _ = writeln!(out, "// 光标主题对所有 Wayland 客户端生效。");
+    // 输入法这几项必须显式写：全局 `/etc/environment` 里留着 fcitx 的值时，
+    // GTK/Qt 会按旧值去找 fcitx 的输入模块，顺带经 D-Bus 把 fcitx 拉起来，
+    // 由它抢占输入法位置——yl-ime 随后被合成器告知「不可用」只能退出。
+    // niri 的 environment 块设的是会话自身的环境，所有子进程继承，覆盖面最大。
+    let _ = writeln!(out, "// 输入法走 Wayland 的 text-input 协议，交给 yl-ime。");
     let _ = writeln!(out, "environment {{");
-    let _ = writeln!(out, "    XCURSOR_THEME \"{}\"", cursor.theme);
-    let _ = writeln!(out, "    XCURSOR_SIZE \"{}\"", cursor.size);
+    let _ = writeln!(out, "    GTK_IM_MODULE \"wayland\"");
+    let _ = writeln!(out, "    QT_IM_MODULE \"wayland\"");
+    let _ = writeln!(out, "    SDL_IM_MODULE \"none\"");
+    let _ = writeln!(out, "    XMODIFIERS \"@im=none\"");
+    if cursor.is_custom() {
+        // 光标主题对所有 Wayland 客户端生效。
+        let _ = writeln!(out, "    XCURSOR_THEME \"{}\"", cursor.theme);
+        let _ = writeln!(out, "    XCURSOR_SIZE \"{}\"", cursor.size);
+    }
     let _ = writeln!(out, "}}");
     out.push('\n');
 }
@@ -368,7 +376,12 @@ fn render_startup(out: &mut String, input: &RenderInput<'_>) {
         out,
         "// 常驻组件由 niri 在会话启动时拉起，不依赖 systemd user unit 的图形会话时序。"
     );
+    // yl-ime 是可选插件：装了才拉起。它常驻一个进程，不需要输入法的人
+    // 没必要为此多跑一个后台服务。与状态栏图标模块无关——图标关了也得能打字。
     let mut binaries: Vec<&str> = vec!["yld"];
+    if cfg.plugins.ime {
+        binaries.push("yl-ime");
+    }
     if cfg.bar.backend == BarBackend::YlBar {
         binaries.push("yl-bar");
     }
@@ -384,6 +397,21 @@ fn render_startup(out: &mut String, input: &RenderInput<'_>) {
     // 文件里。
     let log_dir = "$HOME/.local/state/yl-niri/logs";
     for name in binaries {
+        // 输入法要常驻：候选窗、中英切换全在它进程里，退了就没法打字，所以外面
+        // 套一层重启循环，无论因何退出都自己回来。别的组件退出通常就是真该退出
+        // （被用户换掉、被卸载），重启反而碍事，仍旧一次 `exec` 了事。
+        // 循环里记退出前的存活时长：撑不过 3 秒说明起不来，歇久一点再试，
+        // 免得把日志刷满。开头那次 `pgrep` 防重复：niri 崩掉重来时旧输入法
+        // 可能还活着，这时不该再起第二个去抢输入法位置。
+        if name == "yl-ime" {
+            let _ = writeln!(
+                out,
+                "spawn-at-startup \"sh\" \"-lc\" \"mkdir -p {log_dir} && pgrep -x {name} >/dev/null && exit 0; \
+                 while :; do t0=$(date +%s); {name} 2>>{log_dir}/{name}.log; t1=$(date +%s); d=1; \
+                 [ $((t1-t0)) -lt 3 ] && d=3; sleep $d; done\""
+            );
+            continue;
+        }
         let _ = writeln!(
             out,
             "spawn-at-startup \"sh\" \"-lc\" \"mkdir -p {log_dir} && exec {name} 2>>{log_dir}/{name}.log\""
@@ -683,6 +711,26 @@ mod tests {
         assert!(kdl.contains("yl-bar.log"));
         assert!(kdl.contains("spawn-at-startup \"sh\" \"-lc\" \"mkdir -p"));
         assert!(kdl.contains("exec yl-notify 2>>"));
+    }
+
+    #[test]
+    fn input_method_is_supervised_at_startup() {
+        let kdl = render_default();
+        // 输入法不是一次 exec 就完事：外面套着重启循环，退了会自动回来。
+        assert!(!kdl.contains("exec yl-ime 2>>"));
+        assert!(kdl.contains("pgrep -x yl-ime"));
+        assert!(kdl.contains("while :; do"));
+        assert!(kdl.contains("yl-ime 2>>"));
+        assert!(kdl.contains("yl-ime.log"));
+    }
+
+    #[test]
+    fn session_uses_wayland_input_method() {
+        let kdl = render_default();
+        assert!(kdl.contains("GTK_IM_MODULE \"wayland\""));
+        assert!(kdl.contains("QT_IM_MODULE \"wayland\""));
+        assert!(kdl.contains("XMODIFIERS \"@im=none\""));
+        assert!(!kdl.contains("fcitx"));
     }
 
     #[test]

@@ -29,6 +29,8 @@ pub enum PageIcon {
     User,
     Settings,
     About,
+    /// 插件：拼图块，侧栏「插件」这一组用它。
+    Plugin,
 }
 
 /// 一行的控件类型。
@@ -285,6 +287,34 @@ pub fn nudge(kind: Kind, value: &Value, direction: i64) -> Value {
         _ => value.clone(),
     }
 }
+
+/// 天气城市选项：第一项是空串，表示「自动定位」——空串写回配置就是让
+/// `wttr.in` 按公网 IP 猜，和没设置过完全一样。
+///
+/// 后面的城市名直接用中文：`wttr.in` 认 UTF-8 路径，写「北京」比拼音更准。
+/// 这里只列常见城市，够不到的写在 `config.toml` 的 `[plugins] weather_city`
+/// 里也一样生效。
+pub const WEATHER_CITIES: &[&str] = &[
+    "", "北京", "上海", "广州", "深圳", "杭州", "南京", "苏州", "成都", "重庆",
+    "武汉", "西安", "天津",
+];
+
+/// 与 [`WEATHER_CITIES`] 一一对应的显示文案。空串那项不能显示成空白。
+pub const WEATHER_CITY_LABELS: &[&str] = &[
+    "自动定位",
+    "北京",
+    "上海",
+    "广州",
+    "深圳",
+    "杭州",
+    "南京",
+    "苏州",
+    "成都",
+    "重庆",
+    "武汉",
+    "西安",
+    "天津",
+];
 
 /// 所有页面。顺序即侧栏顺序。
 pub static PAGES: &[Page] = &[
@@ -630,29 +660,6 @@ pub static PAGES: &[Page] = &[
                 label: "显示天气",
                 hint: "在时间右侧显示天气图标与气温，需要联网",
                 kind: Kind::Toggle,
-            },
-            // 下面两行读的是同一个 `bar.dock`：开关只管「开 / 关」，
-            // 方式负责在开着的时候区分常驻与自动隐藏。改任意一行，
-            // `refresh` 都会把同一个键的最新值同步给另一行。
-            Row {
-                section: "bar",
-                key: "dock",
-                label: "显示任务栏",
-                hint: "关闭后 Dock 立刻退出，下次登录也不再启动",
-                kind: Kind::Switch {
-                    on: "always",
-                    off: "hidden",
-                },
-            },
-            Row {
-                section: "bar",
-                key: "dock",
-                label: "停靠方式",
-                hint: "常驻会预留一条工作区，自动隐藏滑到底边才出现",
-                kind: Kind::Choice {
-                    options: &["always", "autohide", "hidden"],
-                    labels: &["常驻", "自动隐藏", "隐藏"],
-                },
             },
         ],
     },
@@ -1262,6 +1269,66 @@ pub static PAGES: &[Page] = &[
             },
         ],
     },
+    Page {
+        id: "plugins",
+        title: "插件",
+        icon: PageIcon::Plugin,
+        hint: "可选能力的安装与卸载",
+        // 插件都是本仓库自带的可选组件，装 / 卸就是把开关拨过去：关掉的
+        // 插件不再随会话启动，也不再发任何网络请求。开关大多落在 `[plugins]`
+        // 段，只有停靠栏沿用 `[bar] dock`——它还要同时表达「常驻 / 自动隐藏」。
+        rows: &[
+            Row {
+                section: "plugins",
+                key: "ime",
+                label: "输入法",
+                hint: "yl-ime：中英文输入与候选窗，关闭后不再随会话启动",
+                kind: Kind::Toggle,
+            },
+            // 下面两行读的是同一个 `bar.dock`：开关只管「装 / 卸」，
+            // 方式负责在装着的时候区分常驻与自动隐藏。改任意一行，
+            // `refresh` 都会把同一个键的最新值同步给另一行。
+            // 停靠栏是有独立进程的可选组件，所以开关归插件页；键仍留在
+            // `[bar]` 段，改配置的人不用去记两个位置。
+            Row {
+                section: "bar",
+                key: "dock",
+                label: "停靠栏",
+                hint: "yl-dock：屏幕底边的任务栏，关闭后立刻退出、下次登录也不再启动",
+                kind: Kind::Switch {
+                    on: "always",
+                    off: "hidden",
+                },
+            },
+            Row {
+                section: "bar",
+                key: "dock",
+                label: "停靠方式",
+                hint: "常驻会预留一条工作区，自动隐藏滑到底边才出现",
+                kind: Kind::Choice {
+                    options: &["always", "autohide", "hidden"],
+                    labels: &["常驻", "自动隐藏", "隐藏"],
+                },
+            },
+            Row {
+                section: "plugins",
+                key: "weather",
+                label: "天气",
+                hint: "状态栏的天气图标与气温，需要联网拉取",
+                kind: Kind::Toggle,
+            },
+            Row {
+                section: "plugins",
+                key: "weather_city",
+                label: "天气城市",
+                hint: "自动定位按公网 IP 猜城市，也可以指定具体城市",
+                kind: Kind::Choice {
+                    options: WEATHER_CITIES,
+                    labels: WEATHER_CITY_LABELS,
+                },
+            },
+        ],
+    },
 ];
 
 /// 侧栏的一级分组：组名 + 组内页面的 id。
@@ -1269,10 +1336,12 @@ pub static PAGES: &[Page] = &[
 /// 侧栏按一级 / 二级两层排布：一级是可折叠的分组头，二级是组内的页项。
 /// 组内记 id 而不是下标，页面顺序调整时分组仍然指向正确的页。
 ///
-/// 四组依次是：个性化（外观 / 壁纸 / 布局 / 显示）、状态栏周边
-/// （状态栏 / 输入 / 通知）、系统与硬件（动效 / 夜间 / 空闲 / 电源 / 快捷键）、
-/// 应用与账户（终端 / 文件管理器 / 应用 / 设置）。账户页不进侧栏，入口是
-/// 侧栏顶部的头像。
+/// 五组依次是：个性化（外观 / 壁纸 / 布局 / 显示）、状态栏（状态栏 / 通知）、
+/// 系统与硬件（输入 / 动效 / 夜间 / 空闲 / 电源 / 快捷键）、应用
+/// （终端 / 文件管理器 / 应用 / 设置）、插件（输入法 / 停靠栏 / 天气这些
+/// 有独立进程的可选能力）。
+/// 账户页不进侧栏，入口是侧栏顶部的头像——所以这里不再留「应用与账户」
+/// 这种名不副实的组名：组里根本没有账户页。
 pub struct NavGroup {
     pub title: &'static str,
     /// 一级标题的图标，跟二级页项一样按枚举取字形。
@@ -1287,19 +1356,26 @@ pub static NAV_GROUPS: &[NavGroup] = &[
         pages: &["appearance", "wallpaper", "layout", "display"],
     },
     NavGroup {
-        title: "状态栏周边",
+        title: "状态栏",
         icon: PageIcon::Bar,
-        pages: &["bar", "input", "notify"],
+        pages: &["bar", "notify"],
     },
     NavGroup {
+        // 输入是「按一下键盘多久重复一次」，属于硬件行为而不是状态栏样式，
+        // 归到这里比塞在状态栏组里更说得通。
         title: "系统与硬件",
         icon: PageIcon::Hardware,
-        pages: &["motion", "night", "idle", "power", "keys"],
+        pages: &["input", "motion", "night", "idle", "power", "keys"],
     },
     NavGroup {
-        title: "应用与账户",
+        title: "应用",
         icon: PageIcon::Apps,
         pages: &["term", "files", "apps", "settings"],
+    },
+    NavGroup {
+        title: "插件",
+        icon: PageIcon::Plugin,
+        pages: &["plugins"],
     },
 ];
 
@@ -1767,15 +1843,22 @@ clock_seconds = false
     }
 
     #[test]
-    fn bar_page_pairs_dock_switch_with_mode_choice() {
-        let page = &PAGES[page_index("bar").expect("状态栏页必须存在")];
+    fn plugins_page_pairs_dock_switch_with_mode_choice() {
+        // 停靠栏是有独立进程的可选组件，开关归插件页；状态栏页只留显示相关的项。
+        let page = &PAGES[page_index("plugins").expect("插件页必须存在")];
         let mut rows = page.rows.iter().filter(|row| row.key == "dock");
-        let switch = rows.next().expect("要有任务栏开关");
+        let switch = rows.next().expect("要有停靠栏开关");
         assert!(matches!(switch.kind, Kind::Switch { .. }));
         let mode = rows.next().expect("要有停靠方式");
         assert!(matches!(mode.kind, Kind::Choice { .. }));
         // 两行读的是同一个键，多一行就说明有重复定义。
         assert!(rows.next().is_none(), "同一个 dock 键只应有两行");
+
+        let bar = &PAGES[page_index("bar").expect("状态栏页必须存在")];
+        assert!(
+            !bar.rows.iter().any(|row| row.key == "dock"),
+            "停靠栏已经搬到插件页，状态栏页不该再留一份"
+        );
     }
 
     #[test]

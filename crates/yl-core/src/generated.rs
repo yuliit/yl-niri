@@ -98,6 +98,10 @@ pub struct BarFile {
     /// 时钟右侧是否显示天气。老派生文件里没有这一项，缺省按开启处理。
     #[serde(default = "yes")]
     pub weather: bool,
+    /// 天气城市：空串表示按公网 IP 自动定位。老派生文件里没有这一项，
+    /// 缺省按自动定位处理。
+    #[serde(default)]
+    pub weather_city: String,
     pub modules: BarModules,
     pub colors: BarColors,
 }

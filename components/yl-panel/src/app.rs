@@ -10,11 +10,12 @@ use yl_ipc::transport::{dismiss, Listener};
 use yl_ipc::{Anchor, Component, ComponentRequest, Request, Response};
 use yl_ui::{
     caret_lit, hit, load_bar, text_engine_for, DrawerTransition, FeedbackSet,
-    Frame, FrameUpload, Material, MotionSpec, Shape, TextEngine, Tokens,
+    Frame, FrameUpload, Material, MotionSpec, Rect, Shape, TextEngine, Tokens,
     ValueSet,
 };
 use yl_wayland::{
     App, Event, InputEvent, Keyboard, LayerOptions, PointerButton, SurfaceId,
+    TextInputEvent,
 };
 
 use crate::desktop::AppEntry;
@@ -24,6 +25,7 @@ use crate::view::{
     AudioState, IpMode, NetEdit, NetField, NetStage, Panel, View, WifiEdit,
     START_COLS,
 };
+use yl_app::{apply, cursor_rect, Change, TextBinding};
 
 /// 可见时的唤醒间隔：键盘事件会主动唤醒，这个值只用来兜底。
 const TICK_VISIBLE_MS: u32 = 200;
@@ -125,6 +127,10 @@ struct PanelApp {
     audio_task: Option<AudioTask>,
     /// 正在后台向 `yld` 取状态快照；`None` 表示没有请求在跑。
     status_task: Option<StatusTask>,
+    /// 与合成器的文本输入绑定：面板上有搜索框时向输入法申请文本输入。
+    text: TextBinding,
+    /// 上一帧画出的搜索框光标位置；`None` 表示当前视图没有输入框。
+    cursor: Option<Rect>,
 }
 
 /// 一次后台执行的 WiFi 连接。
@@ -274,6 +280,8 @@ impl PanelApp {
             net_task: None,
             audio_task: None,
             status_task: None,
+            text: TextBinding::default(),
+            cursor: None,
         }
     }
 
@@ -350,7 +358,16 @@ impl PanelApp {
         self.drag_audio = None;
         self.rows.clear();
         self.tiles.clear();
-        trace(format!("呼出 {} 视图", self.panel.view.name()));
+        // 启动器默认铺全部应用，命中数跟着一起打出来，排查「打开是空的」
+        // 时一眼就能看出是没扫到应用还是过滤把它们都筛掉了。
+        match self.panel.view {
+            View::Launcher => trace(format!(
+                "呼出启动器（命中 {} 项，查询 {:?}）",
+                self.panel.hits.len(),
+                self.panel.launcher.query.text()
+            )),
+            view => trace(format!("呼出 {} 视图", view.name())),
+        }
     }
 
     /// 收起面板：启动退场动画，表面等这一路跑完再销毁。
@@ -428,6 +445,46 @@ impl PanelApp {
         }
         self.panel.caret_on = lit;
         true
+    }
+
+    /// 输入法下发的一批结果：落到当前视图的搜索框里。
+    ///
+    /// 预编辑只影响画面，正文变化才要重算结果集——拼写途中每按一个键就把
+    /// 选中项弹回第一行，用户会以为方向键失灵。
+    fn on_text_input(&mut self, event: &TextInputEvent) -> bool {
+        let change = match self.panel.view {
+            View::Launcher => apply(&mut self.panel.launcher.query, event),
+            View::Clipboard => apply(&mut self.panel.clipboard.query, event),
+            View::Start => apply(&mut self.panel.start.query, event),
+            _ => Change::None,
+        };
+        match change {
+            Change::None => false,
+            Change::Preedit => true,
+            Change::Text => {
+                match self.panel.view {
+                    View::Launcher => {
+                        self.panel.launcher.selected = 0;
+                        self.panel.launcher.scroll = 0.0;
+                        self.panel.refilter(&self.entries);
+                    }
+                    View::Clipboard => {
+                        self.panel.clipboard.selected = 0;
+                        self.panel.clipboard.offset = 0;
+                        self.panel.clipboard.refilter();
+                    }
+                    View::Start => {
+                        self.panel.start.selected = 0;
+                        self.panel.start.scroll = 0.0;
+                        self.panel.refilter_start(&self.entries);
+                    }
+                    _ => {}
+                }
+                // 结果集换了，指针底下的那一行已经不是原来那条。
+                self.hover_row = None;
+                true
+            }
+        }
     }
 
     /// 开始菜单底栏电源键占用的行槽位下标，与绘制层算出的位置一致。
@@ -2091,6 +2148,8 @@ fn main_loop() -> Result<(), String> {
                     trace("表面被合成器关闭");
                     surface = None;
                     park_engine(&mut engine, &mut frame);
+                    // 表面没了，绑定跟着作废：合成器那边已经一起销毁，不必再发解绑。
+                    state.text.forget();
                     // 表面没了就必须同步收起状态。否则 `visible` 还留着 true，
                     // 下一次点同一入口会命中「再点一次就收起」分支：用户点一下
                     // 什么都没出现（因为表面本来就不存在），看起来就是点不开。
@@ -2130,6 +2189,19 @@ fn main_loop() -> Result<(), String> {
                     } else {
                         trace(format!(
                             "忽略按键：code={code}，按下={pressed}，自动重复或卡键"
+                        ));
+                    }
+                }
+                // 输入法结果：只有可见时才该落到搜索框上，退场期间按 Esc 之类
+                // 触发的上屏不该改写一个正在消失的面板。
+                Event::TextInput { id, event } if Some(*id) == surface => {
+                    trace(format!("输入法事件 {event:?}"));
+                    if state.visible {
+                        dirty |= state.on_text_input(event);
+                        trace(format!(
+                            "搜索词={:?} 光标={}",
+                            state.panel.launcher.query.text(),
+                            state.panel.launcher.query.caret()
                         ));
                     }
                 }
@@ -2237,7 +2309,7 @@ fn main_loop() -> Result<(), String> {
         if !dirty && !animating {
             continue;
         }
-        paint::draw(
+        state.cursor = paint::draw(
             frame,
             &state.bar,
             &state.panel,
@@ -2252,6 +2324,17 @@ fn main_loop() -> Result<(), String> {
         let Some(id) = surface else {
             continue;
         };
+        // 搜索框在就向合成器申请文本输入，收起来就解绑：不解绑的话输入法
+        // 会以为用户还在打字，候选窗一直挂在屏幕上。
+        let cursor = match (state.visible, state.focused) {
+            (true, true) => state.cursor.map(cursor_rect),
+            _ => None,
+        };
+        trace(format!(
+            "文本输入绑定：光标={cursor:?}，协议可用={}，表面={id:?}",
+            app.supports_text_input()
+        ));
+        state.text.bind(&mut app, id, cursor);
         let width = frame.canvas.width();
         let height = frame.canvas.height();
         // 脏区为空说明这一帧与上一帧完全一致：不提交，合成器那边什么都不做。

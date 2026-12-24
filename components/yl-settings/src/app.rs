@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
 
-use yl_app::{Spec, WindowState};
+use yl_app::{apply, cursor_rect, Change, Spec, WindowState};
 use yl_core::config::DockMode;
 use yl_core::desktop::AppEntry;
 use yl_core::keymap::{self, NamedKey};
@@ -16,14 +16,15 @@ use yl_core::paths;
 use yl_core::wallgen;
 use yl_ipc::transport::{self, Listener};
 use yl_ipc::{Component, ComponentRequest, Request, Response};
+use yl_ui::field::Field;
 use yl_ui::pace;
 use yl_ui::paint::Canvas;
 use yl_ui::{
     caret_lit, caret_remaining, load_config, palette_from, DrawerTransition,
-    FeedbackSet, Material, MotionSpec, Shape, Slide, SpringSet, TextEngine,
-    Tokens, TypeScale,
+    FeedbackSet, MotionSpec, Rect, Shape, Slide, SpringSet, TextEngine, Tokens,
+    TypeRole, TypeScale,
 };
-use yl_wayland::PointerButton;
+use yl_wayland::{CursorRect, PointerButton, TextInputEvent};
 
 use crate::account::Account;
 use crate::layout::{self, Layout};
@@ -94,8 +95,10 @@ struct SettingsApp {
     /// 指针是否停在导航栏上，决定滚轮滚导航还是滚内容。
     pointer_sidebar: bool,
     /// 侧栏搜索框里的文字与聚焦状态。
-    search: String,
+    search: Field,
     focus_search: bool,
+    /// 上一帧画出的搜索框光标位置：输入法要拿它贴住正在拼写的字。
+    search_caret: Option<Rect>,
     /// 搜索框光标：锚点定相位，`caret_on` 是这一帧的相位快照。
     ///
     /// 相位由「距锚点多久」直接算，不靠每帧累加：等待间隔被空闲上限截断
@@ -198,8 +201,9 @@ impl SettingsApp {
             scroll: 0.0,
             nav_scroll: 0.0,
             pointer_sidebar: false,
-            search: String::new(),
+            search: Field::new(),
             focus_search: false,
+            search_caret: None,
             caret_anchor: Instant::now(),
             caret_on: true,
             nav: model::nav_entries(&vec![true; model::NAV_GROUPS.len()]),
@@ -838,7 +842,7 @@ impl SettingsApp {
         // 搜索框聚焦时，可打印字符先进搜索词，其余按键按搜索框语义处理。
         if self.focus_search {
             if let Some(ch) = keymap::text(code, self.shift) {
-                self.search.push(ch);
+                self.search.insert_char(ch);
                 self.rebuild_nav();
                 self.snap_nav_pill();
                 self.restart_caret();
@@ -857,7 +861,7 @@ impl SettingsApp {
                     true
                 }
                 Some(NamedKey::Backspace) => {
-                    self.search.pop();
+                    self.search.backspace();
                     self.rebuild_nav();
                     self.snap_nav_pill();
                     self.restart_caret();
@@ -2135,6 +2139,40 @@ impl WindowState for SettingsApp {
     fn paint(&mut self, canvas: &mut Canvas, text: &mut TextEngine) {
         let scene = self.scene();
         paint::draw(canvas, text, &scene);
+        // 光标位置只有绘制时才知道（要量字宽），这里顺手记下来，输入法绑定
+        // 每帧读它去贴候选窗。
+        let caret = match self.focus_search {
+            true => Some(self.search.caret_rect(
+                text,
+                paint::search_text_rect(scene.layout.search),
+                self.scale.role(TypeRole::Body),
+            )),
+            false => None,
+        };
+        self.search_caret = caret;
+    }
+
+    fn text_cursor(&self) -> Option<CursorRect> {
+        self.search_caret.map(cursor_rect)
+    }
+
+    /// 输入法下发的一批结果：只落进侧栏搜索框，其余输入框（对话框里的
+    /// 文件名、密码）不走输入法，各有各的按键处理。
+    fn on_text_input(&mut self, event: &TextInputEvent) -> bool {
+        if !self.focus_search {
+            return false;
+        }
+        match apply(&mut self.search, event) {
+            Change::None => false,
+            // 预编辑只影响画面，命中项不该跟着重排。
+            Change::Preedit => true,
+            Change::Text => {
+                self.rebuild_nav();
+                self.snap_nav_pill();
+                self.restart_caret();
+                true
+            }
+        }
     }
 }
 

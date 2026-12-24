@@ -7,6 +7,7 @@
 
 use yl_core::civil::YearMonth;
 use yl_core::generated::BarFile;
+use yl_ui::field::Field;
 use yl_ui::geom::Rect;
 use yl_ui::{
     hit, icon, radius_all, widget, Canvas, Color, DrawerTransition,
@@ -30,6 +31,9 @@ use crate::view::{
 ///
 /// `drawer` 只决定整块内容怎么落到表面里：抽屉的位移由它给出，几何本身
 /// 一个像素都不改，因此动画期间的命中测试照旧成立。
+///
+/// 返回这一帧输入框光标的位置；没有输入框在编辑时为 `None`。主循环把它交给
+/// 输入法，候选窗就贴着正在拼写的字弹出来。
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
     frame: &mut Frame,
@@ -42,11 +46,13 @@ pub fn draw(
     tile_active: &[f32],
     notice: Option<&str>,
     drawer: &DrawerTransition,
-) {
+) -> Option<Rect> {
     // 行程取整个表面高度：收起时内容刚好整体退到表面上边界之外，被表面
     // 自然裁掉，一个像素都不剩。不能用内容高度，否则阴影那圈还会露在外面。
     let travel = layout::height(panel) as f32;
-    frame.drawer((0.0, drawer.offset(travel)), |canvas, text, tokens| {
+    let offset = (0.0, drawer.offset(travel));
+    let mut cursor = None;
+    frame.drawer(offset, |canvas, text, tokens| {
         draw_content(
             canvas,
             text,
@@ -59,8 +65,11 @@ pub fn draw(
             tiles,
             tile_active,
             notice,
+            &mut cursor,
         )
     });
+    // 抽屉滑动期间内容整体位移，光标要跟着走，否则候选窗会脱开正在拼写的字。
+    cursor.map(|rect| Rect::new(rect.x, rect.y + offset.1, rect.w, rect.h))
 }
 
 /// 面板内容本体：画进给定的画布，坐标一律按终态算。
@@ -77,6 +86,7 @@ fn draw_content(
     tiles: &FeedbackSet,
     tile_active: &[f32],
     notice: Option<&str>,
+    cursor: &mut Option<Rect>,
 ) {
     canvas.clear(Color::TRANSPARENT);
 
@@ -102,7 +112,7 @@ fn draw_content(
 
     match panel.view {
         View::Launcher => draw_launcher(
-            canvas, text, tokens, shape, scale, panel, entries, rows,
+            canvas, text, tokens, shape, scale, panel, entries, rows, cursor,
         ),
         View::Calendar => {
             draw_calendar(canvas, text, tokens, shape, scale, panel, rows)
@@ -133,9 +143,9 @@ fn draw_content(
                 notice,
             ),
         },
-        View::Clipboard => {
-            draw_clipboard(canvas, text, tokens, shape, scale, panel, rows)
-        }
+        View::Clipboard => draw_clipboard(
+            canvas, text, tokens, shape, scale, panel, rows, cursor,
+        ),
         View::Audio => draw_audio(
             canvas,
             text,
@@ -152,6 +162,7 @@ fn draw_content(
         ),
         View::Start => draw_start(
             canvas, text, tokens, shape, scale, panel, entries, rows, tiles,
+            cursor,
         ),
     }
 }
@@ -168,8 +179,9 @@ fn draw_launcher(
     panel: &Panel,
     entries: &[AppEntry],
     rows: &FeedbackSet,
+    cursor: &mut Option<Rect>,
 ) {
-    draw_search(
+    *cursor = Some(draw_search(
         canvas,
         text,
         tokens,
@@ -179,15 +191,15 @@ fn draw_launcher(
         &panel.launcher.query,
         "",
         panel.caret_on,
-    );
+    ));
 
     let row_rects =
         layout::result_rows(panel.hits.len(), panel.launcher.scroll);
     if row_rects.is_empty() {
-        // 还没输入时不是「没找到」，而是「等你输入」：启动器不铺全量清单，
-        // 这里要把两种空态区分开，否则一呼出就是一句「没有匹配的应用」。
-        let (title, hint) = match panel.launcher.query.is_empty() {
-            true => ("输入关键词搜索应用", "例如：终端、文件、音乐"),
+        // 空查询现在也会铺全部应用，走到这里只剩两种情况：一个应用都没装，
+        // 或者查询没有命中。前者不该说「换个关键词」，那是误导。
+        let (title, hint) = match entries.is_empty() {
+            true => ("没有可用的应用", "检查 /usr/share/applications"),
             false => ("没有匹配的应用", "换个关键词再试试"),
         };
         draw_empty(canvas, text, tokens, shape, scale, title, hint);
@@ -224,14 +236,14 @@ fn draw_launcher(
     canvas.set_clip(None);
     draw_list_scroll(canvas, tokens, panel.hits.len(), panel.launcher.scroll);
 
-    // 还没输入时提示的是「先打字」而不是「回车打开」：空查询没有结果，
-    // 写成「打开」只会让人以为回车坏了。
-    let hints: &[(&str, &str)] = match panel.launcher.query.is_empty() {
+    // 空查询也铺着全部应用，所以提示始终是「怎么选、怎么开」；只有一条结果
+    // 都没有时才换成「先输入」，否则会让人以为回车坏了。
+    let hints: &[(&str, &str)] = match panel.hits.is_empty() {
         true => &[("输入", "搜索应用"), ("Esc", "关闭")],
         false => &[("↑↓", "选择"), ("Enter", "打开"), ("Esc", "关闭")],
     };
-    // 空查询时没有结果可数，右下角留白比「共 0 项」更像话。
-    let trailing = match panel.launcher.query.is_empty() {
+    // 一条结果都没有时没有东西可数，右下角留白比「共 0 项」更像话。
+    let trailing = match panel.hits.is_empty() {
         true => String::new(),
         false => format!("共 {} 项", panel.hits.len()),
     };
@@ -433,6 +445,9 @@ fn draw_empty_in(
 /// 启动器不画占位文案：框里常驻一个光标已经足够说明「这里能输入」。开始菜单
 /// 不一样——它是从「看看装了些什么」开始的，空框里必须写明这里能搜，否则
 /// 用户只会当成一块标题栏。
+///
+/// 正文、预编辑与光标都由 [`Field`] 画，这里只摆位置；返回光标矩形，输入法
+/// 拿它定位候选窗，主循环再转给合成器。
 #[allow(clippy::too_many_arguments)]
 fn draw_search(
     canvas: &mut Canvas,
@@ -441,32 +456,31 @@ fn draw_search(
     _shape: Shape,
     scale: TypeScale,
     rect: Rect,
-    query: &str,
+    field: &Field,
     placeholder: &str,
     caret_on: bool,
-) {
+) -> Rect {
     // 搜索框是面板里唯一的主操作，走 M3 search bar 的填充容器，靠色调差
     // 浮在面板之上，聚焦时叠一层主色状态层。圆角固定走控件层的统一圆角，
     // 与设置、文件管理器的搜索框同一档，整桌面的输入框才是一套。
-    let field = widget::search_field(canvas, rect, tokens, true);
+    let outer = widget::search_field(canvas, rect, tokens, true);
 
     // 放大镜固定贴左边，文字从图标右侧起排
-    let glyph = Rect::new(field.x + 2.0, rect.center_y() - 11.0, 22.0, 22.0);
+    let glyph = Rect::new(outer.x + 2.0, rect.center_y() - 11.0, 22.0, 22.0);
     icon::search(canvas, glyph, tokens.on_surface_variant.with_alpha(0.8));
     let text_x = glyph.right() + 12.0;
     let inner =
-        Rect::new(text_x, field.y, (field.right() - text_x).max(0.0), field.h);
+        Rect::new(text_x, outer.y, (outer.right() - text_x).max(0.0), outer.h);
     // 输入框内容与文件管理器、设置页的搜索框同属一个角色：正文一档。
     let size = scale.role(TypeRole::Body);
-    let baseline =
-        inner.y + (inner.h + text.ascent(size) - text.descent(size)) * 0.5;
-    let used =
-        text.draw(canvas, query, inner.x, baseline, size, tokens.on_surface);
 
     // 占位文案排在光标之后：两者叠在一起时，先画字再画光标，光标压住
-    // 首字的一角会显得脏。
-    if query.is_empty() && !placeholder.is_empty() {
-        let x = inner.x + used + 4.0;
+    // 首字的一角会显得脏。空框的光标固定在起点，提示语从这里往右让一点。
+    // 拼写期间不算空框：预编辑串正排在光标处，占位文案再画一遍就会和拼音
+    // 糊在一起。
+    let caret = field.caret_rect(text, inner, size);
+    if field.is_empty() && !field.composing() && !placeholder.is_empty() {
+        let x = caret.x + 4.0;
         text.draw_ellipsized(
             canvas,
             placeholder,
@@ -476,21 +490,13 @@ fn draw_search(
         );
     }
 
-    // 空查询时光标停在起点，闪烁由主循环按时间驱动。
-    if caret_on {
-        let caret = Rect::new(
-            inner.x + used + 1.0,
-            inner.y + 12.0,
-            2.0,
-            inner.h - 24.0,
-        );
-        canvas.fill_rounded_rect(caret, radius_all(1.0), tokens.primary);
-    }
+    field.draw(canvas, text, inner, size, tokens, caret_on)
 }
 
 /// 剪贴板视图：搜索框 + 历史条目列表 + 底部提示。
 ///
 /// 条目可能多行，这里只取首行并标记还有后续内容，保证每行高度固定。
+#[allow(clippy::too_many_arguments)]
 fn draw_clipboard(
     canvas: &mut Canvas,
     text: &mut TextEngine,
@@ -499,9 +505,10 @@ fn draw_clipboard(
     scale: TypeScale,
     panel: &Panel,
     rows: &FeedbackSet,
+    cursor: &mut Option<Rect>,
 ) {
     let clipboard = &panel.clipboard;
-    draw_search(
+    *cursor = Some(draw_search(
         canvas,
         text,
         tokens,
@@ -511,7 +518,7 @@ fn draw_clipboard(
         &clipboard.query,
         "",
         panel.caret_on,
-    );
+    ));
 
     let row_rects =
         layout::result_rows(clipboard.hits.len(), clipboard.offset as f32);
@@ -784,9 +791,10 @@ fn draw_start(
     entries: &[AppEntry],
     rows: &FeedbackSet,
     tiles: &FeedbackSet,
+    cursor: &mut Option<Rect>,
 ) {
     let start = &panel.start;
-    draw_search(
+    *cursor = Some(draw_search(
         canvas,
         text,
         tokens,
@@ -796,7 +804,7 @@ fn draw_start(
         &start.query,
         "搜索应用",
         panel.caret_on,
-    );
+    ));
 
     match (start.power_menu, start.searching()) {
         (true, _) => {

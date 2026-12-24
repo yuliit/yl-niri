@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use yl_app::{Spec, WindowState};
+use yl_app::{apply, cursor_rect, Change, Spec, WindowState};
 use yl_core::config::{FileSort, FilesView};
 use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
@@ -16,11 +16,10 @@ use yl_core::proc::{reap, sibling_or_which as sibling};
 use yl_ipc::Component;
 use yl_ui::pace;
 use yl_ui::{
-    caret_lit, caret_remaining, load_config, palette_from, Canvas,
-    DrawerTransition, FeedbackSet, Material, MotionSpec, Rect, Shape, Slide,
-    TextEngine, Tokens, TypeScale,
+    caret_lit, caret_remaining, load_config, Canvas, DrawerTransition,
+    FeedbackSet, MotionSpec, Rect, Shape, Slide, TextEngine, Tokens, TypeScale,
 };
-use yl_wayland::PointerButton;
+use yl_wayland::{CursorRect, PointerButton, TextInputEvent};
 
 use crate::entry::EntryKind;
 use crate::layout::{self, Place};
@@ -202,6 +201,8 @@ struct FilesApp {
     active_tab: usize,
     /// 上一帧画出的标签矩形，事件层用它做命中测试。
     tab_rects: Vec<Rect>,
+    /// 上一帧画出的搜索框光标位置：输入法拿它贴候选窗。
+    search_caret: Option<Rect>,
     hover_crumb: Option<usize>,
     press_crumb: Option<usize>,
     hover_column: Option<layout::Column>,
@@ -301,6 +302,7 @@ impl FilesApp {
             tabs,
             active_tab: 0,
             tab_rects: Vec::new(),
+            search_caret: None,
             hover_crumb: None,
             press_crumb: None,
             hover_column: None,
@@ -616,7 +618,7 @@ impl FilesApp {
         if self.focus_search {
             if let Some(ch) = keymap::text(code, self.shift) {
                 let mut filter = self.nav.filter.clone();
-                filter.push(ch);
+                filter.insert_char(ch);
                 self.nav.set_filter(filter);
                 self.restart_caret();
                 return true;
@@ -626,14 +628,14 @@ impl FilesApp {
                     if self.nav.filter.is_empty() {
                         self.focus_search = false;
                     } else {
-                        self.nav.set_filter(String::new());
+                        self.nav.set_filter("");
                         self.restart_caret();
                     }
                     return true;
                 }
                 Some(NamedKey::Backspace) => {
                     let mut filter = self.nav.filter.clone();
-                    filter.pop();
+                    filter.backspace();
                     self.nav.set_filter(filter);
                     self.restart_caret();
                     return true;
@@ -649,7 +651,7 @@ impl FilesApp {
         match keymap::named(code) {
             Some(NamedKey::Escape) => {
                 if !self.nav.filter.is_empty() {
-                    self.nav.set_filter(String::new());
+                    self.nav.set_filter("");
                 } else {
                     self.nav.go_up();
                 }
@@ -2155,6 +2157,31 @@ impl WindowState for FilesApp {
         };
         self.crumbs = geometry.crumbs;
         self.tab_rects = geometry.tabs;
+        self.search_caret = geometry.caret;
+    }
+
+    fn text_cursor(&self) -> Option<CursorRect> {
+        self.search_caret.map(cursor_rect)
+    }
+
+    /// 输入法下发的一批结果：只落进搜索框，重命名等对话框的输入各有按键处理。
+    fn on_text_input(&mut self, event: &TextInputEvent) -> bool {
+        if !self.focus_search {
+            return false;
+        }
+        match apply(&mut self.nav.filter, event) {
+            Change::None => false,
+            // 预编辑只改画面，命中项不该跟着重排。
+            Change::Preedit => true,
+            Change::Text => {
+                // 与按键输入一致：过滤词一变，光标回到首行、列表从顶部开始。
+                self.nav.cursor = 0;
+                self.nav.scroll = 0.0;
+                self.nav.clamp_cursor();
+                self.restart_caret();
+                true
+            }
+        }
     }
 }
 
@@ -2261,6 +2288,7 @@ fn copy_text(text: &str) -> bool {
 mod tests {
     use super::*;
     use crate::layout::PlaceKind;
+    use yl_ui::palette_from;
 
     /// 跑够帧数把抽屉推到底：菜单开合是动画，测试里得手动推进时间，
     /// 不然刚点开的那一帧菜单还收在按钮后面。
@@ -2329,6 +2357,7 @@ mod tests {
             tabs,
             active_tab: 0,
             tab_rects: Vec::new(),
+            search_caret: None,
             hover_crumb: None,
             press_crumb: None,
             hover_column: None,

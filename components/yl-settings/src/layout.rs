@@ -1010,8 +1010,15 @@ mod tests {
     #[test]
     fn grouped_nav_inserts_gaps_between_groups() {
         let layout = compute(940.0, 660.0, false, 0);
-        // 只展开第一组：它是分组头 + 4 个页项，其余三组各只有一个分组头。
-        let mut expanded = vec![false; crate::model::NAV_GROUPS.len()];
+        // 只展开第一组：它是分组头 + 组内页项，其余各组只留一个分组头。
+        // 下标都按分组当前的实际页数算，别写死数字——组里加一页这个测试
+        // 就该自动跟着挪，而不是靠人手改常量。
+        let groups = crate::model::NAV_GROUPS;
+        let len0 = crate::model::group_pages(&groups[0]).len();
+        let head0 = 0;
+        let head1 = 1 + len0;
+        let head2 = head1 + 1 + crate::model::group_pages(&groups[1]).len();
+        let mut expanded = vec![false; groups.len()];
         expanded[0] = true;
         let entries = crate::model::nav_entries(&expanded);
         let geom = nav_geom(&layout, &entries, 0.0);
@@ -1024,28 +1031,32 @@ mod tests {
         );
         // 组内首尾相接，只有换组时多留一段空白。
         assert_eq!(
-            geom.rows[1].y,
-            geom.rows[0].bottom() + NAV_ITEM_GAP,
+            geom.rows[head0 + 1].y,
+            geom.rows[head0].bottom() + NAV_ITEM_GAP,
             "分组头与组内页项要贴着"
         );
         assert_eq!(
-            geom.rows[5].y,
-            geom.rows[4].bottom() + NAV_GROUP_GAP,
+            geom.rows[head1].y,
+            geom.rows[len0].bottom() + NAV_GROUP_GAP,
             "换组时要多留一段空白"
         );
         // 收起的分组行高为 0，不会在列里留下任何空隙。
-        assert_eq!(geom.rows[6].h, 0.0, "收起组的页项高度必须为 0");
         assert_eq!(
-            geom.rows[9].y,
-            geom.rows[5].bottom() + NAV_GROUP_GAP,
+            geom.rows[head1 + 1].h,
+            0.0,
+            "收起组的页项高度必须为 0"
+        );
+        assert_eq!(
+            geom.rows[head2].y,
+            geom.rows[head1].bottom() + NAV_GROUP_GAP,
             "收起组之后下一组仍然只隔一段组间距"
         );
         // 组内首尾行决定圆角大小：首行上边、末行下边用大圆角。
-        assert_eq!(nav_group_edges(&entries, 0), (true, false));
-        assert_eq!(nav_group_edges(&entries, 1), (false, false));
-        assert_eq!(nav_group_edges(&entries, 4), (false, true));
+        assert_eq!(nav_group_edges(&entries, head0), (true, false));
+        assert_eq!(nav_group_edges(&entries, head0 + 1), (false, false));
+        assert_eq!(nav_group_edges(&entries, len0), (false, true));
         // 收起的分组只剩分组头，它既是首行也是末行，四角都该是大的。
-        assert_eq!(nav_group_edges(&entries, 5), (true, true));
+        assert_eq!(nav_group_edges(&entries, head1), (true, true));
     }
 
     #[test]

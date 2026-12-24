@@ -21,6 +21,7 @@
 
 mod clock;
 mod flyout;
+mod ime;
 mod layout;
 mod paint;
 mod power;

@@ -11,15 +11,16 @@
 use std::process::ExitCode;
 use std::time::Instant;
 
-use yl_app::{Spec, WindowState};
+use yl_app::{apply, cursor_rect, Change, Spec, WindowState};
 use yl_core::keymap::{self, NamedKey};
 use yl_ipc::Component;
+use yl_ui::field::Field;
 use yl_ui::pace;
 use yl_ui::{
-    caret_lit, caret_remaining, load_config, palette_from, Canvas, FeedbackSet,
-    Material, MotionSpec, Shape, Slide, TextEngine, Tokens, TypeScale,
+    caret_lit, caret_remaining, load_config, Canvas, FeedbackSet, MotionSpec,
+    Rect, Shape, Slide, TextEngine, Tokens, TypeRole, TypeScale,
 };
-use yl_wayland::PointerButton;
+use yl_wayland::{CursorRect, PointerButton, TextInputEvent};
 
 use crate::layout::{self, Layout};
 use crate::paint::{self, Scene};
@@ -53,8 +54,10 @@ struct MonitorApp {
     threads: u32,
     tab: Tab,
     sort: SortKey,
-    filter: String,
+    filter: Field,
     focus_search: bool,
+    /// 上一帧画出的搜索框光标位置：输入法拿它贴候选窗。
+    search_caret: Option<Rect>,
     /// 输入光标相位锚点：搜索框聚焦时按「距锚点多久」算亮灭，
     /// 不靠每帧累加，等待被空闲上限截断时光标也不会越走越慢。
     caret_anchor: Instant,
@@ -117,8 +120,9 @@ impl MonitorApp {
             threads: 0,
             tab: Tab::Processes,
             sort: SortKey::Cpu,
-            filter: String::new(),
+            filter: Field::new(),
             focus_search: false,
+            search_caret: None,
             caret_anchor: Instant::now(),
             caret_on: true,
             cursor: 0,
@@ -622,7 +626,7 @@ impl MonitorApp {
         if self.focus_search {
             if let Some(ch) = keymap::text(code, self.shift) {
                 if !ch.is_control() {
-                    self.filter.push(ch);
+                    self.filter.insert_char(ch);
                     self.cursor = 0;
                     self.service_cursor = 0;
                     self.scroll = 0.0;
@@ -646,7 +650,7 @@ impl MonitorApp {
                     return true;
                 }
                 Some(NamedKey::Backspace) => {
-                    self.filter.pop();
+                    self.filter.backspace();
                     self.cursor = 0;
                     self.service_cursor = 0;
                     self.restart_caret();
@@ -1050,5 +1054,40 @@ impl WindowState for MonitorApp {
     fn paint(&mut self, canvas: &mut Canvas, text: &mut TextEngine) {
         let scene = self.scene();
         paint::draw(canvas, text, &scene);
+        // 光标位置要量字宽，只有绘制时才知道；记下来给输入法贴候选窗。
+        let caret = match self.focus_search {
+            true => Some(self.filter.caret_rect(
+                text,
+                paint::search_text_rect(scene.layout.search),
+                scene.scale.role(TypeRole::Body),
+            )),
+            false => None,
+        };
+        self.search_caret = caret;
+    }
+
+    fn text_cursor(&self) -> Option<CursorRect> {
+        self.search_caret.map(cursor_rect)
+    }
+
+    /// 输入法下发的一批结果：落进标题栏搜索框。
+    fn on_text_input(&mut self, event: &TextInputEvent) -> bool {
+        if !self.focus_search {
+            return false;
+        }
+        match apply(&mut self.filter, event) {
+            Change::None => false,
+            // 预编辑只改画面，列表不该跟着重排。
+            Change::Preedit => true,
+            Change::Text => {
+                self.cursor = 0;
+                self.service_cursor = 0;
+                self.scroll = 0.0;
+                self.service_scroll = 0.0;
+                self.restart_caret();
+                self.rebuild();
+                true
+            }
+        }
     }
 }

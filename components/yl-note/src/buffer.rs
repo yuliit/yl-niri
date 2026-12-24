@@ -309,6 +309,34 @@ impl Buffer {
         }
     }
 
+    /// 删掉光标前 / 后各多少 **字节** 的文本，用于输入法的改写请求。
+    ///
+    /// 协议里的 `delete_surrounding_text` 给的是字节数，缓冲按字符下标记账，
+    /// 必须先在当前行内把字节量折算成字符数再删——直接把字节数当字符数
+    /// 用，一个汉字会被多删两个字符。跨行的部分不折算：预编辑永远在当前
+    /// 行，跨行删除只可能来自第三方输入法改写整段，那种情形删少几个字
+    /// 比误删整行安全。
+    pub fn delete_surrounding(&mut self, before: u32, after: u32) {
+        if self.selection().is_some() {
+            self.begin_edit();
+            self.delete_selection();
+            return;
+        }
+        let line = self.cursor.line;
+        let col = self.cursor.col;
+        let Some(text) = self.lines.get(line) else {
+            return;
+        };
+        let before = chars_within(text, col, before as usize, true);
+        let after = chars_within(text, col, after as usize, false);
+        for _ in 0..before {
+            self.backspace();
+        }
+        for _ in 0..after {
+            self.delete_forward();
+        }
+    }
+
     pub fn move_left(&mut self, extend: bool) {
         let target = if self.cursor.col > 0 {
             Pos::new(self.cursor.line, self.cursor.col - 1)
@@ -436,6 +464,32 @@ pub fn byte_at(text: &str, col: usize) -> usize {
         .unwrap_or(text.len())
 }
 
+/// 光标处 `bytes` 个字节最多覆盖多少个字符，不越过 `col` / 行尾。
+///
+/// `backward` 为真时往光标左边数，否则往右边数；字节量凑不满一个字符就
+/// 不算它，宁可少删也不越界。
+fn chars_within(text: &str, col: usize, bytes: usize, backward: bool) -> usize {
+    if bytes == 0 {
+        return 0;
+    }
+    let at = byte_at(text, col);
+    let scope: Vec<char> = if backward {
+        text[..at].chars().rev().collect()
+    } else {
+        text[at..].chars().collect()
+    };
+    let mut count = 0;
+    let mut used = 0;
+    for ch in scope {
+        used += ch.len_utf8();
+        if used > bytes {
+            break;
+        }
+        count += 1;
+    }
+    count
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,5 +613,28 @@ mod tests {
         let buffer = Buffer::from_text("\tx");
         assert_eq!(buffer.line(0), "    x");
         assert_eq!(buffer.line_len(0), 5);
+    }
+
+    #[test]
+    fn delete_surrounding_counts_bytes_not_chars() {
+        // 「你好世界」共 12 字节；删前 6 字节应正好是两个汉字。
+        let mut buffer = Buffer::from_text("你好世界");
+        buffer.cursor = Pos::new(0, 2);
+        buffer.delete_surrounding(6, 0);
+        assert_eq!(buffer.line(0), "世界");
+
+        // 字节量不足一个汉字时不删，宁可少删也不误伤。
+        let mut buffer = Buffer::from_text("你好世界");
+        buffer.cursor = Pos::new(0, 2);
+        buffer.delete_surrounding(2, 0);
+        assert_eq!(buffer.line(0), "你好世界");
+    }
+
+    #[test]
+    fn delete_surrounding_removes_text_after_cursor() {
+        let mut buffer = Buffer::from_text("你好世界");
+        buffer.cursor = Pos::new(0, 2);
+        buffer.delete_surrounding(0, 6);
+        assert_eq!(buffer.line(0), "你好");
     }
 }

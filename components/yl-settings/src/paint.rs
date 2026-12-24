@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use yl_ui::chrome::{self, Chrome, ChromeScene, ChromeSpec};
+use yl_ui::field::Field;
 use yl_ui::hit;
 use yl_ui::icon;
 use yl_ui::paint::Canvas;
@@ -61,7 +62,7 @@ pub struct Scene<'a> {
     /// 修改密码对话框；没打开时为 `None`。
     pub password: Option<PasswordView<'a>>,
     /// 侧栏搜索框里的文字。
-    pub search: &'a str,
+    pub search: &'a Field,
     /// 搜索框是否聚焦（画光标用）。
     pub search_focus: bool,
     /// 这一帧光标是否该亮：相位由主循环按时间算，绘制层只管画或不画。
@@ -311,6 +312,17 @@ fn draw_sidebar_avatar(
     );
 }
 
+/// 搜索框里文字实际占用的矩形：左边让出放大镜，右边留出内边距。
+///
+/// 绘制与输入法光标上报共用这一份几何，光标才会贴在最后一个字后面，候选窗
+/// 也才会贴着正在拼写的字弹出来。
+pub fn search_text_rect(field: Rect) -> Rect {
+    let pad = field.h * 0.30;
+    let icon = Rect::new(field.x + pad, field.center_y() - 8.0, 16.0, 16.0);
+    let x = icon.right() + 8.0;
+    Rect::new(x, field.y, (field.right() - 12.0 - x).max(0.0), field.h)
+}
+
 /// 搜索框：与文件管理器的搜索框共用同一份原语，胶囊底色浮在侧栏之上。
 fn draw_sidebar_search(
     canvas: &mut Canvas,
@@ -329,38 +341,32 @@ fn draw_sidebar_search(
     let icon_rect = Rect::new(content.x, field.center_y() - 8.0, 16.0, 16.0);
     icon::search(canvas, icon_rect, t.on_surface_variant);
     // 文字右端止于搜索框内边距，与左端图标对称。
-    let text_rect = Rect::new(
-        icon_rect.right() + 8.0,
-        field.y,
-        (field.right() - 12.0 - icon_rect.right() - 8.0).max(0.0),
-        field.h,
-    );
-    if scene.search.is_empty() {
+    let text_rect = search_text_rect(field);
+    let size = scene.scale.role(TypeRole::Body);
+
+    // 占位文案排在光标之后：两者叠在一起时先画字再画光标，光标压住首字的
+    // 一角会显得脏。空框的光标固定在起点，提示语从这里往右让一点。拼写期间
+    // 不算空框：预编辑串正排在光标处，占位文案再画一遍就会和拼音糊在一起。
+    let caret = scene.search.caret_rect(text, text_rect, size);
+    if scene.search.is_empty() && !scene.search.composing() {
+        let x = caret.x + 4.0;
         text.draw_ellipsized(
             canvas,
             "搜索设置",
-            text_rect,
-            scene.scale.role(TypeRole::Body),
+            Rect::new(x, text_rect.y, (text_rect.right() - x).max(0.0), text_rect.h),
+            size,
             t.on_surface_variant.fade(0.7),
         );
-    } else {
-        text.draw_ellipsized(
-            canvas,
-            scene.search,
-            text_rect,
-            scene.scale.role(TypeRole::Body),
-            t.on_surface,
-        );
     }
-    if scene.search_focus && scene.caret_on {
-        let caret_x = text_rect.x
-            + text.measure(scene.search, scene.scale.role(TypeRole::Body))
-            + 1.0;
-        canvas.fill_rect(
-            Rect::new(caret_x, text_rect.y + 10.0, 1.5, text_rect.h - 20.0),
-            t.primary,
-        );
-    }
+
+    scene.search.draw(
+        canvas,
+        text,
+        text_rect,
+        size,
+        t,
+        scene.search_focus && scene.caret_on,
+    );
 }
 
 /// 分组卡片的外接矩形：行矩形上下各收一档，相邻两组之间就留出空白。
@@ -704,6 +710,7 @@ fn draw_page_icon(
         PageIcon::Settings => icon::settings(canvas, rect, color),
         PageIcon::About => icon::info(canvas, rect, color),
         PageIcon::Hardware => icon::monitor(canvas, rect, color),
+        PageIcon::Plugin => icon::extension(canvas, rect, color),
     }
 }
 

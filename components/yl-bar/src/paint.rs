@@ -88,6 +88,30 @@ fn ink_slot(ink: icon::Ink) -> f32 {
     ink.width(GLYPH_HEIGHT).max(GLYPH_HEIGHT)
 }
 
+/// 合成粗体：同一段字往右挪一像素再描一遍。
+///
+/// 文本引擎只加载家族的 Regular 字重，没有单独的 Bold 面；这里的「粗」靠
+/// 重叠描两遍做出来——两遍字形并在一起，笔画变宽、字距不变。中文字体往往
+/// 只带一个 Regular，这也是唯一可行的加粗方式。第二遍的位移按设备缩放取
+/// 整像素，否则两遍会落在同一格栅格上，只剩颜色变深、笔画一点没变宽。
+fn draw_bold_centered(
+    text: &mut TextEngine,
+    canvas: &mut Canvas,
+    label: &str,
+    rect: Rect,
+    size: f32,
+    color: Color,
+) {
+    let embolden = text.scale().round().max(1.0);
+    let width = text.measure(label, size);
+    // 居中按「加粗后」的总宽算：多出来的那一像素也让出，字才真正落在正中。
+    let x = rect.x + (rect.w - width - embolden) * 0.5;
+    let baseline =
+        rect.y + (rect.h + text.ascent(size) - text.descent(size)) * 0.5;
+    text.draw(canvas, label, x, baseline, size, color);
+    text.draw(canvas, label, x + embolden, baseline, size, color);
+}
+
 /// 可见内容的矩形：从表面里让出 `margin_top` 的小数部分。
 ///
 /// layer-shell 的边距只收整数，1.5px 拆成「1px 边距 + 表面内 0.5px 留白」。
@@ -190,11 +214,8 @@ pub fn draw(frame: &mut Frame, bar: &BarFile, state: &BarState) -> BarLayout {
         .unwrap_or(0);
     // 每个状态图标按自己的墨迹宽度占位：正方形占一格，长条形再宽一点，
     // 一排下来高度一致、宽窄有别，不会有的挤有的空。
-    let icon_widths: Vec<f32> = state
-        .tray
-        .iter()
-        .map(|item| ink_slot(ink_of(item.kind)))
-        .collect();
+    let icon_widths: Vec<f32> =
+        state.tray.iter().map(|item| ink_slot(ink_of(item.kind))).collect();
 
     let battery_label = state.battery.map(|b| percent_label(b.percent));
     let battery_ink = ink_slot(icon::BATTERY_INK);
@@ -336,7 +357,7 @@ pub fn draw(frame: &mut Frame, bar: &BarFile, state: &BarState) -> BarLayout {
     }
     draw_windows(canvas, text, tokens, &layout, state, shape);
     draw_workspaces(canvas, tokens, &layout, state, shape);
-    draw_tray(canvas, tokens, bar, &layout, state);
+    draw_tray(canvas, text, tokens, bar, &layout, state);
 
     if let (Some(battery), Some(label)) = (state.battery, battery_label) {
         draw_battery(
@@ -578,6 +599,7 @@ fn draw_workspaces(
 /// 不可用时用描边色画但仍然可点。第三方应用的图标不在这里，它们在浮层里。
 fn draw_tray(
     canvas: &mut Canvas,
+    text: &mut TextEngine,
     tokens: &Tokens,
     bar: &BarFile,
     layout: &BarLayout,
@@ -618,27 +640,27 @@ fn draw_tray(
                 item.muted,
                 color,
             ),
+            // 输入法指示器照 Win11 的做法：不画键盘、也不套底色块，直接把
+            // 「中 / 英」当图标写出来。键盘图标只能说明「这儿有输入法」，中英
+            // 状态还得靠角上那颗小圆点才分得出；写汉字，状态本身就是图标。
+            // 加粗是为了和两侧的图标同重：汉字笔画密，常规字重在图标里显得虚。
             TrayKind::Ime => {
-                // 输入法图标不跟着中英文切换变灰：灰掉看着像「坏了」。
-                // 状态改用右上角一个小圆点表示——亮起是中文输入，熄灭是英文。
-                icon::keyboard(
+                let label = match item.active {
+                    true => "中",
+                    false => "英",
+                };
+                // 中英两态用同一个字色——状态图标该有的那份正文色。不像别的
+                // 图标那样按可用性退到描边色：输入法没有「不可用」，只有中英
+                // 之别，灰掉一个反而像坏了。
+                let ink_color =
+                    tokens.on_surface.lerp(tokens.primary, 0.55 * feedback.hover);
+                draw_bold_centered(
+                    text,
                     canvas,
-                    icon_rect,
-                    tokens
-                        .on_surface
-                        .lerp(tokens.primary, 0.55 * feedback.hover),
-                );
-                // 圆点挂在墨迹右上角，而不是画布右上角：画布比墨迹大一圈，
-                // 挂在画布上会离键帽太远，看着像飘在外面。
-                let dot = GLYPH_HEIGHT * 0.16;
-                canvas.fill_circle(
-                    icon_rect.center_x() + ink.width(GLYPH_HEIGHT) * 0.5 - dot,
-                    icon_rect.center_y() - GLYPH_HEIGHT * 0.5 + dot,
-                    dot * 0.5,
-                    match item.active {
-                        true => tokens.primary,
-                        false => tokens.outline.with_alpha(0.55),
-                    },
+                    label,
+                    *rect,
+                    GLYPH_HEIGHT * 0.9,
+                    ink_color,
                 );
             }
             // 面板入口画成拨动开关：面板里全是一排开关磁贴，开关最直白。

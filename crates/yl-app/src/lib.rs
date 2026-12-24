@@ -16,7 +16,11 @@
 //!   在看门狗与信号路径上兜底解锁，时序与普通窗口相反。
 
 #[cfg(unix)]
+mod field;
+#[cfg(unix)]
 mod window;
 
+#[cfg(unix)]
+pub use field::{apply, cursor_rect, Change, TextBinding};
 #[cfg(unix)]
 pub use window::{drive, run, Spec, Window, WindowState};

@@ -574,6 +574,51 @@ pub enum InputEvent {
     },
 }
 
+/// 文本输入光标在表面坐标系里的矩形（逻辑像素）。
+///
+/// 输入法的候选窗贴着它弹出来，所以这里要给「真正的光标」，而不是整块
+/// 输入框：给输入框会让候选窗离正在拼写的字很远。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CursorRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl CursorRect {
+    /// 由浮点坐标构造；宽高至少为 1，否则合成器认为光标不可见。
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x: x as i32,
+            y: y as i32,
+            width: (width as i32).max(1),
+            height: (height as i32).max(1),
+        }
+    }
+}
+
+/// 输入法（`zwp_text_input_v3`）交回给应用的一批结果。
+///
+/// 协议把预编辑、上屏、删除攒在同一批里，`done` 到时一次性生效，
+/// 因此这里也是一条事件对应一批内容。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextInputEvent {
+    /// 正在拼写的预编辑串：要显示在光标处，但还不能进正文。
+    /// 空串表示清掉上一次的预编辑。
+    ///
+    /// `cursor` 是输入法给的插入点，按**字节**、相对串首，取自协议的
+    /// `cursor_end`：协议把光标画成 `cursor_begin..cursor_end` 一段区间，
+    /// 两端相等才是普通插入点（fcitx5 就是这么报的），应用这里不画选区，
+    /// 只认区间末端。负数表示输入法要求隐藏光标，应用按串尾落点。
+    Preedit { text: String, cursor: i32 },
+    /// 已定稿的文本，应当插进正文。
+    Commit { text: String },
+    /// 输入法要改写已上屏内容：删掉光标前 / 后各多少个**字节**。
+    /// 协议给的是字节数，应用侧要按自己的文本模型折算成字符。
+    Delete { before: u32, after: u32 },
+}
+
 /// 应用层收到的事件。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -625,6 +670,11 @@ pub enum Event {
     ///
     /// 表面被完全遮挡时合成器不会再发回调，所以组件仍需保留一个兜底超时。
     Frame { id: SurfaceId },
+    /// 输入法（`zwp_text_input_v3`）对这个表面下发的文本结果。
+    ///
+    /// 只有调用过 [`App::enable_text_input`] 的表面才会收到，且一律来自
+    /// 输入法本身；没有输入法时这条事件永远不会出现。
+    TextInput { id: SurfaceId, event: TextInputEvent },
 }
 
 /// Wayland 层的错误。

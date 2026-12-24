@@ -4,6 +4,7 @@
 //! 持有任何状态，只做「输入状态、输出像素」。
 
 use yl_ui::chrome::{self, Chrome, ChromeScene, ChromeSpec};
+use yl_ui::field::Field;
 use yl_ui::icon;
 use yl_ui::paint::Canvas;
 use yl_ui::style::{Shape, Spacing, Tokens};
@@ -59,7 +60,7 @@ pub struct Scene<'a> {
     pub load: f32,
     pub disk: Disk,
     pub gpu: &'a Gpu,
-    pub filter: &'a str,
+    pub filter: &'a Field,
     pub sort: SortKey,
     pub cursor: Option<usize>,
     pub scroll: f32,
@@ -156,7 +157,21 @@ fn draw_toolbar(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 /// 标题栏搜索框：进程一多就靠它按名称、PID 或命令行筛出目标。
 ///
 /// 与文件管理器、启动器共用同一份搜索框原语，填充色与圆角同源；聚焦时
-/// 底下压一条主色横线，输入文字末尾跟一根闪烁光标。
+/// 底下压一条主色横线，正文、预编辑与光标都由 [`Field`] 画。
+///
+/// [`search_text_rect`] 是文字实际占用的矩形，绘制与输入法光标上报共用这一
+/// 份几何，光标才会贴在最后一个字后面。
+pub fn search_text_rect(field: Rect) -> Rect {
+    let content = widget::content_inset(field, field.h * 0.30);
+    let icon = Rect::new(content.x, field.center_y() - 9.0, 18.0, 18.0);
+    Rect::new(
+        icon.right() + 8.0,
+        field.y,
+        (content.right() - icon.right() - 8.0).max(0.0),
+        field.h,
+    )
+}
+
 fn draw_search(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let field = scene.layout.search;
     // 窗口太窄时搜索框被整块让给标题，这里什么都不画。
@@ -167,13 +182,10 @@ fn draw_search(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let content = widget::search_field(canvas, field, t, scene.focus_search);
     let icon_rect = Rect::new(content.x, field.center_y() - 9.0, 18.0, 18.0);
     icon::search(canvas, icon_rect, t.on_surface_variant);
-    let text_rect = Rect::new(
-        icon_rect.right() + 8.0,
-        field.y,
-        (content.right() - icon_rect.right() - 8.0).max(0.0),
-        field.h,
-    );
+    let text_rect = search_text_rect(field);
     let body = scene.scale.role(TypeRole::Body);
+
+    let caret = scene.filter.caret_rect(text, text_rect, body);
     if scene.filter.is_empty() {
         let placeholder = match scene.tab {
             Tab::Processes => "搜索进程",
@@ -181,28 +193,24 @@ fn draw_search(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             Tab::Startups => "搜索启动项",
         };
         let color = t.on_surface_variant.fade(0.7);
-        text.draw_ellipsized(canvas, placeholder, text_rect, body, color);
-    } else {
+        let x = caret.x + 4.0;
         text.draw_ellipsized(
             canvas,
-            scene.filter,
-            text_rect,
+            placeholder,
+            Rect::new(x, text_rect.y, (text_rect.right() - x).max(0.0), text_rect.h),
             body,
-            t.on_surface,
+            color,
         );
     }
-    if scene.focus_search && scene.caret_on {
-        // 光标跟在这段文字之后；文字被裁短时仍夹在框内，不会跑到框外。
-        let width = text.measure(scene.filter, body);
-        let caret_x = (text_rect.x + width + 1.0).min(text_rect.right() - 1.5);
-        let caret = Rect::new(
-            caret_x,
-            text_rect.y + 7.0,
-            1.5,
-            (text_rect.h - 14.0).max(1.0),
-        );
-        canvas.fill_rect(caret, t.primary);
-    }
+
+    scene.filter.draw(
+        canvas,
+        text,
+        text_rect,
+        body,
+        t,
+        scene.focus_search && scene.caret_on,
+    );
 }
 
 /// 工具栏对应的外壳几何：内边距、关闭按钮、标题右边界都与 `layout` 对齐。
@@ -1307,7 +1315,7 @@ mod tests {
             load: 0.5,
             disk,
             gpu: &gpu,
-            filter: "",
+            filter: &Field::new(),
             sort: SortKey::Cpu,
             cursor: Some(0),
             scroll: 0.0,

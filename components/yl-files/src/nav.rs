@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use yl_core::config::FileSort;
+use yl_ui::field::Field;
 
 use crate::entry::{self, FileEntry};
 
@@ -23,7 +24,7 @@ pub struct Nav {
     pub dir: PathBuf,
     pub entries: Vec<FileEntry>,
     /// 搜索词，大小写不敏感，匹配文件名子串。
-    pub filter: String,
+    pub filter: Field,
     pub show_hidden: bool,
     /// 列表上是否带着扩展名显示。关掉时只显示主干名，扩展名仍留在
     /// [`FileEntry::name`] 里，排序、打开、重命名都不受影响。
@@ -60,7 +61,7 @@ impl Nav {
         let mut nav = Self {
             dir,
             entries: Vec::new(),
-            filter: String::new(),
+            filter: Field::new(),
             show_hidden,
             show_ext: true,
             sort,
@@ -112,7 +113,7 @@ impl Nav {
 
     /// 可见条目在 `entries` 中的下标。
     pub fn visible(&self) -> Vec<usize> {
-        entry::visible_indices(&self.entries, self.show_hidden, &self.filter)
+        entry::visible_indices(&self.entries, self.show_hidden, self.filter.text())
     }
 
     pub fn visible_len(&self) -> usize {
@@ -356,8 +357,8 @@ impl Nav {
         true
     }
 
-    pub fn set_filter(&mut self, filter: String) {
-        self.filter = filter;
+    pub fn set_filter(&mut self, filter: impl Into<Field>) {
+        self.filter = filter.into();
         self.cursor = 0;
         self.scroll = 0.0;
         self.clamp_cursor();
@@ -444,7 +445,7 @@ mod tests {
         nav.clamp_cursor();
         assert_eq!(nav.visible_len(), 3);
 
-        nav.set_filter("B".into());
+        nav.set_filter("B");
         assert_eq!(nav.visible_len(), 1);
         assert_eq!(nav.current().map(|e| e.name.as_str()), Some("b.txt"));
 
@@ -532,7 +533,7 @@ mod tests {
         let mut nav = Nav::new(dir.clone(), false, FileSort::Name, true);
         nav.select_all();
         assert_eq!(nav.selection_len(), 2);
-        nav.set_filter("b".into());
+        nav.set_filter("b");
         assert_eq!(nav.selection_len(), 1, "过滤后旧行号已失效，收敛到光标");
         assert!(nav.is_selected(nav.cursor));
         let _ = std::fs::remove_dir_all(&dir);

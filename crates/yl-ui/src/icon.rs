@@ -1049,6 +1049,19 @@ pub fn record(canvas: &mut Canvas, rect: Rect, color: Color) {
     canvas.fill_circle(cx, cy, g.len(3.6), color);
 }
 
+/// 插件：Material Symbols 的 `extension`（拼图块）。
+///
+/// 一块圆角方砖，顶边中央鼓出一个半圆凸起——凸起与砖身同色、无缝相接，
+/// 读起来就是「可以插拔的一小块能力」。左侧那处凹口在纯色绘制下画不出来
+/// （没有减法混合），省掉它也不影响辨识。
+pub fn extension(canvas: &mut Canvas, rect: Rect, color: Color) {
+    let g = Grid::new(rect);
+    let body = g.rect(4.5, 7.5, 15.0, 12.0);
+    canvas.fill_rounded_rect(body, radius_all(g.len(2.2)), color);
+    let (bx, by) = g.at(12.0, 7.5);
+    canvas.fill_circle(bx, by, g.len(3.4), color);
+}
+
 /// 天气图标墨迹：整组共用一个方形外框。
 ///
 /// 天气会换、气温会跳，但每一格都必须占同样的宽高，否则中岛会跟着左右
@@ -1069,19 +1082,26 @@ fn sun_disc(
 ) {
     let (x, y) = g.at(cx, cy);
     canvas.fill_circle(x, y, g.len(radius), color);
+    // 射线起止按半径的比例算，而不是固定加减几个单位：多云那格要把太阳
+    // 缩到 3.2，写死的长度会让射线戳出 `2..22` 的墨迹框。
     for index in 0..8 {
         let angle = index as f32 * std::f32::consts::FRAC_PI_4;
         let (sin, cos) = angle.sin_cos();
         canvas.stroke_line(
-            (x + cos * g.len(radius + 1.4), y + sin * g.len(radius + 1.4)),
-            (x + cos * g.len(radius + 3.0), y + sin * g.len(radius + 3.0)),
+            (x + cos * g.len(radius * 1.3), y + sin * g.len(radius * 1.3)),
+            (x + cos * g.len(radius * 1.72), y + sin * g.len(radius * 1.72)),
             g.thin(),
             color,
         );
     }
 }
 
-/// 月牙：两道同心弧错开，合起来是一弯月亮。
+/// 月牙：一条沿弧线铺开的粗带，两端收成尖角。
+///
+/// 早先的做法是两道同心细弧错开，16px 下只剩两条细线，看着又窄又碎。这里
+/// 改成沿外弧密排一圈圆点、圆点直径就是弧带厚度：月牙的身子随半径按比例
+/// 变粗，外缘是圆的、内缘是一段圆弧，形状与 Material Symbols 的
+/// `clear_night` 对齐。两端用更小的圆点收窄，尖角才不会鼓成两个球。
 fn crescent(
     canvas: &mut Canvas,
     g: &Grid,
@@ -1091,9 +1111,24 @@ fn crescent(
     color: Color,
 ) {
     let (x, y) = g.at(cx, cy);
-    canvas.stroke_arc(x, y, g.len(radius), g.w(), 63.5, 233.0, color);
-    let (ix, iy) = g.at(cx + radius * 0.31, cy);
-    canvas.stroke_arc(ix, iy, g.len(radius * 0.9), g.w(), 84.0, 192.0, color);
+    // 弧带半厚取 0.48 倍半径：整条带厚约一倍半径，在 18px 见方的图标里
+    // 占到三分之一强，才是「一弯胖月亮」而不是一条弧线。
+    let brush = g.len(radius * 0.48);
+    let steps = 16;
+    for index in 0..=steps {
+        let t = index as f32 / steps as f32;
+        // 从右下绕过左边到右上，开口朝右；`60..300` 关于 180° 对称，
+        // 两个尖角一上一下，月牙不会歪，跨度也够把月牙撑开。
+        let angle = (60.0 + 240.0 * t).to_radians();
+        let (sin, cos) = angle.sin_cos();
+        let taper = (t * std::f32::consts::PI).sin().sqrt().max(0.22);
+        canvas.fill_circle(
+            x + cos * g.len(radius),
+            y + sin * g.len(radius),
+            brush * taper,
+            color,
+        );
+    }
 }
 
 /// 云：三个实心圆叠一条圆角底边，底边压平才不会像个雪人。
@@ -1120,7 +1155,8 @@ pub fn weather_clear(
 ) {
     let g = Grid::new(rect);
     match night {
-        true => crescent(canvas, &g, 13.0, 12.0, 8.0, color),
+        // 外缘 12.5 - 1.48×6.7 ≈ 2.6，抗锯齿外扩一点后正好收在 `2..22` 里。
+        true => crescent(canvas, &g, 12.5, 12.0, 6.7, color),
         false => sun_disc(canvas, &g, 12.0, 12.0, 5.0, color),
     }
 }
@@ -1134,8 +1170,9 @@ pub fn weather_partly(
 ) {
     let g = Grid::new(rect);
     match night {
-        true => crescent(canvas, &g, 8.0, 8.0, 4.6, color),
-        false => sun_disc(canvas, &g, 7.6, 7.8, 3.2, color),
+        // 多云那格的月牙也按半径等比缩，中心往外挪一点，外缘才不会顶到框外。
+        true => crescent(canvas, &g, 8.4, 8.4, 3.8, color),
+        false => sun_disc(canvas, &g, 8.7, 8.6, 3.2, color),
     }
     cloud(canvas, &g, 0.0, color);
 }
@@ -1162,7 +1199,7 @@ pub fn weather_rain(canvas: &mut Canvas, rect: Rect, color: Color) {
 pub fn weather_snow(canvas: &mut Canvas, rect: Rect, color: Color) {
     let g = Grid::new(rect);
     cloud(canvas, &g, -1.5, color);
-    for (x, y) in [(8.0_f32, 19.4_f32), (12.0, 21.0), (16.0, 19.4)] {
+    for (x, y) in [(8.0_f32, 18.8_f32), (12.0, 20.2), (16.0, 18.8)] {
         let (dx, dy) = g.at(x, y);
         canvas.fill_circle(dx, dy, g.len(1.3), color);
     }
@@ -1175,7 +1212,7 @@ pub fn weather_thunder(canvas: &mut Canvas, rect: Rect, color: Color) {
     polyline(
         canvas,
         &g,
-        &[(13.6, 15.0), (9.4, 19.2), (12.2, 19.2), (10.2, 22.0)],
+        &[(13.6, 14.2), (9.4, 18.0), (12.2, 18.0), (10.4, 19.9)],
         g.w() * 1.2,
         color,
     );
@@ -1305,6 +1342,7 @@ mod tests {
             ("calendar", calendar),
             ("record", record),
             ("person", person),
+            ("extension", extension),
         ]
     }
 
@@ -1507,6 +1545,23 @@ mod tests {
         ]
     }
 
+    /// 天气那一组：形状差异很大（云是横的、月牙是竖的），不可能都填满
+    /// 同一个方框，所以不进「登记值必须等于绘制」的墨迹表。它们共用一条
+    /// 更弱的约束：谁都不许画到预留框外面，否则中岛会跟着天气变化抖。
+    fn weather_glyphs() -> Vec<(&'static str, Glyph)> {
+        vec![
+            ("clear", |c, r, col| weather_clear(c, r, false, col)),
+            ("night", |c, r, col| weather_clear(c, r, true, col)),
+            ("partly", |c, r, col| weather_partly(c, r, false, col)),
+            ("partly_night", |c, r, col| weather_partly(c, r, true, col)),
+            ("cloudy", weather_cloudy),
+            ("rain", weather_rain),
+            ("snow", weather_snow),
+            ("thunder", weather_thunder),
+            ("fog", weather_fog),
+        ]
+    }
+
     #[test]
     fn ink_table_matches_painted_glyphs() {
         // 墨迹表是排布与居中的唯一依据，登记的数字一旦和真实构图脱节，
@@ -1577,6 +1632,49 @@ mod tests {
             }
         }
         (min_x, min_y, max_x, max_y)
+    }
+
+    #[test]
+    fn crescent_is_wide_enough_to_read_as_a_moon() {
+        // 旧月牙是两道同心细弧错开，缩到 16px 只剩两条 1px 的线，看起来
+        // 又窄又碎。改成密排圆点铺出的粗带之后，月牙要占到大半个墨迹框，
+        // 才读得出是一弯月亮。
+        let u = GRID / 32.0;
+        let (min_x, night_y0, max_x, night_y1) =
+            painted_box(|c, r, col| weather_clear(c, r, true, col));
+        let (_, sun_y0, _, sun_y1) =
+            painted_box(|c, r, col| weather_clear(c, r, false, col));
+        let wide = (max_x - min_x) * u;
+        assert!(wide > 13.0, "月牙只有 {wide:.1} 单位宽，又变回细线了");
+        // 换成月牙之后整体高度不能跳：天气在中岛上换来换去，格子不能跟着抖。
+        // 圆点弧的尖顶是抗锯齿淡出的，实测比太阳的射线矮一两个单位，这点
+        // 差别在 16px 上看不出来，容差留到 2。
+        let sun = (sun_y1 - sun_y0) * u;
+        let night = (night_y1 - night_y0) * u;
+        assert!(
+            (sun - night).abs() < 2.0,
+            "晴天墨迹高 {sun:.1}、月牙 {night:.1}，切换时格子会抖"
+        );
+    }
+
+    #[test]
+    fn every_weather_glyph_fits_the_reserved_slot() {
+        // 中岛给天气预留的是 `WEATHER_INK` 那块方框，图标在框里居中绘制。
+        // 只要有一个天气画到框外，换天气时它就会压到旁边的日期或气温上。
+        let u = GRID / 32.0;
+        let (lo, hi) = (2.0, 22.0);
+        for (name, draw) in weather_glyphs() {
+            let (x0, y0, x1, y1) = painted_box(draw);
+            let (x0, y0, x1, y1) = (x0 * u, y0 * u, x1 * u, y1 * u);
+            assert!(
+                x0 >= lo - 0.2 && x1 <= hi + 0.2,
+                "{name} 横向 {x0:.1}..{x1:.1} 超出了 {lo}..{hi}"
+            );
+            assert!(
+                y0 >= lo - 0.2 && y1 <= hi + 0.2,
+                "{name} 纵向 {y0:.1}..{y1:.1} 超出了 {lo}..{hi}"
+            );
+        }
     }
 
     #[test]

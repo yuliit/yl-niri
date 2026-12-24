@@ -1588,6 +1588,52 @@ impl Motion {
     }
 }
 
+/// 可安装 / 卸载的内置插件开关。
+///
+/// 插件是「有独立进程或独立网络请求的可选能力」：输入法常驻一个进程，
+/// 天气每次都要联网。做成可装可卸之后，用户不需要的能力就彻底不启动，
+/// 既省电，也少一个可能出问题的面。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Plugins {
+    /// 输入法插件：开启后由 niri 在会话启动时拉起 `yl-ime`。
+    pub ime: bool,
+    /// 天气插件：开启后状态栏才会去拉天气。
+    pub weather: bool,
+    /// 天气城市：空串表示按公网 IP 自动定位；否则固定到该城市。
+    pub weather_city: String,
+}
+
+impl Default for Plugins {
+    fn default() -> Self {
+        Self {
+            ime: true,
+            weather: true,
+            weather_city: String::new(),
+        }
+    }
+}
+
+impl Plugins {
+    fn clamp(&mut self) {
+        // 城市名会拼进请求 URL 的路径里，也会原样写回 TOML：控制字符、
+        // 引号、斜杠、问号这类会破坏地址或转义的字符一律剔掉，中文照常保留
+        // （`wttr.in` 认 UTF-8，写「北京」比写拼音更准）。
+        self.weather_city.retain(|ch| {
+            !ch.is_control()
+                && !matches!(
+                    ch,
+                    '/' | '\\' | '?' | '#' | '&' | '%' | '"' | '\'' | '='
+                )
+        });
+        self.weather_city = self.weather_city.trim().to_string();
+        // 按字符截断而不是按字节：按字节切会把一个汉字劈成半个，直接 panic。
+        if self.weather_city.chars().count() > 64 {
+            self.weather_city = self.weather_city.chars().take(64).collect();
+        }
+    }
+}
+
 /// 顶层配置。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1613,6 +1659,7 @@ pub struct Config {
     pub idle: Idle,
     pub night: Night,
     pub power: Power,
+    pub plugins: Plugins,
 }
 
 impl Default for Config {
@@ -1639,6 +1686,7 @@ impl Default for Config {
             idle: Idle::default(),
             night: Night::default(),
             power: Power::default(),
+            plugins: Plugins::default(),
         }
     }
 }
@@ -1683,6 +1731,7 @@ impl Config {
         self.idle.clamp();
         self.night.clamp();
         self.power.clamp();
+        self.plugins.clamp();
     }
 
     fn migrate(&mut self) {

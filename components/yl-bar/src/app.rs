@@ -1,4 +1,4 @@
-use crate::{clock, flyout, layout, paint, power, status, tray, weather};
+use crate::{clock, flyout, ime, layout, paint, power, status, tray, weather};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
@@ -89,10 +89,21 @@ fn main_loop() -> Result<(), String> {
         app.add_wake_fd(fd);
     }
 
+    // 输入法状态走 inotify：一按 Shift 就唤醒主循环，不用等下一个采样周期。
+    let ime_watch = ime::Watcher::spawn();
+    if let Some(fd) = ime_watch.wake_fd() {
+        app.add_wake_fd(fd);
+    }
+
     let tray = Tray::spawn();
     // 天气只在开启时才起线程：关掉天气就真的不发任何请求。配置热重载
     // 改了开关时在下面循环里按最新值补起 / 停掉。
-    let mut weather = bar.weather.then(weather::Weather::spawn);
+    //
+    // 城市记一份当前线程正在用的：改城市没法在线程里热切换（请求地址在
+    // 循环里算），只能丢掉旧线程重起一个，这一份就是判断「要不要重起」的依据。
+    let mut weather_city = bar.weather_city.clone();
+    let mut weather =
+        bar.weather.then(|| weather::Weather::spawn(&weather_city));
     let mut builtins = status::read(&bar.modules);
     let mut tray_sampled = Instant::now();
     let mut state = BarState::new(spec);
@@ -137,6 +148,11 @@ fn main_loop() -> Result<(), String> {
         };
         let events = app.pump(wait).map_err(|error| error.to_string())?;
 
+        // 输入法切中英文只重采那一格：别的图标按周期走，不为它多启进程。
+        if ime_watch.changed() {
+            status::refresh_ime(&mut builtins, &bar.modules);
+        }
+
         if apply_requests(
             listener.poll(),
             &mut app,
@@ -151,11 +167,18 @@ fn main_loop() -> Result<(), String> {
             return Ok(());
         }
 
-        // 配置重载可能改了天气开关：开启就补起线程，关闭就丢掉线程并把
-        // 中岛上的天气清掉，避免显示上一次的旧数据。
+        // 配置重载可能改了天气开关或城市：开启就补起线程，关闭就丢掉线程
+        // 并把中岛上的天气清掉，避免显示上一次的旧数据。城市变了则换一个
+        // 线程，旧快照同时作废——留着旧城市的温度比空着更容易误导人。
+        let city_changed = bar.weather && bar.weather_city != weather_city;
         if bar.weather && weather.is_none() {
-            weather = Some(weather::Weather::spawn());
+            weather_city = bar.weather_city.clone();
+            weather = Some(weather::Weather::spawn(&weather_city));
             dirty = true;
+        } else if city_changed {
+            weather_city = bar.weather_city.clone();
+            weather = Some(weather::Weather::spawn(&weather_city));
+            dirty |= state.set_weather(None);
         } else if !bar.weather && weather.is_some() {
             weather = None;
             dirty |= state.set_weather(None);
@@ -535,6 +558,24 @@ fn on_input(
                     return Effect::default();
                 }
                 let region = region_at(*x, *y);
+                let mut acted = secondary(region, state);
+                // 输入法图标的右键是「调外观」：浮层由输入法自己画，状态栏
+                // 只告诉它贴着哪条边、离图标多远——屏幕多大由它自己算。
+                if let Some(Region::Tray(index)) = region {
+                    if state
+                        .tray
+                        .get(index)
+                        .is_some_and(|item| item.kind == TrayKind::Ime)
+                    {
+                        // 图标的格子就在这一帧的布局里，不用再算一遍位置。
+                        if let Some(icon) =
+                            layout.and_then(|layout| layout.icons.get(index).copied())
+                        {
+                            let (menu_x, menu_y, edge) = ime_anchor(bar, icon);
+                            acted |= ime::menu(menu_x, menu_y, edge);
+                        }
+                    }
+                }
                 // 窗口胶囊的右键不是「立刻关窗」，而是弹出一份菜单：左键
                 // 只想切换窗口的人不会再因为手抖点掉一个正在用的窗口。
                 Effect {
@@ -542,7 +583,7 @@ fn on_input(
                         Some(Region::Window(index)) => Some(index),
                         _ => None,
                     },
-                    acted: secondary(region, state),
+                    acted,
                     ..Effect::default()
                 }
             }
@@ -671,8 +712,10 @@ fn activate(
                     // 音量图标点开音量面板：输出与麦克风都在那里调。
                     TrayKind::Audio | TrayKind::Tray => {}
                     TrayKind::Ime => {
+                        // 中英切换由输入法进程自己完成，这里只递一条指令，
+                        // 不读它的回复：它忙不忙都不该影响状态栏。
                         return Effect {
-                            acted: status::toggle_ime(),
+                            acted: ime::toggle(),
                             close_tray: true,
                             ..Effect::default()
                         };
@@ -748,6 +791,42 @@ fn panel_anchor(
         top: bar.panel_top(),
         screen,
     })
+}
+
+/// 输入法浮层的贴靠点：图标在屏幕上的位置，换算成「贴着哪条边、离这条边
+/// 多远」。
+///
+/// 上下栏里栏是横向拉满的，所以图标的横坐标加上左侧外边距就是屏幕横坐标；
+/// 左右栏里栏是纵向拉满的，同理只拿得到纵坐标。缺的那一维交给输入法自己按
+/// output 尺寸补——状态栏不猜屏幕有多大。
+fn ime_anchor(bar: &BarFile, icon: Rect) -> (i32, i32, ime::Edge) {
+    let side = bar.margin_side as i32;
+    // 浮层与栏之间留一档和窗口一样的间距，看起来才像同一套排版。
+    let gap = bar.window_gap.round() as i32;
+    // 栏到屏幕边缘的距离 + 栏本身厚度：从这条边量到栏的另一侧。
+    let across = bar.layer_margin() + bar.surface_thickness() as i32 + gap;
+    match bar.position.as_str() {
+        "bottom" => (
+            icon.center_x().round() as i32 + side,
+            across,
+            ime::Edge::Bottom,
+        ),
+        "left" => (
+            across,
+            icon.center_y().round() as i32 + side,
+            ime::Edge::Left,
+        ),
+        "right" => (
+            across,
+            icon.center_y().round() as i32 + side,
+            ime::Edge::Right,
+        ),
+        _ => (
+            icon.center_x().round() as i32 + side,
+            bar.panel_top(),
+            ime::Edge::Top,
+        ),
+    }
 }
 
 /// 右键动作：音量图标切麦克风静音。

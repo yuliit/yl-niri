@@ -135,6 +135,8 @@ pub struct Geometry {
     pub crumbs: Vec<layout::Crumb>,
     /// 标签栏各标签的矩形：标签宽度依赖实测文字，只有绘制层量得准。
     pub tabs: Vec<Rect>,
+    /// 搜索框光标位置：输入法绑定每帧拿它贴候选窗。
+    pub caret: Option<Rect>,
 }
 
 /// 一张解码好的缩略图：RGBA8、行优先。
@@ -234,7 +236,7 @@ pub fn draw(
     canvas.clear(Color::TRANSPARENT);
     let bounds = canvas.bounds();
     widget::window_glass(canvas, bounds, scene.tokens);
-    let crumbs = draw_toolbar(canvas, text, scene);
+    let (crumbs, caret) = draw_toolbar(canvas, text, scene);
     let tabs = draw_tabs(canvas, text, scene);
     draw_sidebar(canvas, text, scene);
     draw_content(canvas, text, scene);
@@ -243,14 +245,14 @@ pub fn draw(
     draw_sort_menu(canvas, text, scene);
     draw_menu(canvas, text, scene);
     draw_dialog(canvas, text, scene);
-    Geometry { crumbs, tabs }
+    Geometry { crumbs, tabs, caret }
 }
 
 fn draw_toolbar(
     canvas: &mut Canvas,
     text: &mut TextEngine,
     scene: &Scene,
-) -> Vec<layout::Crumb> {
+) -> (Vec<layout::Crumb>, Option<Rect>) {
     let t = scene.tokens;
     let layout = &scene.layout;
     let nav = scene.nav;
@@ -350,37 +352,26 @@ fn draw_toolbar(
     icon::more_vertical(canvas, menu_content, menu_color);
     // 没在输入、也没有过滤词时，搜索框就是地址栏：里面直接铺当前路径的
     // 面包屑，点任意一级就能跳回去。一旦聚焦或敲了字，路径让位给输入态。
-    let crumbs = if !scene.focus_search && nav.filter.is_empty() {
-        draw_crumbs(canvas, text, scene)
+    let (crumbs, caret) = if !scene.focus_search && nav.filter.is_empty() {
+        (draw_crumbs(canvas, text, scene), None)
     } else {
+        let body = scene.scale.role(TypeRole::Body);
         if nav.filter.is_empty() {
             let placeholder = "搜索当前目录";
             let color = t.on_surface_variant.fade(0.7);
-            text.draw_ellipsized(
-                canvas,
-                placeholder,
-                text_rect,
-                scene.scale.role(TypeRole::Body),
-                color,
-            );
-        } else {
-            text.draw_ellipsized(
-                canvas,
-                &nav.filter,
-                text_rect,
-                scene.scale.role(TypeRole::Body),
-                t.on_surface,
-            );
+            text.draw_ellipsized(canvas, placeholder, text_rect, body, color);
         }
-        if scene.focus_search && scene.caret_on {
-            let caret_x = text_rect.x
-                + text.measure(&nav.filter, scene.scale.role(TypeRole::Body))
-                + 1.0;
-            let caret =
-                Rect::new(caret_x, text_rect.y + 8.0, 1.5, text_rect.h - 16.0);
-            canvas.fill_rect(caret, t.primary);
-        }
-        Vec::new()
+        // 正文、预编辑串与光标都由统一输入框画：拼写期间预编辑排在光标处，
+        // 文字宽过框时整体左推，光标不会跑到框外。
+        let caret = nav.filter.draw(
+            canvas,
+            text,
+            text_rect,
+            body,
+            t,
+            scene.focus_search && scene.caret_on,
+        );
+        (Vec::new(), Some(caret))
     };
 
     // 排序菜单按钮：托盘式的下折箭头，点开是图标大小与六档排序。
@@ -400,7 +391,7 @@ fn draw_toolbar(
         },
     );
     draw_view_toggle(canvas, scene);
-    crumbs
+    (crumbs, caret)
 }
 
 /// 视图切换：列表 / 网格两个等分格，选中块随切换在格间滑过去。

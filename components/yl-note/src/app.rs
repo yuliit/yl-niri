@@ -15,10 +15,10 @@ use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
 use yl_ipc::Component;
 use yl_ui::{
-    load_config, palette_from, Canvas, FeedbackSet, Material, MotionSpec,
-    Shape, TextEngine, Tokens, TypeScale,
+    load_config, Canvas, FeedbackSet, MotionSpec, Shape, TextEngine, Tokens,
+    TypeScale,
 };
-use yl_wayland::PointerButton;
+use yl_wayland::{CursorRect, PointerButton, TextInputEvent};
 
 use crate::buffer::Buffer;
 #[cfg(test)]
@@ -53,6 +53,8 @@ struct EditorApp {
     press_close: bool,
     close: FeedbackSet,
     message: Option<String>,
+    /// 输入法正在拼写的串：只画在光标处，还没进正文。
+    preedit: String,
     quit: bool,
 }
 
@@ -78,6 +80,7 @@ impl EditorApp {
             press_close: false,
             close: FeedbackSet::new(MotionSpec::from_config(&config.motion)),
             message: None,
+            preedit: String::new(),
             quit: false,
         };
         if let Some(path) = std::env::args().nth(1) {
@@ -141,6 +144,7 @@ impl EditorApp {
             language: self.language,
             status: "编辑中",
             message: self.message.as_deref(),
+            preedit: &self.preedit,
             close: self.close.get(0),
         }
     }
@@ -163,6 +167,8 @@ impl EditorApp {
         }
 
         if let Some(ch) = keymap::text(code, self.shift) {
+            // 直接敲字说明用户在绕过输入法：留着旧预编辑会与正文叠在一起。
+            self.preedit.clear();
             self.buffer.insert_char(ch);
             self.message = None;
             self.scroll_to_cursor();
@@ -170,6 +176,18 @@ impl EditorApp {
         }
 
         let extend = self.shift;
+        // 改正文的按键同样代表绕过输入法，预编辑不能留着。
+        if matches!(
+            keymap::named(code),
+            Some(
+                NamedKey::Enter
+                    | NamedKey::Backspace
+                    | NamedKey::Delete
+                    | NamedKey::Tab
+            )
+        ) {
+            self.preedit.clear();
+        }
         let changed = match keymap::named(code) {
             Some(NamedKey::Enter) => {
                 self.buffer.newline();
@@ -261,6 +279,46 @@ impl EditorApp {
     fn scroll_to_cursor(&mut self) {
         let rows = self.layout().rows.max(1);
         self.buffer.scroll_to_cursor(rows);
+    }
+
+    /// 输入法候选窗该贴在哪儿：光标左边沿、当前行顶端。
+    fn text_cursor(&self) -> CursorRect {
+        let layout = self.layout();
+        let (x, y) = layout::cursor_pixel(&layout, &self.buffer);
+        CursorRect::new(x, y, layout.advance, layout.line_h)
+    }
+
+    /// 输入法下发的一批结果：预编辑只画在光标处，上屏才写进正文。
+    fn on_text_input(&mut self, event: &TextInputEvent) -> bool {
+        match event {
+            TextInputEvent::Preedit { text, .. } => {
+                if self.preedit == *text {
+                    return false;
+                }
+                self.preedit.clone_from(text);
+                true
+            }
+            TextInputEvent::Commit { text } => {
+                let had = !self.preedit.is_empty();
+                self.preedit.clear();
+                if text.is_empty() {
+                    return had;
+                }
+                self.buffer.insert_str(text);
+                self.message = None;
+                self.scroll_to_cursor();
+                true
+            }
+            // 输入法改写已上屏内容：协议给的是字节数，交给缓冲折算成字符。
+            TextInputEvent::Delete { before, after } => {
+                let had = !self.preedit.is_empty();
+                self.preedit.clear();
+                self.buffer.delete_surrounding(*before, *after);
+                self.message = None;
+                self.scroll_to_cursor();
+                had || *before > 0 || *after > 0
+            }
+        }
     }
 
     fn on_click(&mut self, button: PointerButton, x: f64, y: f64) -> bool {
@@ -423,6 +481,14 @@ impl WindowState for EditorApp {
         EditorApp::sync_feedback(self, now)
     }
 
+    fn text_cursor(&self) -> Option<CursorRect> {
+        Some(EditorApp::text_cursor(self))
+    }
+
+    fn on_text_input(&mut self, event: &TextInputEvent) -> bool {
+        EditorApp::on_text_input(self, event)
+    }
+
     fn paint(&mut self, canvas: &mut Canvas, text: &mut TextEngine) {
         let scene = self.scene();
         paint::draw(canvas, text, &scene);
@@ -432,6 +498,7 @@ impl WindowState for EditorApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yl_ui::palette_from;
 
     fn app_with(text: &str) -> EditorApp {
         let config = yl_core::config::Config::default();
@@ -452,6 +519,7 @@ mod tests {
             press_close: false,
             close: FeedbackSet::new(MotionSpec::from_config(&config.motion)),
             message: None,
+            preedit: String::new(),
             quit: false,
         }
     }

@@ -6,6 +6,7 @@
 
 use yl_core::audio::Device;
 use yl_core::civil::YearMonth;
+use yl_ui::field::Field;
 
 use crate::desktop::AppEntry;
 use crate::fuzzy;
@@ -157,7 +158,9 @@ pub struct Hit {
 /// 启动器输入状态。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Launcher {
-    pub query: String,
+    /// 搜索框：文本、光标与输入法预编辑都在 `Field` 里，与开始菜单、剪贴板
+    /// 用的是同一个控件。
+    pub query: Field,
     pub selected: usize,
     /// 列表顶端停在第一行的多少：`0.0` 是第一行贴顶，`0.5` 是滚了半行。
     ///
@@ -179,14 +182,14 @@ impl Launcher {
 
     /// 插入一个字符，并把选中项归零（结果集变了，旧下标失去意义）。
     pub fn push_char(&mut self, ch: char) {
-        self.query.push(ch);
+        self.query.insert_char(ch);
         self.selected = 0;
         self.scroll = 0.0;
     }
 
     /// 退格。
     pub fn backspace(&mut self) {
-        self.query.pop();
+        self.query.backspace();
         self.selected = 0;
         self.scroll = 0.0;
     }
@@ -271,7 +274,7 @@ impl Launcher {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Start {
     /// 搜索框内容；为空时显示已固定网格。
-    pub query: String,
+    pub query: Field,
     /// 网格或结果列表里键盘选中的下标。
     ///
     /// 网格下标指向 `Panel::pinned`，搜索下标指向 `hits`；两者不会同时
@@ -310,14 +313,14 @@ impl Start {
 
     /// 插入一个字符，并把选中项归零（结果集变了，旧下标失去意义）。
     pub fn push_char(&mut self, ch: char) {
-        self.query.push(ch);
+        self.query.insert_char(ch);
         self.selected = 0;
         self.scroll = 0.0;
     }
 
     /// 退格。
     pub fn backspace(&mut self) {
-        self.query.pop();
+        self.query.backspace();
         self.selected = 0;
         self.scroll = 0.0;
     }
@@ -447,7 +450,7 @@ pub struct Clipboard {
     pub entries: Vec<String>,
     /// 命中条目在 `entries` 里的下标。
     pub hits: Vec<usize>,
-    pub query: String,
+    pub query: Field,
     pub selected: usize,
     /// 可见窗口从第几条命中开始画。
     pub offset: usize,
@@ -489,7 +492,7 @@ impl Clipboard {
 
     /// 插入一个字符。
     pub fn push_char(&mut self, ch: char) {
-        self.query.push(ch);
+        self.query.insert_char(ch);
         self.selected = 0;
         self.offset = 0;
         self.refilter();
@@ -497,7 +500,7 @@ impl Clipboard {
 
     /// 退格。
     pub fn backspace(&mut self) {
-        self.query.pop();
+        self.query.backspace();
         self.selected = 0;
         self.offset = 0;
         self.refilter();
@@ -1211,15 +1214,11 @@ impl Panel {
 
     /// 按当前查询重算命中列表。
     ///
-    /// 启动器是「上来就打字」的入口，空查询不铺全部应用：铺成一份全量清单
-    /// 时首行会被当成选中项，回车或随手点一下就开掉排在最前的应用（按名字
-    /// 排序常常是系统自带的 Alacritty），看起来就像面板自己乱开终端。想浏览
-    /// 装了什么，走开始菜单的固定区。
+    /// 空查询铺全部应用：启动器一打开就该看到装了什么，而不是一片空白等着
+    /// 用户先打字。`fuzzy` 把空查询视为「匹配一切」，所以这里不必单独分支，
+    /// 直接走 [`filter`] 即可，排序按名字升序。
     pub fn refilter(&mut self, entries: &[AppEntry]) {
-        self.hits = match self.launcher.query.is_empty() {
-            true => Vec::new(),
-            false => filter(entries, &self.launcher.query),
-        };
+        self.hits = filter(entries, &self.launcher.query);
         self.launcher.clamp(self.hits.len());
     }
 
@@ -1421,7 +1420,7 @@ mod tests {
     #[test]
     fn wheel_scroll_on_empty_list_is_noop() {
         let mut launcher = Launcher {
-            query: String::new(),
+            query: Field::new(),
             selected: 4,
             scroll: 2.0,
         };
@@ -1574,7 +1573,7 @@ mod tests {
     #[test]
     fn typing_resets_selection() {
         let mut launcher = Launcher {
-            query: String::new(),
+            query: Field::new(),
             selected: 5,
             scroll: 3.0,
         };
@@ -1602,15 +1601,14 @@ mod tests {
     }
 
     #[test]
-    fn launcher_lists_nothing_until_typed() {
-        // 启动器空查询不铺全量清单：没有输入就没有结果，也就没有「默认选中
-        // 第一行」这件事——否则回车或随手一点就会开出排在最前的应用（字母序
-        // 第一常常是系统自带的 Alacritty），看起来就像面板自己乱开终端。
+    fn launcher_lists_everything_until_typed() {
+        // 空查询铺全部应用：呼出启动器就能看到装了什么，而不是一片空白等着
+        // 用户先打字。选中项落在首行，回车直接开排在最前的那个。
         let entries = entries();
         let mut panel = Panel::new(0);
         panel.refilter(&entries);
-        assert!(panel.hits.is_empty());
-        assert!(panel.selected_entry().is_none());
+        assert_eq!(panel.hits.len(), entries.len());
+        assert!(panel.selected_entry().is_some());
 
         panel.launcher.push_char('终');
         panel.refilter(&entries);
@@ -1622,8 +1620,8 @@ mod tests {
 
         panel.launcher.backspace();
         panel.refilter(&entries);
-        assert!(panel.hits.is_empty());
-        assert!(panel.selected_entry().is_none());
+        assert_eq!(panel.hits.len(), entries.len(), "退格回空查询要还原全量");
+        assert!(panel.selected_entry().is_some());
     }
 
     #[test]

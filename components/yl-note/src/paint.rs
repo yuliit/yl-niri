@@ -23,6 +23,8 @@ pub struct Scene<'a> {
     pub language: Language,
     pub status: &'a str,
     pub message: Option<&'a str>,
+    /// 输入法正在拼写的串，画在光标右侧。
+    pub preedit: &'a str,
     pub close: Feedback,
 }
 
@@ -36,6 +38,7 @@ pub fn draw(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     draw_current_line(canvas, scene);
     draw_selection(canvas, scene);
     draw_text(canvas, text, scene);
+    draw_preedit(canvas, text, scene);
     draw_cursor(canvas, scene);
     draw_status(canvas, text, scene);
 }
@@ -204,7 +207,14 @@ fn token_color(token: Token, t: &Tokens) -> Color {
     }
 }
 
-fn draw_cursor(canvas: &mut Canvas, scene: &Scene) {
+/// 预编辑串：从光标处往右排，底下一条细线表示「还没定稿」。
+///
+/// 光标由 [`draw_cursor`] 画在整串末尾，所以这里不再额外让开 2px：让开反而
+/// 会在串首和光标之间留一道缝，看起来像文字排在了光标后面。
+fn draw_preedit(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
+    if scene.preedit.is_empty() {
+        return;
+    }
     let layout = &scene.layout;
     let row = scene
         .buffer
@@ -215,7 +225,40 @@ fn draw_cursor(canvas: &mut Canvas, scene: &Scene) {
         return;
     }
     let (x, y) = layout::cursor_pixel(layout, scene.buffer);
-    let rect = yl_ui::Rect::new(x, y, 2.0, layout.line_h);
+    let baseline = y
+        + (layout.line_h + text.ascent(FONT_SIZE) - text.descent(FONT_SIZE))
+            * 0.5;
+    text.draw_mono(
+        canvas,
+        scene.preedit,
+        x,
+        baseline,
+        FONT_SIZE,
+        scene.tokens.on_surface,
+        true,
+    );
+    let width = scene.preedit.chars().count() as f32 * layout.advance;
+    canvas.fill_rect(
+        yl_ui::Rect::new(x, y + layout.line_h - 1.0, width, 1.0),
+        scene.tokens.primary,
+    );
+}
+
+fn draw_cursor(canvas: &mut Canvas, scene: &Scene) {
+    let layout = &scene.layout;
+    let row = scene
+        .buffer
+        .cursor
+        .line
+        .saturating_sub(scene.buffer.scroll_line);
+    if row >= layout.rows {
+        return;
+    }
+    // 拼写期间光标跟在预编辑串末尾：串是从光标处往右排的，不往后挪这一段，
+    // 竖条就会压在拼音首字母上，屏幕上看起来就是「文字在光标后面」。
+    let advance = scene.preedit.chars().count() as f32 * layout.advance;
+    let (x, y) = layout::cursor_pixel(layout, scene.buffer);
+    let rect = yl_ui::Rect::new(x + advance, y, 2.0, layout.line_h);
     canvas.fill_rect(rect, scene.tokens.primary);
 }
 

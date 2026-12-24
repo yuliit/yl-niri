@@ -14,8 +14,12 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
 
-/// 拉取地址：`%t` 是气温、`%C` 是英文天气描述，`~` 作分隔符。
-const ENDPOINT: &str = "https://wttr.in/?format=%t~%C";
+/// 拉取地址模板：`%t` 是气温、`%C` 是英文天气描述，`~` 作分隔符。
+///
+/// 城市放在路径里（`https://wttr.in/北京`），空城市退回根路径，服务端按
+/// 请求来源的公网 IP 自动定位。URL 里的空格要写成 `+`，否则 `curl` 会把它
+/// 当成参数分隔，直接报错退出。
+const ENDPOINT: &str = "https://wttr.in/{}?format=%t~%C";
 
 /// 成功之后隔多久再问一次。
 const REFRESH: Duration = Duration::from_secs(30 * 60);
@@ -88,12 +92,17 @@ pub struct Weather {
 
 impl Weather {
     /// 起一个后台线程，立刻拉第一次。
-    pub fn spawn() -> Self {
+    ///
+    /// `city` 是配置里选定的城市，空串表示按公网 IP 自动定位。城市只在
+    /// 线程启动时读一次：改城市要走「停旧线程、起新线程」这条路径，因为
+    /// 请求地址是在循环里算的，中途换城市没有可靠的切换点。
+    pub fn spawn(city: &str) -> Self {
         let (report_tx, reports) = mpsc::channel();
         let (stop, stop_rx) = mpsc::channel();
+        let city = city.to_string();
         let spawned = thread::Builder::new()
             .name("yl-bar-weather".into())
-            .spawn(move || serve(report_tx, stop_rx));
+            .spawn(move || serve(&city, report_tx, stop_rx));
         if let Err(error) = spawned {
             eprintln!("[yl-bar] 启动天气线程失败：{error}");
         }
@@ -112,9 +121,10 @@ impl Drop for Weather {
     }
 }
 
-fn serve(reports: Sender<Report>, stop: Receiver<()>) {
+fn serve(city: &str, reports: Sender<Report>, stop: Receiver<()>) {
+    let endpoint = endpoint_for(city);
     loop {
-        let wait = match fetch() {
+        let wait = match fetch(&endpoint) {
             Some(report) => {
                 if reports.send(report).is_err() {
                     return;
@@ -130,10 +140,19 @@ fn serve(reports: Sender<Report>, stop: Receiver<()>) {
     }
 }
 
+/// 把城市名拼成请求地址：空格转 `+`，其余字符原样保留（`wttr.in` 认 UTF-8）。
+fn endpoint_for(city: &str) -> String {
+    let city = city.trim();
+    if city.is_empty() {
+        return ENDPOINT.replace("{}", "");
+    }
+    ENDPOINT.replace("{}", &city.replace(' ', "+"))
+}
+
 /// 问一次天气；失败（断网、超时、返回不合格式）返回 `None`。
-fn fetch() -> Option<Report> {
+fn fetch(endpoint: &str) -> Option<Report> {
     let mut command = Command::new("curl");
-    command.args(["-sS", "--max-time", "8", ENDPOINT]);
+    command.args(["-sS", "--max-time", "8", endpoint]);
     let output = yl_core::proc::output(&mut command, TIMEOUT)?;
     if !output.status.success() {
         return None;
@@ -165,10 +184,28 @@ fn parse_temp(text: &str) -> Option<i16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, Condition, Report};
+    use super::{endpoint_for, parse, Condition, Report};
 
     fn report(temp: i16, condition: Condition) -> Option<Report> {
         Some(Report { condition, temp })
+    }
+
+    #[test]
+    fn empty_city_falls_back_to_ip_lookup() {
+        assert_eq!(endpoint_for(""), "https://wttr.in/?format=%t~%C");
+        assert_eq!(endpoint_for("   "), "https://wttr.in/?format=%t~%C");
+    }
+
+    #[test]
+    fn city_goes_into_the_path_with_spaces_escaped() {
+        assert_eq!(
+            endpoint_for("北京"),
+            "https://wttr.in/北京?format=%t~%C"
+        );
+        assert_eq!(
+            endpoint_for("New York"),
+            "https://wttr.in/New+York?format=%t~%C"
+        );
     }
 
     #[test]

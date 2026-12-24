@@ -114,7 +114,8 @@ clock_seconds = true
 clock_date = true
 # 时钟右侧显示天气图标与气温，需要联网。
 weather = true
-# "always" / "autohide" / "hidden"
+# 停靠栏（yl-dock）的显示方式：always 常驻 / autohide 自动隐藏 / hidden 不启动。
+# 设置里这个开关归「插件」页——它是有独立进程的可选组件，hidden 就等于卸载。
 dock = "always"
 
 [bar.modules]
@@ -294,6 +295,15 @@ charge_limit = 0
 battery_idle_scale = 50
 # 台式机是否允许空闲挂起；默认 false，避免照抄笔记本配置后台式机睡过去。
 desktop_allow_suspend = false
+
+[plugins]
+# 可选能力的安装与卸载开关：关掉的插件不再随会话启动，也不再发网络请求。
+# 输入法（yl-ime）：关掉后 niri.kdl 不再拉起它，重启或重载配置后生效。
+ime = true
+# 天气：关掉后状态栏不显示天气，也不再联网拉取。
+weather = true
+# 天气城市，空串表示按公网 IP 自动定位；也可以写中文城市名，如 "北京"。
+weather_city = ""
 "#;
 
 /// 生成默认配置与目录树。
@@ -1037,6 +1047,7 @@ mod tests {
             "[idle]",
             "[night]",
             "[power]",
+            "[plugins]",
         ] {
             assert!(TEMPLATE.contains(section), "模板缺少 {section}");
         }

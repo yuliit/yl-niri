@@ -11,9 +11,9 @@
 pub mod types;
 
 pub use types::{
-    Anchors, Error, Event, InputEvent, Keyboard, Layer, LayerOptions, Margin,
-    OutputInfo, PointerButton, ResizeEdges, SurfaceId, WindowOptions,
-    WorkspaceInfo,
+    Anchors, CursorRect, Error, Event, InputEvent, Keyboard, Layer,
+    LayerOptions, Margin, OutputInfo, PointerButton, ResizeEdges, SurfaceId,
+    TextInputEvent, WindowOptions, WorkspaceInfo,
 };
 
 mod linux;

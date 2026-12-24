@@ -12,7 +12,12 @@ use yl_ui::{
     load_config, reuse_frame, text_engine_for, Canvas, Frame, FrameUpload,
     TextEngine, Tokens,
 };
-use yl_wayland::{App, Event, InputEvent, PointerButton, SurfaceId};
+use yl_wayland::{
+    App, CursorRect, Event, InputEvent, PointerButton, SurfaceId,
+    TextInputEvent,
+};
+
+use crate::field::TextBinding;
 
 /// 一个窗口组件固定不变的几项：IPC 套接字、窗口标识与基准尺寸。
 pub struct Spec {
@@ -84,6 +89,19 @@ pub trait WindowState {
         false
     }
 
+    /// 输入法该把候选窗摆在哪儿；`None` 表示当前不接受输入法文本。
+    ///
+    /// 返回的是「真正的光标」，而不是整个输入框：候选窗贴着它弹出来，
+    /// 给输入框会让候选窗离正在拼写的字很远。
+    fn text_cursor(&self) -> Option<CursorRect> {
+        None
+    }
+
+    /// 输入法下发的一批文本结果（预编辑、上屏、删除）。
+    fn on_text_input(&mut self, _event: &TextInputEvent) -> bool {
+        false
+    }
+
     /// 每帧推进一次：返回是否还有动画在跑。默认只同步悬停反馈。
     fn advance(&mut self, now: Instant, _dt: f64) -> bool {
         self.sync_feedback(now)
@@ -115,6 +133,8 @@ pub struct Window {
     engine: Option<TextEngine>,
     upload: FrameUpload,
     inhibited: bool,
+    /// 与合成器的文本输入绑定状态：谁在编辑、光标在哪，都由它跟着输入框走。
+    text: TextBinding,
     closing: bool,
 }
 
@@ -133,6 +153,7 @@ impl Window {
             engine: None,
             upload: FrameUpload::new(),
             inhibited: false,
+            text: TextBinding::default(),
             closing: false,
         })
     }
@@ -177,6 +198,17 @@ impl Window {
             (false, true) => self.release_shortcuts(),
             _ => {}
         }
+    }
+
+    /// 让文本输入跟随「当前有没有在编辑」。
+    ///
+    /// 组件只回答「光标在哪」，绑不绑、绑哪个表面由 [`TextBinding`] 管：那里
+    /// 只在状态真正变化时才发请求，避免每帧重复 `enable` 打断正在拼写的字。
+    fn sync_text_input<S: WindowState>(&mut self, state: &S) {
+        let Some(id) = self.surface else {
+            return;
+        };
+        self.text.bind(&mut self.app, id, state.text_cursor());
     }
 
     /// 尺寸变化后重建帧与文字引擎，旧缓冲能复用就复用。
@@ -295,6 +327,9 @@ impl Window {
                     y,
                 } => self.press(*button, *pressed, *x, *y, state)?,
             },
+            Event::TextInput { id, event } if mine(id) => {
+                state.on_text_input(event)
+            }
             _ => false,
         };
         Ok(dirty)
@@ -451,6 +486,7 @@ fn run_loop<S: WindowState>(
 
         dirty |= state.after_events(&mut window);
         window.sync_inhibit(state.capture_active());
+        window.sync_text_input(&state);
         if state.quit() {
             return Ok(());
         }

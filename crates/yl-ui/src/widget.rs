@@ -1792,7 +1792,10 @@ pub fn divider(canvas: &mut Canvas, rect: Rect, tokens: &Tokens) {
 }
 
 /// 左右等距内缩，`pad` 超过一半时退化为零宽。
-fn content_inset(rect: Rect, pad: f32) -> Rect {
+///
+/// 搜索框的内容区就按 [`search_field`] 里的同一份内缩算，绘制与输入法光标
+/// 上报共用，两边才不会错位。
+pub fn content_inset(rect: Rect, pad: f32) -> Rect {
     rect.inset(Insets {
         left: pad,
         top: 0.0,
