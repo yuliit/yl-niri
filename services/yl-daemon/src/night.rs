@@ -52,7 +52,7 @@ impl Actor {
                     // 启动瞬间 output 还没枚举完，gamma 控制对象自然还没建，
                     // 报的是同一个「缺少全局对象」。这是时序而不是能力问题：
                     // 标记成不支持会让整场会话都失去暖色，所以只静默等下一次
-                    // output 变化重发。真正不支持时 output 已经在了，照常标记。
+                    // output 变化重发。真正不支持时 output 已经在了，仍然标记。
                     if app.outputs().is_empty() {
                         return Ok(String::new());
                     }

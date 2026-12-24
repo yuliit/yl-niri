@@ -179,7 +179,7 @@ pub const NETWORK_INK: Ink = Ink::new(18.0, 19.5);
 
 pub fn network(canvas: &mut Canvas, rect: Rect, color: Color) {
     let g = Grid::new(rect);
-    // 照 Material Symbols 的 `lan` 图标画：三个节点连成一个三角拓扑。放弃
+    // 参考 Material Symbols 的 `lan` 图标画：三个节点连成一个三角拓扑。放弃
     // 自创造型，是因为系统级图标用户早就眼熟了，认它比认一个自己画的插头
     // 快得多。
     //

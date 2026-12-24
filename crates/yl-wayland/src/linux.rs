@@ -779,7 +779,7 @@ impl App {
 
 /// 这个合成器能不能接输入法（有没有 `zwp_text_input_manager_v3`）。
 ///
-/// 不能时组件不必改变任何行为：键盘事件照旧直接到 [`InputEvent::Key`]，
+/// 不能时组件不必改变任何行为：键盘事件仍直接到 [`InputEvent::Key`]，
 /// 预编辑相关的事件则永远不会出现。
     pub fn supports_text_input(&self) -> bool {
         self.state.text_input.is_some()
@@ -2607,7 +2607,7 @@ impl
 }
 
 /// 抑制器会告知「现在是否真的生效」，但捕获逻辑不依赖它：
-/// 合成器没把抑制器挂到焦点表面上时，按键照常走全局 binds，用户再按一次即可。
+/// 合成器没把抑制器挂到焦点表面上时，按键仍走全局 binds，用户再按一次即可。
 impl
     Dispatch<
         zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,

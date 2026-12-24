@@ -89,7 +89,7 @@ mod imp {
     }
 
     impl Bus {
-        /// 拉起总线线程；失败时返回一个永远没有事件的句柄，界面照常显示。
+        /// 拉起总线线程；失败时返回一个永远没有事件的句柄，界面仍正常显示。
         pub fn spawn() -> Self {
             let (event_tx, events) = mpsc::channel();
             let (commands, command_rx) = mpsc::channel();

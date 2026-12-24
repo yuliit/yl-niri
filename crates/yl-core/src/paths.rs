@@ -124,7 +124,7 @@ pub fn ensure_dirs() -> io::Result<()> {
 /// 原子写入：先写临时文件再改名，避免半截文件被组件读到。
 pub fn atomic_write(path: &Path, contents: &str) -> io::Result<()> {
     // 内容与磁盘上完全一致时直接返回：派生配置每次重载都会整体重算一遍，内容
-    // 通常没变；此时若照常改名落盘，mtime 会跟着变，正在监听这些文件的外部
+    // 通常没变；此时若直接改名落盘，mtime 会跟着变，正在监听这些文件的外部
     // 程序（niri 读生成的 kdl、终端读 yl-term.toml）就会空重新解析一次。
     if fs::read_to_string(path).is_ok_and(|existing| existing == contents) {
         return Ok(());

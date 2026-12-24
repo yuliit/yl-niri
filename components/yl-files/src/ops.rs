@@ -532,7 +532,7 @@ mod tests {
         // 中间一项不存在：整批不该因为这一项停手。
         let sources = vec![dir.join("missing.txt"), dir.join("a.txt")];
         let batch = move_many(&sources, &dest);
-        assert_eq!(batch.ok(), 1, "存在的那一项照常落地");
+        assert_eq!(batch.ok(), 1, "存在的那一项正常落地");
         assert_eq!(batch.failed(), 1);
         assert!(dest.join("a.txt").exists());
         assert!(!dir.join("a.txt").exists());

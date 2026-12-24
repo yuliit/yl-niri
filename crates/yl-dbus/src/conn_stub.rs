@@ -2,7 +2,7 @@
 //!
 //! D-Bus 会话总线在 Linux 上走 Unix Socket，Windows / macOS 开发机上没有等价
 //! 传输。这里保留完整的方法签名，让上层代码不必到处 `cfg`：连接一律失败，
-//! 组件照常运行，只是拿不到通知等总线能力。
+//! 组件仍可运行，只是拿不到通知等总线能力。
 
 use crate::message::Message;
 

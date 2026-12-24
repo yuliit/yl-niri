@@ -91,7 +91,7 @@ impl Spectrum {
             }
             let level = db_level(mag);
             let prev = self.bars[b];
-            // 上升按时间常数逼近、下降按 decay 保持：鼓点照样顶起来，
+            // 上升按时间常数逼近、下降按 decay 保持：鼓点仍能顶起来，
             // 但单帧的毛刺不会再让柱子一帧一个样地乱跳。
             self.bars[b] = if level > prev {
                 prev + (level - prev) * rise

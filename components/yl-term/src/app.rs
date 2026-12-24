@@ -235,7 +235,7 @@ impl Term {
     ) -> Result<Self, String> {
         let palette = Palette::from(&file.colors, file.opacity);
         let config = load_config();
-        // 终端有自己的「不透明度」旋钮，整窗底色就照它来：壁纸从窗口底下
+        // 终端有自己的「不透明度」旋钮，整窗底色按它算：壁纸从窗口底下
         // 透出来，与全局透明度各管各的，不互相打架。
         let tokens =
             Tokens::from_term(&file.colors).with_window_alpha(file.opacity);
@@ -644,7 +644,7 @@ impl Term {
             return false;
         }
         // 菜单开着时按键先收菜单：Esc 只用来收起（不送进 shell），其它键收完
-        // 照常处理，免得「已经开始打字了、菜单还挂在屏幕上」。
+        // 按常规处理，免得「已经开始打字了、菜单还挂在屏幕上」。
         if self.menu.take().is_some()
             && keymap::named(code) == Some(NamedKey::Escape)
         {

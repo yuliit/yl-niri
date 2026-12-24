@@ -83,7 +83,7 @@ if [[ $- == *i* ]]; then
 
     [[ -n $YL_PROMPT_WIDTH ]] && budget=$YL_PROMPT_WIDTH
 
-    # 开头照 bash 原生 PS1 的 `\u@\h` 显示「用户名@主机名」：用户看惯了这一
+    # 开头参考 bash 原生 PS1 的 `\u@\h` 显示「用户名@主机名」：用户看惯了这一
     # 行，少了它就分不清当前是哪个账号、哪台机器。用户名与主机名都取 bash
     # 自带的变量，依旧零 fork；主机名去掉 `.domain` 后缀，免得白占宽度。
     who=${USER:-$LOGNAME}

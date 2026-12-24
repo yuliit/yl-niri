@@ -555,7 +555,7 @@ mod tests {
         flyout.set_hover(Some(1));
         assert!(flyout.on_leave());
         assert_eq!(flyout.hover, None);
-        // 指针回来照常高亮，浮层本身一直留着。
+        // 指针回来仍会高亮，浮层本身一直留着。
         assert!(flyout.set_hover(Some(1)));
         assert_eq!(flyout.hover, Some(1));
     }
@@ -792,7 +792,7 @@ mod tests {
 
     #[test]
     fn hit_testing_survives_a_sideways_slide() {
-        // 横着滑的浮层同样不能点错格子：位移换到 x 轴上，逆变换照样对得上。
+        // 横着滑的浮层同样不能点错格子：位移换到 x 轴上，逆变换同样对得上。
         let spec = MotionSpec::from_config(&yl_core::config::Motion::default());
         let mut flyout = Flyout::state(vec![0, 1], Slide::Right, spec);
         let start = Instant::now();

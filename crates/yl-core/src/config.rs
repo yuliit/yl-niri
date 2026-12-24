@@ -1561,7 +1561,7 @@ impl Default for Plugins {
 impl Plugins {
     fn clamp(&mut self) {
         // 城市名会拼进请求 URL 的路径里，也会原样写回 TOML：控制字符、
-        // 引号、斜杠、问号这类会破坏地址或转义的字符一律剔掉，中文照常保留
+        // 引号、斜杠、问号这类会破坏地址或转义的字符一律剔掉，中文保留
         // （`wttr.in` 认 UTF-8，写「北京」比写拼音更准）。
         self.weather_city.retain(|ch| {
             !ch.is_control()

@@ -990,7 +990,7 @@ mod tests {
         expanded[0] = true;
         let entries = crate::model::nav_entries(&expanded);
         let geom = nav_geom(&layout, &entries, 0.0);
-        // 收起的组也照样保留行（只是高度为 0）：行序不能跳，抽屉才有中间态。
+        // 收起的组也保留行（只是高度为 0）：行序不能跳，抽屉才有中间态。
         assert_eq!(geom.rows.len(), entries.len());
         assert_eq!(
             geom.pages.len(),

@@ -134,7 +134,7 @@ fn change_password(user: &str, password: &str) -> Result<(), String> {
         .stderr(Stdio::piped());
     let mut child = match command.spawn() {
         Ok(child) => child,
-        // 没装 pkexec 的机器上直接调用：本身有 root 权限时照样能成，
+        // 没装 pkexec 的机器上直接调用：本身有 root 权限时同样能成，
         // 否则由 chpasswd 自己报权限错误，比「找不到命令」清楚。
         Err(_) => {
             let mut direct = Command::new("chpasswd");

@@ -1613,7 +1613,7 @@ impl PanelApp {
         true
     }
 
-    /// 起一个后台线程去连 WiFi，面板照常转。
+    /// 起一个后台线程去连 WiFi，面板不受影响。
     fn start_wifi_connect(
         &mut self,
         device: String,
@@ -3416,7 +3416,7 @@ mod tests {
 
     #[test]
     fn pointer_leave_does_not_hide() {
-        // 鼠标挪开弹层照旧留着，与 M3 菜单一致。
+        // 鼠标挪开弹层仍会留着，与 M3 菜单一致。
         let mut state = state();
         state.panel.show(View::Quick);
         state.visible = true;

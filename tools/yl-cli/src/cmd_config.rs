@@ -296,7 +296,7 @@ critical_action = "notify"
 charge_limit = 0
 # 电池模式下空闲时长按此百分比缩短，10..100。
 battery_idle_scale = 50
-# 台式机是否允许空闲挂起；默认 false，避免照抄笔记本配置后台式机睡过去。
+# 台式机是否允许空闲挂起；默认 false，沿用笔记本配置会让台式机睡过去。
 desktop_allow_suspend = false
 
 [plugins]

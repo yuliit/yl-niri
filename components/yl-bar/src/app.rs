@@ -87,7 +87,7 @@ fn main_loop() -> Result<(), String> {
     let mut surface = create_layer(&mut app, &bar)?;
     app.set_wake_fd(listener.wake_fd());
     // 窗口与工作区走 niri 事件流：窗口一开一关，下一帧就能看到；静止时
-    // 这条通道上什么都没有，主循环照常完全阻塞。
+    // 这条通道上什么都没有，主循环仍完全阻塞。
     let windows = niri::Watcher::spawn();
     if let Some(fd) = windows.wake_fd() {
         app.add_wake_fd(fd);
@@ -878,7 +878,7 @@ fn toggle_tray(
     let Some(icon) = icon else {
         return false;
     };
-    // 没有图标也照常展开：里面会画一句「暂无托盘应用」，比点不动更明确。
+    // 没有图标也仍然展开：里面会画一句「暂无托盘应用」，比点不动更明确。
     let icons = app_indices(&state.tray_icons, builtins);
     let size = flyout::size(icons.len());
     let options = flyout::options(bar, icon, size, flyout::Align::Right);
@@ -1003,7 +1003,7 @@ fn on_flyout_input(
     event: &InputEvent,
     tray: &Tray,
 ) -> FlyoutEffect {
-    // 退场期间指针照旧落在同一块表面上，但这时候点下去等于点到一个正在
+    // 退场期间指针仍在同一块表面上，但这时候点下去等于点到一个正在
     // 消失的浮层：只清掉悬停与按下，不激活图标。
     if open.is_closing() {
         return FlyoutEffect {
