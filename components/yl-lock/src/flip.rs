@@ -5,6 +5,9 @@
 //! 改变翻多久。按帧累加的话，主循环偶尔的慢帧会把翻页越拖越长，拖到下一秒
 //! 的翻转接管时，画面就成了「卡住之后跳两个数字」。
 //!
+//! 进位链上的数字位错开起翻：59 → 00 时秒个位先折，秒十位、分个位依次跟上。
+//! 同时起翻的话，三张卡片的折页在同一时刻并排出现，整块时钟糊成一团。
+//!
 //! 状态与绘制分离，所以「走到第几秒该翻哪几位」可以在任意平台断言，不需要
 //! 屏幕。
 
@@ -23,15 +26,16 @@ pub const FLIP_MS: u32 = Durations::standard().medium2;
 /// 一次进行中的翻转：起点时刻、时长，以及最近一次推进算出的进度。
 #[derive(Clone, Copy, Debug)]
 struct Flip {
-    started: Instant,
+    /// 起翻时刻，可以晚于当前时刻（进位链上排队的位还没轮到）。
+    start: Instant,
     duration: Duration,
     progress: f32,
 }
 
 impl Flip {
-    fn new(now: Instant, duration_ms: u32) -> Self {
+    fn new(start: Instant, duration_ms: u32) -> Self {
         Self {
-            started: now,
+            start,
             duration: Duration::from_millis(u64::from(duration_ms.max(1))),
             progress: 0.0,
         }
@@ -39,7 +43,7 @@ impl Flip {
 
     /// 按墙钟重算进度，返回是否已经翻完。
     fn sync(&mut self, now: Instant) -> bool {
-        let elapsed = now.saturating_duration_since(self.started);
+        let elapsed = now.saturating_duration_since(self.start);
         if elapsed >= self.duration {
             self.progress = 1.0;
             return true;
@@ -69,18 +73,12 @@ impl Digit {
         }
     }
 
-    /// 换值：值没变就什么都不做，变了就重开一次翻转；`duration_ms` 为
-    /// `None` 时直接落定，不起动画。
-    fn set(
-        &mut self,
-        value: u8,
-        duration_ms: Option<u32>,
-        now: Instant,
-    ) -> bool {
+    /// 换值：值没变就什么都不做，变了就重开一次翻转；`flip` 为 `None` 时
+    /// 直接落定，不起动画。
+    fn set(&mut self, value: u8, flip: Option<Flip>) -> bool {
         if value == self.current {
             return false;
         }
-        let flip = duration_ms.map(|ms| Flip::new(now, ms));
         self.previous = match flip {
             Some(_) => self.current,
             None => value,
@@ -107,6 +105,14 @@ impl Digit {
     fn progress(&self) -> Option<f32> {
         self.flip.map(|flip| flip.progress)
     }
+}
+
+/// 进位链上相邻两位起翻的间隔。
+///
+/// 取翻转时长的三分之二：间隔等于时长会让五连进位拖过一秒，取得再短又回到
+/// 多位同时折页。按这个比例，任意时刻最多两位在折。
+fn carry_stagger(flip_ms: u32) -> u32 {
+    (flip_ms.saturating_mul(2) / 3).max(1)
 }
 
 /// 两次时间之间差了几秒；用来判断中间是否掉过拍。
@@ -159,8 +165,9 @@ impl FlipClock {
 
     /// 推进到新时间，返回是否有数字位变了（需要重绘）。
     ///
-    /// `now` 是新翻转的起点：主循环把「等到整秒」的那段时间排除在补间之外，
-    /// 否则第一帧就会吃掉好几帧的进度，看起来像翻得忽快忽慢。
+    /// `now` 是这一拍的时刻：主循环把「等到整秒」的那段时间排除在补间之外，
+    /// 否则第一帧就会吃掉好几帧的进度，看起来像翻得忽快忽慢。起翻时刻按进位
+    /// 链错开：最低位立刻起翻，往高位每位推后一个 `carry_stagger`。
     pub fn set_time(&mut self, time: Clock, now: Instant) -> bool {
         // 中间掉过拍（例如机器挂起过）时跨了不止一秒：翻过去只会让人以为
         // 数字翻错了，直接落定。
@@ -170,9 +177,17 @@ impl FlipClock {
         };
         self.time = time;
         let digits = time.digits();
+        let stagger = u64::from(carry_stagger(self.flip_ms));
+        let mut rank = 0;
         let mut changed = false;
-        for (slot, value) in self.digits.iter_mut().zip(digits) {
-            changed |= slot.set(value, duration, now);
+        for index in (0..self.digits.len()).rev() {
+            if digits[index] == self.digits[index].current {
+                continue;
+            }
+            let start = now + Duration::from_millis(stagger * rank);
+            let flip = duration.map(|ms| Flip::new(start, ms));
+            changed |= self.digits[index].set(digits[index], flip);
+            rank += 1;
         }
         changed
     }
@@ -255,12 +270,34 @@ mod tests {
     }
 
     #[test]
-    fn carry_flips_several_digits_at_once() {
-        let now = Instant::now();
+    fn carry_staggers_the_chain() {
+        let start = Instant::now();
         let mut clock = FlipClock::new(at(12, 34, 59));
-        assert!(clock.set_time(at(12, 35, 0), now));
+        assert!(clock.set_time(at(12, 35, 0), start));
         let flipping = (0..6).filter(|i| clock.digit(*i).2.is_some()).count();
-        assert_eq!(flipping, 3, "秒十、秒个、分个 三位同时翻");
+        assert_eq!(flipping, 3, "秒十、秒个、分个 三位都要翻");
+        // 秒个位立刻起翻，其余两位先排队停在旧值上
+        clock.advance(start + ms(10));
+        assert!(clock.digit(5).2.unwrap() > 0.0);
+        assert_eq!(clock.digit(4), (0, 5, Some(0.0)));
+        assert_eq!(clock.digit(3), (5, 4, Some(0.0)));
+
+        let stagger = Duration::from_millis(u64::from(carry_stagger(FLIP_MS)));
+        clock.advance(start + stagger / 2);
+        assert_eq!(clock.digit(4).2.unwrap(), 0.0, "秒十位还没轮到");
+        clock.advance(start + stagger + stagger / 2);
+        assert!(clock.digit(4).2.unwrap() > 0.0, "秒十位起翻");
+        assert_eq!(clock.digit(3).2.unwrap(), 0.0, "分个位还没轮到");
+    }
+
+    /// 排队中的位显示的是旧值，进度停在零，绘制层据此画出完整的旧数字。
+    #[test]
+    fn queued_digit_still_reads_as_old_value() {
+        let start = Instant::now();
+        let mut clock = FlipClock::new(at(12, 34, 59));
+        clock.set_time(at(12, 35, 0), start);
+        clock.advance(start);
+        assert_eq!(clock.digit(4), (0, 5, Some(0.0)));
     }
 
     #[test]

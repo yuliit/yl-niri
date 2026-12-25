@@ -748,13 +748,17 @@ impl Scene {
                     Rect::new(rect.x, fold, rect.w, flap),
                     shade,
                 );
-                self.cover.hline(
-                    rect.x,
-                    fold,
-                    rect.w,
-                    1.0,
-                    Color::rgba(0, 0, 0, 110),
-                );
+                // 折痕画在「新值上半张」与折页的交界上；没露出新值时不画，
+                // 否则刚起翻的那一帧会在卡片顶边多出一条暗线。
+                if revealed > 0.0 {
+                    self.cover.hline(
+                        rect.x,
+                        fold,
+                        rect.w,
+                        1.0,
+                        Color::rgba(0, 0, 0, 110),
+                    );
+                }
             }
         } else {
             // 后半程：上半张已是新值，旧值下半张只剩没被盖住的那一截。
@@ -778,13 +782,15 @@ impl Scene {
                     Rect::new(rect.x, rect.y + half, rect.w, flap),
                     shade,
                 );
-                self.cover.hline(
-                    rect.x,
-                    rect.y + half + flap,
-                    rect.w,
-                    1.0,
-                    Color::rgba(0, 0, 0, 110),
-                );
+                if rest > 0.0 {
+                    self.cover.hline(
+                        rect.x,
+                        rect.y + half + flap,
+                        rect.w,
+                        1.0,
+                        Color::rgba(0, 0, 0, 110),
+                    );
+                }
             }
         }
     }

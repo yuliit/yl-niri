@@ -1040,22 +1040,47 @@ impl Canvas {
         let w = dst.w as usize;
         let y0 = dst.y as usize;
         let h = dst.h as usize;
-        let last = source.height as usize - 1;
+        let last = source.height.saturating_sub(1) as usize;
+        let limit = last as f32 + 1.0;
         let shade = shade.clamp(0.0, 1.0);
+        // 每个目标行取源行区间 [top, bottom) 的面积加权平均：1:1 时退化成
+        // 整行拷贝，压到一两像素时也不会因为只采一行而让笔画忽隐忽现。
+        let mut acc = vec![0.0f32; w * 4];
         for row in 0..h {
-            let v = src.y + (row as f32 + 0.5) / dst.h * src.h;
-            let v0 = (v.floor() as usize).min(last);
-            let v1 = (v0 + 1).min(last);
-            let t = v - v.floor();
-            let base0 = v0 * src_stride + sx * 4;
-            let base1 = v1 * src_stride + sx * 4;
+            let top = (row as f32 * src.h / dst.h + src.y).clamp(0.0, limit);
+            let bottom =
+                ((row + 1) as f32 * src.h / dst.h + src.y).clamp(0.0, limit);
+            if bottom <= top {
+                continue;
+            }
+            acc.fill(0.0);
+            let mut weight = 0.0f32;
+            let mut line = top.floor() as usize;
+            while (line as f32) < bottom && line <= last {
+                let span =
+                    bottom.min(line as f32 + 1.0) - top.max(line as f32);
+                if span > 0.0 {
+                    let base = line * src_stride + sx * 4;
+                    for (slot, value) in
+                        acc.iter_mut().zip(&source.data[base..base + w * 4])
+                    {
+                        *slot += span * f32::from(*value);
+                    }
+                    weight += span;
+                }
+                line += 1;
+            }
+            if weight <= 0.0 {
+                continue;
+            }
             let out = (y0 + row) * dst_stride + dx * 4;
-            for col in 0..w * 4 {
-                let a = source.data[base0 + col] as f32;
-                let b = source.data[base1 + col] as f32;
-                let mixed = a + (b - a) * t;
-                let value = if col % 4 == 3 { mixed } else { mixed * shade };
-                self.data[out + col] = value.round().clamp(0.0, 255.0) as u8;
+            let scale = shade / weight;
+            for (index, slot) in acc.iter().enumerate() {
+                let value = match index % 4 == 3 {
+                    true => *slot / weight,
+                    false => *slot * scale,
+                };
+                self.data[out + index] = value.round().clamp(0.0, 255.0) as u8;
             }
         }
         self.add_damage(dst);
@@ -1747,6 +1772,42 @@ mod tests {
         for y in 0..8 {
             for x in 0..8 {
                 assert_eq!(canvas.pixel(x, y), source.pixel(x, y), "{x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn scaled_rows_from_matches_copy_at_same_size() {
+        let mut source = Canvas::new(8, 8);
+        for y in 0..8 {
+            for x in 0..8 {
+                source.fill_rect(
+                    Rect::new(x as f32, y as f32, 1.0, 1.0),
+                    Color::rgb((x * 20) as u8, (y * 20) as u8, 40),
+                );
+            }
+        }
+        let mut canvas = Canvas::new(8, 8);
+        let dst = canvas.bounds();
+        canvas.scaled_rows_from(&source, source.bounds(), dst, 1.0);
+        for y in 0..8 {
+            for x in 0..8 {
+                assert_eq!(canvas.pixel(x, y), source.pixel(x, y), "{x},{y}");
+            }
+        }
+    }
+
+    /// 压到几行也要保住整块的平均色，否则折页末帧的数字会忽隐忽现。
+    #[test]
+    fn scaled_rows_from_keeps_a_flat_colour_flat() {
+        let mut source = Canvas::new(6, 40);
+        source.clear(Color::rgb(120, 60, 30));
+        let mut canvas = Canvas::new(6, 40);
+        let dst = Rect::new(0.0, 0.0, 6.0, 3.0);
+        canvas.scaled_rows_from(&source, source.bounds(), dst, 1.0);
+        for y in 0..3 {
+            for x in 0..6 {
+                assert_eq!(canvas.pixel(x, y), [120, 60, 30, 255], "{x},{y}");
             }
         }
     }
