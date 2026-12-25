@@ -454,16 +454,21 @@ fn draw_selection(canvas: &mut Canvas, scene: &Scene) {
     for line in first.max(start.line)..last.min(end.line + 1) {
         let row = line - first;
         let rect = layout::line_rect(layout, row);
+        let content = scene.buffer.line(line);
         let from = if line == start.line { start.col } else { 0 };
         let to = if line == end.line {
             end.col
         } else {
             scene.buffer.line_len(line) + 1
         };
-        let x = rect.x + from as f32 * layout.advance;
-        let width = (to.saturating_sub(from)) as f32 * layout.advance;
-        let band = Rect::new(x, rect.y, width.max(layout.advance), rect.h);
-        canvas.fill_rect(band, t.primary.fade(0.22));
+        let left = layout::cols_advance(layout, content, from);
+        let right = layout::cols_advance(layout, content, to);
+        let x = rect.x + left;
+        let width = (right - left).max(layout.advance);
+        canvas.fill_rect(
+            Rect::new(x, rect.y, width, rect.h),
+            t.primary.fade(0.22),
+        );
     }
 }
 
@@ -486,7 +491,7 @@ fn draw_text(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
 
         for span in spans {
             let piece: String = chars[span.start..span.end].iter().collect();
-            let x = rect.x + span.start as f32 * layout.advance;
+            let x = rect.x + layout::cols_advance(layout, content, span.start);
             let color = token_color(span.token, t);
             text.draw_mono(
                 canvas,
@@ -540,7 +545,7 @@ fn draw_preedit(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         scene.tokens.on_surface,
         true,
     );
-    let width = scene.preedit.chars().count() as f32 * layout.advance;
+    let width = layout::str_advance(layout, scene.preedit);
     canvas.fill_rect(
         Rect::new(x, y + layout.line_h - 1.0, width, 1.0),
         scene.tokens.primary,
@@ -562,7 +567,7 @@ fn draw_cursor(canvas: &mut Canvas, scene: &Scene) {
     }
     // 拼写期间光标跟在预编辑串末尾：串是从光标处往右排的，不往后挪这一段，
     // 竖条就会压在拼音首字母上，屏幕上看起来即「文字在光标后面」。
-    let advance = scene.preedit.chars().count() as f32 * layout.advance;
+    let advance = layout::str_advance(layout, scene.preedit);
     let (x, y) = layout::cursor_pixel(layout, scene.buffer);
     let rect = Rect::new(x + advance, y, 2.0, layout.line_h);
     canvas.fill_rect(rect, scene.tokens.primary);
@@ -1047,9 +1052,9 @@ fn control_index(view: &MenuView, control: layout::ViewControl) -> usize {
         layout::ViewControl::LineSpacing => layout::LineSpacing::ALL
             .iter()
             .position(|value| *value == view.line_spacing),
-        layout::ViewControl::Indent => {
-            layout::INDENTS.iter().position(|value| *value == view.indent)
-        }
+        layout::ViewControl::Indent => layout::INDENTS
+            .iter()
+            .position(|value| *value == view.indent),
         _ => None,
     }
     .unwrap_or(0)

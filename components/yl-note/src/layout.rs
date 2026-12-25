@@ -124,8 +124,10 @@ pub struct Layout {
     pub title: Rect,
     /// 统一外壳几何：页头、关闭按钮与命中区都由它给出。
     pub chrome: Chrome,
-    /// 单行字符前进宽度。
+    /// 半角字符前进宽度。
     pub advance: f32,
+    /// 全角字符前进宽度：CJK 字体的一格是一个 em。
+    pub wide: f32,
     /// 行高。
     pub line_h: f32,
     /// 可见行数。
@@ -226,6 +228,7 @@ pub fn compute(
     let body_h = (status.y - body_y).max(0.0);
 
     let advance = advance.max(1.0);
+    let wide = font_size.max(advance);
     let line_h = (font_size * extras.line_spacing.factor()).max(1.0);
     let gutter_w = match extras.gutter {
         true => digits.max(1) as f32 * advance + TEXT_PAD + GUTTER_GAP,
@@ -253,6 +256,7 @@ pub fn compute(
         title,
         chrome,
         advance,
+        wide,
         line_h,
         rows,
         cols,
@@ -875,10 +879,77 @@ pub fn line_rect(layout: &Layout, row: usize) -> Rect {
     )
 }
 
+/// 全角字符判定：CJK、谚文、全角符号与常见表情。
+fn is_wide(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3041..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA000..=0xA4CF
+            | 0xA960..=0xA97F
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1B000..=0x1B2FF
+            | 0x1F300..=0x1F5FF
+            | 0x1F600..=0x1F64F
+            | 0x1F900..=0x1F9FF
+            | 0x20000..=0x3FFFD
+    )
+}
+
+/// 单字符的前进宽度。
+pub fn char_advance(layout: &Layout, ch: char) -> f32 {
+    match is_wide(ch) {
+        true => layout.wide,
+        false => layout.advance,
+    }
+}
+
+/// 行首数到第 `col` 个字符为止的前进宽度。
+///
+/// 全角字宽约是半角的一点七倍，按固定格数换算会让光标落在汉字中间，
+/// 绘制、选区、点击与光标都统一走这里。
+pub fn cols_advance(layout: &Layout, text: &str, col: usize) -> f32 {
+    text.chars()
+        .take(col)
+        .map(|ch| char_advance(layout, ch))
+        .sum()
+}
+
+/// 字符串自身的前进宽度。
+pub fn str_advance(layout: &Layout, text: &str) -> f32 {
+    text.chars().map(|ch| char_advance(layout, ch)).sum()
+}
+
+/// 像素横坐标换算成该行最近的字符边界。
+fn col_at(layout: &Layout, text: &str, x: f32) -> usize {
+    let mut pen = layout.text_area.x;
+    for (index, ch) in text.chars().enumerate() {
+        let next = pen + char_advance(layout, ch);
+        if x < (pen + next) * 0.5 {
+            return index;
+        }
+        pen = next;
+    }
+    text.chars().count()
+}
+
 /// 光标像素位置：字符左边沿、行顶边沿。
 pub fn cursor_pixel(layout: &Layout, buffer: &Buffer) -> (f32, f32) {
     let row = buffer.cursor.line.saturating_sub(buffer.scroll_line);
-    let x = layout.text_area.x + buffer.cursor.col as f32 * layout.advance;
+    let x = layout.text_area.x
+        + cols_advance(
+            layout,
+            buffer.line(buffer.cursor.line),
+            buffer.cursor.col,
+        );
     let y = layout.text_area.y + row as f32 * layout.line_h;
     (x, y)
 }
@@ -892,10 +963,8 @@ pub fn pos_at(layout: &Layout, buffer: &Buffer, x: f32, y: f32) -> Pos {
     let row = row.max(0.0) as usize;
     let line =
         (buffer.scroll_line + row).min(buffer.line_count().saturating_sub(1));
-    let col =
-        ((x - layout.text_area.x) / layout.advance).round().max(0.0) as usize;
-    let col = col.min(buffer.line_len(line));
-    Pos::new(line, col)
+    let col = col_at(layout, buffer.line(line), x);
+    Pos::new(line, col.min(buffer.line_len(line)))
 }
 
 /// 行号栏位数：按总行数的十进制长度，至少 3 位，避免行数增长时左右跳动。
@@ -1067,6 +1136,34 @@ mod tests {
     }
 
     #[test]
+    fn wide_chars_advance_the_caret_by_a_full_cell() {
+        let layout = layout(10);
+        let mut buffer = Buffer::from_text("中文\nab");
+        buffer.set_cursor(Pos::new(0, 2), false);
+        let (x, _) = cursor_pixel(&layout, &buffer);
+        assert!(
+            (x - (layout.text_area.x + layout.wide * 2.0)).abs() < 0.01,
+            "两个汉字之后的光标必须落在第二个字的右边沿"
+        );
+        buffer.set_cursor(Pos::new(1, 2), false);
+        let (x, _) = cursor_pixel(&layout, &buffer);
+        assert!((x - (layout.text_area.x + layout.advance * 2.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn click_on_a_wide_char_lands_on_the_nearest_boundary() {
+        let layout = layout(10);
+        let buffer = Buffer::from_text("中文");
+        let y = layout.text_area.y + layout.line_h * 0.5;
+        let x = layout.text_area.x + layout.wide * 1.2;
+        let pos = pos_at(&layout, &buffer, x, y);
+        assert_eq!(pos.col, 1, "落在第一个字右半边时插到它后面");
+        let x = layout.text_area.x + layout.wide * 0.4;
+        let pos = pos_at(&layout, &buffer, x, y);
+        assert_eq!(pos.col, 0, "落在左半边时插在它前面");
+    }
+
+    #[test]
     fn click_past_end_clamps_to_last_line() {
         let layout = layout(10);
         let buffer = Buffer::from_text("a\nb");
@@ -1141,7 +1238,10 @@ mod tests {
         assert!(view.slider.right() <= view.font_value.x);
         let last = view.rows.last().copied().unwrap();
         assert!(last.bottom() <= view.card.bottom() + 0.01);
-        assert!(view.toggles_divider.bottom() <= view.rows[ViewControl::Gutter.index()].y);
+        assert!(
+            view.toggles_divider.bottom()
+                <= view.rows[ViewControl::Gutter.index()].y
+        );
     }
 
     #[test]
