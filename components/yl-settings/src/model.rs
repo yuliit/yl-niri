@@ -4,6 +4,7 @@
 //! 读值与写值都只依赖配置文件文本，因此这一层可以完全脱离图形环境单测。
 
 use yl_core::toml_patch;
+use yl_i18n::tr;
 
 /// 页面图标。用枚举而不是函数指针，`static` 表才可能被 `const` 构造。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +32,8 @@ pub enum PageIcon {
     About,
     /// 插件：拼图块，侧栏「插件」这一组用它。
     Plugin,
+    /// 语言：地球仪。
+    Language,
 }
 
 /// 一行的控件类型。
@@ -119,11 +122,7 @@ impl Value {
     pub fn text(&self, kind: Kind) -> String {
         match (self, kind) {
             (Value::Bool(on), _) => {
-                if *on {
-                    "开".to_string()
-                } else {
-                    "关".to_string()
-                }
+                tr(if *on { "开" } else { "关" }).to_string()
             }
             (Value::Number(value), Kind::Int { .. }) => {
                 format!("{}", *value as i64)
@@ -132,7 +131,7 @@ impl Value {
                 format!("{value:.decimals$}")
             }
             (Value::Choice { index }, Kind::Choice { labels, .. }) => {
-                labels.get(*index).copied().unwrap_or("—").to_string()
+                tr(labels.get(*index).copied().unwrap_or("—")).to_string()
             }
             (Value::Text(text), _) => text.clone(),
             (Value::Number(value), _) => format!("{value}"),
@@ -1258,6 +1257,29 @@ pub static PAGES: &[Page] = &[
         ],
     },
     Page {
+        id: "language",
+        title: "语言",
+        icon: PageIcon::Language,
+        hint: "界面语言，切换后所有组件立即重载",
+        rows: &[Row {
+            section: "settings",
+            key: "language",
+            label: "界面语言",
+            hint: "改动后所有窗口与栏立即按新语言重绘",
+            kind: Kind::Choice {
+                options: &["zh", "zh-hant", "en", "ja", "ko"],
+                // 语言自称不随当前语言翻译，否则切到英文后就认不出「日本語」。
+                labels: &[
+                    "中文（简体）",
+                    "中文（繁體）",
+                    "English",
+                    "日本語",
+                    "한국어",
+                ],
+            },
+        }],
+    },
+    Page {
         id: "plugins",
         title: "插件",
         icon: PageIcon::Plugin,
@@ -1343,7 +1365,9 @@ pub static NAV_GROUPS: &[NavGroup] = &[
         // 归到这里比塞在状态栏组里更说得通。
         title: "系统与硬件",
         icon: PageIcon::Hardware,
-        pages: &["input", "motion", "night", "idle", "power", "keys"],
+        pages: &[
+            "input", "motion", "night", "idle", "power", "keys", "language",
+        ],
     },
     NavGroup {
         title: "应用",

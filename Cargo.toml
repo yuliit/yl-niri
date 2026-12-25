@@ -27,6 +27,7 @@ encoding_rs = "0.8"
 niri-ipc = "=26.4.0"
 
 yl-core = { path = "crates/yl-core" }
+yl-i18n = { path = "crates/yl-i18n" }
 yl-ipc = { path = "crates/yl-ipc" }
 yl-ui = { path = "crates/yl-ui" }
 yl-app = { path = "crates/yl-app" }

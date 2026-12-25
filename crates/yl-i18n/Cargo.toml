@@ -1,0 +1,11 @@
+[package]
+name = "yl-i18n"
+description = "yl-niri-shell 的界面文案多语言解析：中文（简体）为源文，繁体 / 英文 / 日文 / 韩文按源文查表"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true

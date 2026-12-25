@@ -14,6 +14,7 @@ use yl_core::desktop::AppEntry;
 use yl_core::keymap::{self, NamedKey};
 use yl_core::paths;
 use yl_core::wallgen;
+use yl_i18n::tr;
 use yl_ipc::transport::{self, Listener};
 use yl_ipc::{Component, ComponentRequest, Request, Response};
 use yl_ui::field::Field;
@@ -708,7 +709,7 @@ impl SettingsApp {
             wallpaper_file: self.wallpaper_file.as_deref(),
             apps: &self.apps,
             picker: self.picker.as_ref().map(|picker| PickerView {
-                title: "选择壁纸",
+                title: tr("选择壁纸"),
                 dir: &picker.label,
                 entries: &picker.entries,
                 scroll: picker.scroll,
@@ -740,7 +741,7 @@ impl SettingsApp {
             home: &account.home,
             shell: &account.shell,
             avatar_path: if account.avatar_path.is_empty() {
-                "默认头像（首字母）"
+                tr("默认头像（首字母）")
             } else {
                 account.avatar_path.as_str()
             },
@@ -2203,7 +2204,7 @@ fn picker_entries(dir: &Path) -> Vec<PickerEntry> {
         if path.is_dir() {
             folders.push(PickerEntry {
                 name,
-                dir: String::from("文件夹"),
+                dir: String::from(tr("文件夹")),
                 path,
                 is_dir: true,
             });

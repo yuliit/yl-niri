@@ -49,19 +49,48 @@ const MONO_FALLBACK: &[&str] = &[
 ];
 
 /// 缺字回退链：正文 / 等宽字体都不含的字形（主要是中日韩）到这里找。
-const CJK_FALLBACK: &[&str] = &[
-    "sourcehansanscn",
-    "sourcehansanssc",
-    "notosanscjksc",
+///
+/// 按语言分组；当前语言那一组排最前，同一码位的汉字才用该语言的本地写法。
+const CJK_ZH: &[&str] =
+    &["sourcehansanscn", "sourcehansanssc", "notosanscjksc"];
+const CJK_ZH_HANT: &[&str] =
+    &["sourcehansanstw", "sourcehansanstc", "notosanscjktc"];
+const CJK_JA: &[&str] = &["sourcehansansjp", "sourcehansansj", "notosanscjkjp"];
+const CJK_KO: &[&str] = &["sourcehansanskr", "sourcehansansk", "notosanscjkkr"];
+
+/// 各语言共用的兜底家族，缺少对应语言字体时仍然能显示字形。
+const CJK_GENERIC: &[&str] = &[
     "notosanscjk",
     "notoserifcjksc",
+    "notoserifcjktc",
+    "notoserifcjkjp",
+    "notoserifcjkkr",
     "wqyzenhei",
     "wqymicrohei",
     "droidsansfallback",
     "simhei",
     "microsoftyahei",
     "pingfangsc",
+    "pingfangtc",
 ];
+
+fn cjk_chain(lang: yl_i18n::Lang) -> Vec<&'static str> {
+    let preferred = match lang {
+        yl_i18n::Lang::ZhHant => CJK_ZH_HANT,
+        yl_i18n::Lang::Ja => CJK_JA,
+        yl_i18n::Lang::Ko => CJK_KO,
+        _ => CJK_ZH,
+    };
+    let mut chain: Vec<&'static str> = Vec::new();
+    for group in [preferred, CJK_ZH, CJK_ZH_HANT, CJK_JA, CJK_KO, CJK_GENERIC] {
+        for family in group {
+            if !chain.contains(family) {
+                chain.push(*family);
+            }
+        }
+    }
+    chain
+}
 
 struct Glyph {
     /// 位图左边缘相对笔位的像素偏移。
@@ -196,6 +225,8 @@ pub struct TextEngine {
     scale: f32,
     /// 构造时请求的正文字体家族，用于判断配置重载后要不要换引擎。
     family: String,
+    /// 回退链按哪门语言排的；语言切换后据此重排，汉字的本地写法才跟着换。
+    lang: yl_i18n::Lang,
     /// 实际加载到的字体路径，供 `yl doctor` 展示。
     pub loaded_path: Option<PathBuf>,
 }
@@ -215,6 +246,7 @@ impl TextEngine {
             layout_capacity: DEFAULT_LAYOUT_CAPACITY,
             scale: 1.0,
             family: family.to_string(),
+            lang: yl_i18n::lang(),
             loaded_path: None,
         };
         engine.face = resolve_face(family, SANS_FALLBACK);
@@ -248,6 +280,7 @@ impl TextEngine {
             layout_capacity: DEFAULT_LAYOUT_CAPACITY,
             scale: 1.0,
             family: String::new(),
+            lang: yl_i18n::lang(),
         }
     }
 
@@ -320,6 +353,22 @@ impl TextEngine {
         }
     }
 
+    /// 语言变了就按新语言重排回退链，同一码位的汉字换用对应语言的字形。
+    fn sync_language(&mut self) {
+        let lang = yl_i18n::lang();
+        if lang == self.lang {
+            return;
+        }
+        self.lang = lang;
+        self.fallbacks.clear();
+        self.pending =
+            resolve_fallbacks(self.face.as_ref(), self.mono.as_ref());
+        self.cache.clear();
+        self.mono_cache.clear();
+        self.layouts.clear();
+        self.layout_order.clear();
+    }
+
     /// 单行宽度。命中排版缓存时不会重新查字形。
     pub fn measure(&mut self, text: &str, size: f32) -> f32 {
         self.layout(text, size, false).width
@@ -328,6 +377,7 @@ impl TextEngine {
     /// 排版一次并缓存：`(文本, 字号, 字体)` → 逐字前进宽度 + 总宽。
     /// 返回的是克隆，代价只有一次 `Vec` 拷贝；换来的是滚动列表每帧不再重排。
     pub fn layout(&mut self, text: &str, size: f32, mono: bool) -> Layout {
+        self.sync_language();
         let key = LayoutKey {
             text: text.to_string(),
             size: quantize(size * self.scale),
@@ -411,6 +461,7 @@ impl TextEngine {
         color: Color,
         mono: bool,
     ) -> f32 {
+        self.sync_language();
         let mut pen = x;
         for item in &layout.items {
             // 借用 `self` 只为取出字形，块结束后立刻释放。
@@ -780,7 +831,7 @@ fn resolve_fallbacks(
         candidates.push(path);
     };
 
-    for family in CJK_FALLBACK {
+    for family in cjk_chain(yl_i18n::lang()) {
         if let Some(path) = find_font_file(family) {
             push(path, &mut candidates);
         }
@@ -980,6 +1031,20 @@ fn weight_score(normalized: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cjk_chain_puts_current_language_first() {
+        // 繁体界面用台湾字形，日文用日文字形；同码位换语言即换写法。
+        assert_eq!(cjk_chain(yl_i18n::Lang::Zh)[0], "sourcehansanscn");
+        assert_eq!(cjk_chain(yl_i18n::Lang::ZhHant)[0], "sourcehansanstw");
+        assert_eq!(cjk_chain(yl_i18n::Lang::Ja)[0], "sourcehansansjp");
+        assert_eq!(cjk_chain(yl_i18n::Lang::Ko)[0], "sourcehansanskr");
+        let chain = cjk_chain(yl_i18n::Lang::ZhHant);
+        let mut seen = chain.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), chain.len(), "候选链不应重复");
+    }
 
     #[test]
     fn normalize_strips_separators() {

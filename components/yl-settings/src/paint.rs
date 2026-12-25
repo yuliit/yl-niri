@@ -15,6 +15,7 @@ use yl_ui::widget::{self, WidgetState};
 use yl_ui::{radius_all, slide_rect, Feedback, FeedbackSet, Rect};
 
 use yl_core::desktop::AppEntry;
+use yl_i18n::tr;
 
 use crate::layout::{self, Layout};
 use crate::model::{
@@ -173,7 +174,7 @@ fn draw_header(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         text,
         &chrome,
         &ChromeScene {
-            title: HEADER_TITLE,
+            title: tr(HEADER_TITLE),
             icon: Some("settings"),
             subtitle: None,
             close: scene.close,
@@ -346,7 +347,7 @@ fn draw_sidebar_search(
         let x = caret.x + 4.0;
         text.draw_ellipsized(
             canvas,
-            "搜索设置",
+            tr("搜索设置"),
             Rect::new(
                 x,
                 text_rect.y,
@@ -417,7 +418,7 @@ fn draw_sidebar_nav(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         );
         text.draw_ellipsized(
             canvas,
-            "没有匹配的设置页",
+            tr("没有匹配的设置页"),
             rect,
             scene.scale.role(TypeRole::Body),
             t.on_surface_variant,
@@ -591,11 +592,11 @@ fn draw_group_header(
     let room =
         (chevron_rect.x - crate::layout::NAV_CHEVRON_GAP - text_x).max(0.0);
     let title_w = text
-        .measure(group.title, scene.scale.role(TypeRole::Body))
+        .measure(tr(group.title), scene.scale.role(TypeRole::Body))
         .min(room);
     text.draw_ellipsized(
         canvas,
-        group.title,
+        tr(group.title),
         Rect::new(text_x, rect.center_y() - line_h * 0.5, title_w, line_h),
         scene.scale.role(TypeRole::Body),
         t.on_surface_variant,
@@ -653,14 +654,14 @@ fn draw_page_item(
     let top = rect.center_y() - (title_h + hint_h) * 0.5;
     text.draw_ellipsized(
         canvas,
-        page.title,
+        tr(page.title),
         Rect::new(text_x, top, width, title_h),
         scene.scale.role(TypeRole::Body),
         t.on_surface.lerp(t.on_primary_container, emphasis),
     );
     text.draw_ellipsized(
         canvas,
-        page.hint,
+        tr(page.hint),
         Rect::new(text_x, top + title_h, width, hint_h),
         scene.scale.role(TypeRole::BodySmall),
         t.on_surface_variant
@@ -695,6 +696,7 @@ fn draw_page_icon(
         PageIcon::About => icon::info(canvas, rect, color),
         PageIcon::Hardware => icon::monitor(canvas, rect, color),
         PageIcon::Plugin => icon::extension(canvas, rect, color),
+        PageIcon::Language => icon::language(canvas, rect, color),
     }
 }
 
@@ -773,7 +775,7 @@ fn draw_rows(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         );
         text.draw_ellipsized(
             canvas,
-            row.label,
+            tr(row.label),
             label_rect,
             scene.scale.role(TypeRole::Body),
             t.on_surface,
@@ -788,18 +790,18 @@ fn draw_rows(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 if name.is_empty() {
-                    row.hint.to_string()
+                    tr(row.hint).to_string()
                 } else {
-                    format!("{} · {}", row.hint, name)
+                    format!("{} · {}", tr(row.hint), name)
                 }
             }
             // 键位已经画在右侧胶囊上，副标题再重复一遍没有意义；
             // 捕获期间改成操作提示，用户不用猜怎么取消。
             Kind::Key => match scene.capture == Some(index) {
-                true => "按 Esc 取消 · Backspace 清除绑定".to_string(),
-                false => row.hint.to_string(),
+                true => tr("按 Esc 取消 · Backspace 清除绑定").to_string(),
+                false => tr(row.hint).to_string(),
             },
-            _ => format!("{} · {}", row.hint, value.text(row.kind)),
+            _ => format!("{} · {}", tr(row.hint), value.text(row.kind)),
         };
         let hint_rect = Rect::new(
             label_rect.x,
@@ -846,7 +848,7 @@ fn draw_apps(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         );
         text.draw_ellipsized(
             canvas,
-            "没有找到已安装的应用（扫描 $XDG_DATA_DIRS 下的 applications 目录）",
+            tr("没有找到已安装的应用（扫描 $XDG_DATA_DIRS 下的 applications 目录）"),
             rect,
             scene.scale.role(TypeRole::BodySmall),
             t.on_surface_variant,
@@ -929,7 +931,7 @@ fn draw_apps(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             );
             text.draw_centered(
                 canvas,
-                "卸载",
+                tr("卸载"),
                 content,
                 scene.scale.role(TypeRole::Body),
                 t.primary,
@@ -937,7 +939,7 @@ fn draw_apps(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
         } else {
             text.draw_centered(
                 canvas,
-                "系统",
+                tr("系统"),
                 action,
                 scene.scale.role(TypeRole::BodySmall),
                 t.on_surface_variant,
@@ -959,7 +961,7 @@ fn draw_gallery(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     let small = scene.scale.role(TypeRole::BodySmall);
     text.draw_ellipsized(
         canvas,
-        "内置壁纸",
+        tr("内置壁纸"),
         label,
         small,
         t.on_surface_variant,
@@ -971,9 +973,9 @@ fn draw_gallery(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or(path);
-        let hint = format!("当前使用本地图片 · {name}");
+        let hint = format!("{} · {name}", tr("当前使用本地图片"));
         // 右对齐的提示要给左边的标题让出宽度，窗口窄时两边才不会叠在一起。
-        let used = text.measure("内置壁纸", small) + 12.0;
+        let used = text.measure(tr("内置壁纸"), small) + 12.0;
         let hint_rect = Rect::new(
             label.x + used,
             label.y,
@@ -1013,7 +1015,7 @@ fn draw_gallery(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
             } else {
                 t.on_surface_variant
             };
-            text.draw_centered(canvas, name, caption, small, color);
+            text.draw_centered(canvas, tr(name), caption, small, color);
         }
         if active {
             let badge =
@@ -1069,7 +1071,7 @@ fn draw_picker(
         let hint = Rect::new(geom.list.x, geom.list.y, geom.list.w, 40.0);
         text.draw_ellipsized(
             canvas,
-            "这个文件夹没有 PNG 图片，点「上级目录」换个位置找",
+            tr("这个文件夹没有 PNG 图片，点「上级目录」换个位置找"),
             hint,
             scene.scale.role(TypeRole::BodySmall),
             t.on_surface_variant,
@@ -1129,7 +1131,7 @@ fn draw_picker(
     );
     text.draw_centered(
         canvas,
-        "取消",
+        tr("取消"),
         content,
         scene.scale.role(TypeRole::Body),
         t.primary,
@@ -1145,7 +1147,7 @@ fn draw_picker(
     );
     text.draw_centered(
         canvas,
-        "上级目录",
+        tr("上级目录"),
         up,
         scene.scale.role(TypeRole::Body),
         t.primary,
@@ -1159,7 +1161,7 @@ fn draw_picker(
     );
     text.draw_ellipsized(
         canvas,
-        "只列 PNG，点文件夹可进入",
+        tr("只列 PNG，点文件夹可进入"),
         hint,
         scene.scale.role(TypeRole::BodySmall),
         t.on_surface_variant,
@@ -1238,11 +1240,11 @@ fn draw_user(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     {
         let (label, variant, color) = match index {
             0 => (
-                "更换头像",
+                tr("更换头像"),
                 widget::ButtonVariant::Tonal,
                 t.on_primary_container,
             ),
-            _ => ("修改密码", widget::ButtonVariant::Outlined, t.primary),
+            _ => (tr("修改密码"), widget::ButtonVariant::Outlined, t.primary),
         };
         let state = WidgetState::Disabled;
         let content = widget::button_feedback_state(
@@ -1264,10 +1266,10 @@ fn draw_user(canvas: &mut Canvas, text: &mut TextEngine, scene: &Scene) {
     }
 
     let info = [
-        ("用户名", user.user),
-        ("主目录", user.home),
-        ("登录 Shell", user.shell),
-        ("头像", user.avatar_path),
+        (tr("用户名"), user.user),
+        (tr("主目录"), user.home),
+        (tr("登录 Shell"), user.shell),
+        (tr("头像"), user.avatar_path),
     ];
     for (index, (label, value)) in info.iter().enumerate() {
         let rect = layout::user_info_row(layout, index);
@@ -1325,7 +1327,7 @@ fn draw_password(
     widget::dialog(canvas, geom.panel, t, scene.shape);
     text.draw_ellipsized(
         canvas,
-        "修改密码",
+        tr("修改密码"),
         geom.title,
         scene.scale.role(TypeRole::SectionTitle),
         t.on_surface,
@@ -1351,8 +1353,8 @@ fn draw_password(
             true,
         );
         // 浮起标签压在描边上，先擦掉缺口再写字，描边才不会从字里穿过去。
-        let label_w =
-            text.measure(field.label, scene.scale.role(TypeRole::BodySmall));
+        let label_w = text
+            .measure(tr(field.label), scene.scale.role(TypeRole::BodySmall));
         widget::text_field_notch(canvas, &laid, label_w, t.surface_container);
         let label_color = if field.focused {
             t.primary
@@ -1361,7 +1363,7 @@ fn draw_password(
         };
         text.draw_ellipsized(
             canvas,
-            field.label,
+            tr(field.label),
             laid.label,
             scene.scale.role(TypeRole::BodySmall),
             label_color,
@@ -1414,7 +1416,7 @@ fn draw_password(
     );
     text.draw_centered(
         canvas,
-        "取消",
+        tr("取消"),
         cancel,
         scene.scale.role(TypeRole::Body),
         t.primary,
@@ -1442,9 +1444,9 @@ fn draw_password(
     text.draw_centered(
         canvas,
         if view.busy {
-            "提交中…"
+            tr("提交中…")
         } else {
-            "确认修改"
+            tr("确认修改")
         },
         submit,
         scene.scale.role(TypeRole::Body),
@@ -1541,7 +1543,7 @@ fn draw_menu(
     widget::menu_surface(canvas, panel, t, scene.shape);
 
     for (index, rect) in geom.rows.iter().enumerate() {
-        let Some(label) = menu.entries.get(index) else {
+        let Some(label) = menu.entries.get(index).map(|label| tr(label)) else {
             continue;
         };
         let row_rect = Rect::new(rect.x, rect.y + shift, rect.w, rect.h);
@@ -1702,9 +1704,9 @@ fn draw_control(
             widget::feedback_overlay(canvas, chip_rect, radii, t, feedback);
             let bind = value.text(kind);
             let (label, color) = if capturing {
-                ("按下新组合键…".to_string(), t.on_primary_container)
+                (tr("按下新组合键…").to_string(), t.on_primary_container)
             } else if bind.trim().is_empty() {
-                ("未绑定".to_string(), t.on_surface_variant)
+                (tr("未绑定").to_string(), t.on_surface_variant)
             } else {
                 (bind, t.on_surface)
             };
@@ -1756,7 +1758,7 @@ fn draw_control(
             );
             text.draw_ellipsized(
                 canvas,
-                "浏览",
+                tr("浏览"),
                 label_rect,
                 scene.scale.role(TypeRole::Body),
                 t.on_primary_container,

@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use yl_i18n::Lang;
+
 use crate::wallgen::Style;
 
 /// 当前配置版本。
@@ -1385,6 +1387,8 @@ pub struct Settings {
     pub apply_mode: ApplyMode,
     pub show_advanced: bool,
     pub about_diagnostics: bool,
+    /// 界面语言；所有组件重读配置后按它切换文案。
+    pub language: Lang,
 }
 
 impl Default for Settings {
@@ -1395,6 +1399,7 @@ impl Default for Settings {
             apply_mode: ApplyMode::Live,
             show_advanced: false,
             about_diagnostics: true,
+            language: Lang::Zh,
         }
     }
 }
@@ -1970,6 +1975,23 @@ center_column = "always"
         assert_eq!(config.wallpaper.backend, WallBackend::Swww);
         assert_eq!(config.wallpaper.transition, TransitionKind::Wipe);
         assert_eq!(config.layout.center_column, CenterColumn::Always);
+    }
+
+    /// 语言的配置写法：繁体用 zh-hant，也兼容常见的 zh-tw / zh-hk。
+    #[test]
+    fn language_codes_parse() {
+        for code in ["zh", "zh-hant", "en", "ja", "ko"] {
+            let text =
+                format!("version = 1\n[settings]\nlanguage = \"{code}\"\n");
+            let config = Config::from_toml_str(&text).unwrap();
+            assert_eq!(config.settings.language.code(), code);
+        }
+        for legacy in ["zh-tw", "zh-hk"] {
+            let text =
+                format!("version = 1\n[settings]\nlanguage = \"{legacy}\"\n");
+            let config = Config::from_toml_str(&text).unwrap();
+            assert_eq!(config.settings.language, Lang::ZhHant);
+        }
     }
 
     #[test]

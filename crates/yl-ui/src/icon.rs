@@ -1032,6 +1032,19 @@ pub fn monitor(canvas: &mut Canvas, rect: Rect, color: Color) {
     }
 }
 
+/// 语言：地球仪，赤道加两条经线。
+pub fn language(canvas: &mut Canvas, rect: Rect, color: Color) {
+    let g = Grid::new(rect);
+    let w = g.w();
+    let (cx, cy) = g.at(12.0, 12.0);
+    canvas.stroke_arc(cx, cy, g.len(8.0), w, 0.0, 360.0, color);
+    canvas.stroke_line(g.at(4.0, 12.0), g.at(20.0, 12.0), g.thin(), color);
+    let (rx, ry) = g.at(20.0, 12.0);
+    canvas.stroke_arc(rx, ry, g.len(8.0), g.thin(), 120.0, 120.0, color);
+    let (lx, ly) = g.at(4.0, 12.0);
+    canvas.stroke_arc(lx, ly, g.len(8.0), g.thin(), 300.0, 120.0, color);
+}
+
 /// 日历：画框 + 顶部分隔线 + 两个挂钩 + 日期格。
 pub fn calendar(canvas: &mut Canvas, rect: Rect, color: Color) {
     let g = Grid::new(rect);

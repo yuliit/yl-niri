@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 yl-core.workspace = true
+yl-i18n.workspace = true
 yl-ipc.workspace = true
 yl-ui.workspace = true
 

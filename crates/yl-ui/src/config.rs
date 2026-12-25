@@ -92,9 +92,11 @@ pub fn load_term() -> TermFile {
 }
 
 /// 读取 `config.toml`，失败时用默认值。
+///
+/// 顺带把界面语言灌进 `yl-i18n`：组件重读配置即完成语言切换，无需另设入口。
 pub fn load_config() -> Config {
     let path = paths::config_file();
-    match std::fs::read_to_string(&path) {
+    let config = match std::fs::read_to_string(&path) {
         Ok(text) => match Config::from_toml_str(&text) {
             Ok(config) => config,
             Err(error) => {
@@ -112,7 +114,9 @@ pub fn load_config() -> Config {
             );
             Config::default()
         }
-    }
+    };
+    yl_i18n::set_lang(config.settings.language);
+    config
 }
 
 /// 由配置推出色板：显式种子 > 主题预设 > 壁纸采样 > 内置默认种子。

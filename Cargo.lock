@@ -834,6 +834,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "toml",
+ "yl-i18n",
 ]
 
 [[package]]
@@ -869,6 +870,13 @@ dependencies = [
  "yl-ipc",
  "yl-ui",
  "yl-wayland",
+]
+
+[[package]]
+name = "yl-i18n"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -980,6 +988,7 @@ dependencies = [
  "libc",
  "yl-app",
  "yl-core",
+ "yl-i18n",
  "yl-ipc",
  "yl-ui",
  "yl-wayland",
@@ -1006,6 +1015,7 @@ dependencies = [
  "thiserror",
  "toml",
  "yl-core",
+ "yl-i18n",
 ]
 
 [[package]]
