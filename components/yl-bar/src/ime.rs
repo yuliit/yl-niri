@@ -184,7 +184,10 @@ pub fn toggle() -> bool {
 /// 才和快捷设置面板落在同一条竖线上。`reserve` 是栏在贴靠边让出的独占区厚度，
 /// 输入法用它把屏幕坐标换算成 layer 边距，浮层才和面板上缘齐平。
 pub fn menu(x: i32, y: i32, edge: Edge, inset: i32, reserve: i32) -> bool {
-    send(&format!("menu {x} {y} {} {inset} {reserve}\n", edge.as_str()))
+    send(&format!(
+        "menu {x} {y} {} {inset} {reserve}\n",
+        edge.as_str()
+    ))
 }
 
 #[cfg(test)]

@@ -219,9 +219,9 @@ impl MonitorApp {
         }
     }
 
-/// 从采样快照派生行：先过滤再排序，光标夹回合法范围。
-///
-/// 进程与服务都从快照克隆而不是搬走，过滤词变化时不会因为快照被搬空而无法恢复。
+    /// 从采样快照派生行：先过滤再排序，光标夹回合法范围。
+    ///
+    /// 进程与服务都从快照克隆而不是搬走，过滤词变化时不会因为快照被搬空而无法恢复。
     fn rebuild(&mut self) {
         self.total = self.monitor.snapshot.process_count();
         self.threads = self.monitor.snapshot.thread_count();

@@ -104,9 +104,9 @@ impl Capture {
         }
     }
 
-/// 轮询启动握手：`Some(Ok)` 表示采集真的在跑，`Some(Err)` 是失败原因。
-///
-/// 采集是异步起来的，上层必须靠这个轮询，而不能靠 [`Self::start`] 的返回值判断结果。
+    /// 轮询启动握手：`Some(Ok)` 表示采集真的在跑，`Some(Err)` 是失败原因。
+    ///
+    /// 采集是异步起来的，上层必须靠这个轮询，而不能靠 [`Self::start`] 的返回值判断结果。
     pub fn poll(&mut self) -> Option<Result<(), String>> {
         match self.inner.as_mut() {
             Some(Inner::Native(native)) => native.poll_boot(),

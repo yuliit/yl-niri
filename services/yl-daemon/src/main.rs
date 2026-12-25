@@ -32,7 +32,7 @@ use crate::clipboard::Store;
 use crate::idle::Actor;
 use crate::night::Actor as NightActor;
 use crate::rotate::Rotator;
-use crate::wall::Wall;
+use crate::wall::{Outcome, Wall};
 
 /// 没有唤醒管道时的兜底轮询上限。
 ///
@@ -44,6 +44,14 @@ const CONFIG_POLL: Duration = Duration::from_secs(1);
 
 /// 有唤醒管道时的空闲等待上限，与 [`CONFIG_POLL`] 对齐。
 const IDLE_WAIT_MS: u32 = 1000;
+
+/// 壁纸转场等帧回调的兜底上限：正常在下一个 vblank 就醒，只有合成器不再
+/// 回帧时才靠它跳出等待。
+const ANIM_WAIT_MS: u32 = 100;
+
+/// 后台解码/生成期间的轮询间隔。一次空轮询只是多醒一次，比让新图多等
+/// 一个配置轮询周期便宜得多。
+const JOB_WAIT_MS: u32 = 16;
 
 fn main() -> ExitCode {
     // 先抢 socket 再建守护：抢不到说明已经有实例在跑，此时还去连合成器、
@@ -142,11 +150,32 @@ impl Daemon {
                 Some(wait) => wait.as_millis().min(idle_wait as u128) as u32,
                 None => idle_wait,
             };
+            // 转场按上屏节拍推进：上一帧还没上屏就等合成器回报帧事件，
+            // 上屏了立刻画下一帧；其余时间照旧阻塞。
+            let timeout = if self.wall.animating() {
+                timeout.min(match self.wall.awaiting_frame(&self.app) {
+                    true => ANIM_WAIT_MS,
+                    false => 0,
+                })
+            } else {
+                timeout
+            };
+            // 后台解码/生成期间按短节拍醒来看结果：图一落地就能立刻铺上，
+            // 不必等下一次用户操作或配置轮询。
+            let timeout = match self.wall.pending() {
+                true => timeout.min(JOB_WAIT_MS),
+                false => timeout,
+            };
             let events =
                 self.app.pump(timeout).map_err(|error| error.to_string())?;
             for event in events {
                 self.on_event(event);
             }
+
+            if let Some(outcome) = self.wall.poll_job(&mut self.app) {
+                self.on_wall_loaded(outcome);
+            }
+            self.wall.tick(&mut self.app);
 
             while let Ok(incoming) = requests.try_recv() {
                 let (response, quit) = self.handle(incoming.request);
@@ -266,7 +295,7 @@ impl Daemon {
             Request::Status => (Response::Status(self.status()), false),
             Request::SetWallpaper { path } => {
                 let target = paths::expand_tilde(&path);
-                match self.wall.set(&mut self.app, &target) {
+                match self.wall.set(&target) {
                     Ok(()) => (
                         Response::Ok {
                             message: format!(
@@ -324,6 +353,7 @@ impl Daemon {
             ),
             Request::SetNight { enabled } => (self.set_night(enabled), false),
             Request::ToggleTheme => (self.toggle_theme(), false),
+            Request::SetTheme { mode } => (self.set_theme(mode), false),
             Request::SetNightTemp { kelvin } => {
                 (self.set_night_temp(kelvin), false)
             }
@@ -370,7 +400,7 @@ impl Daemon {
         }
         if !self.wall_matches(&target) {
             if self.config.wallpaper.uses_file() && target.is_file() {
-                self.wall.set(&mut self.app, &target)?;
+                self.wall.set(&target)?;
             } else {
                 self.generate_wallpaper(&target);
             }
@@ -378,8 +408,13 @@ impl Daemon {
         // 主题、色板、状态栏配色全部只体现在派生文件里：重载配置后必须自己
         // 再渲染一遍，否则组件重读到的还是旧文件，表现即「改了没反应」。
         // 渲染失败只记日志：颜色旧一点，比整个重载失败要好。
-        if let Err(message) = self.render_configs() {
-            eprintln!("yld: {message}");
+        //
+        // 新壁纸还在后台解码时跳过：此刻采样到的还是旧图，先渲染一遍会让
+        // 主题在半途翻一次，落地那一帧还会再翻回来。
+        if !self.wall.pending() {
+            if let Err(message) = self.render_configs() {
+                eprintln!("yld: {message}");
+            }
         }
         Ok(())
     }
@@ -455,6 +490,31 @@ impl Daemon {
         }
     }
 
+    /// 把主题模式设为指定值，写回配置并广播重载。
+    fn set_theme(&mut self, mode: ThemeMode) -> Response {
+        if self.config.theme.mode == mode {
+            return Response::Ok {
+                message: String::from("主题已是该模式"),
+            };
+        }
+        self.config.theme.mode = mode;
+        self.persist_theme();
+        match self.reload() {
+            Ok(()) => {
+                yl_ipc::broadcast_reload();
+                let name = match mode {
+                    ThemeMode::Dark => "深色",
+                    ThemeMode::Light => "浅色",
+                    ThemeMode::Auto => "跟随壁纸",
+                };
+                Response::Ok {
+                    message: format!("主题已切换为{name}"),
+                }
+            }
+            Err(message) => Response::Error { message },
+        }
+    }
+
     /// 把主题模式写回 `config.toml`。
     fn persist_theme(&mut self) {
         let config_path = paths::config_file();
@@ -480,7 +540,7 @@ impl Daemon {
     fn apply_config_wallpaper(&mut self) {
         let target = paths::expand_tilde(&self.config.wallpaper.path);
         if self.config.wallpaper.uses_file() && target.is_file() {
-            if let Err(message) = self.wall.set(&mut self.app, &target) {
+            if let Err(message) = self.wall.set(&target) {
                 eprintln!("yld: {message}");
             }
             return;
@@ -488,9 +548,9 @@ impl Daemon {
         self.generate_wallpaper(&target);
     }
 
-/// 当前画面是否已经对应配置。
-///
-/// 即使 `path` 上的旧文件还在，也不该让文件赢，否则在内置风格之间切换时旧图会一直生效。
+    /// 当前画面是否已经对应配置。
+    ///
+    /// 即使 `path` 上的旧文件还在，也不该让文件赢，否则在内置风格之间切换时旧图会一直生效。
     fn wall_matches(&self, target: &std::path::Path) -> bool {
         if self.config.wallpaper.uses_file() && target.is_file() {
             return self.wall.current() == Some(target);
@@ -523,24 +583,20 @@ impl Daemon {
             return;
         };
         let base = self.wall_base_color();
-        match self.wall.set_generated(
+        if let Err(message) = self.wall.set_generated(
             &mut self.app,
             style,
             wallgen::DEFAULT_SEED,
             base,
         ) {
-            Ok((width, height)) => eprintln!(
-                "yld: 壁纸文件不存在，已生成 {width}×{height} 的 {} 风格壁纸",
-                style.name()
-            ),
-            Err(message) => eprintln!("yld: {message}"),
+            eprintln!("yld: {message}");
         }
     }
 
-/// 生成壁纸用的基准色：与色板同一套取色优先级的主色。
-///
-/// 只由配置决定，不读当前壁纸的采样，否则切一次风格色相就漂一次，
-/// 锁屏与状态栏也会跟着漂。
+    /// 生成壁纸用的基准色：与色板同一套取色优先级的主色。
+    ///
+    /// 只由配置决定，不读当前壁纸的采样，否则切一次风格色相就漂一次，
+    /// 锁屏与状态栏也会跟着漂。
     fn wall_base_color(&self) -> Rgb {
         preset::wallpaper_base(&self.config)
     }
@@ -637,21 +693,35 @@ impl Daemon {
             // 以为「点了没反应」，改为在内置风格之间轮换，切一张立刻可见。
             return self.next_builtin();
         };
-        match self.wall.set(&mut self.app, &path) {
+        match self.wall.set(&path) {
             Ok(()) => {
                 self.persist_wallpaper(&path);
                 // 换图会改变亮度与采样色：派生配置与各组件必须一起刷新，
-                // 否则自动深浅主题会一直停留在旧壁纸的判断上。
-                if let Err(message) = self.render_configs() {
-                    eprintln!("yld: {message}");
-                }
-                yl_ipc::broadcast_reload();
+                // 否则自动深浅主题会一直停留在旧壁纸的判断上。解码在后台进行，
+                // 这一步等落地那一帧由 `on_wall_loaded` 统一重算。
                 Response::Ok {
                     message: format!("壁纸已切换为 {}", path.display()),
                 }
             }
             Err(message) => Response::Error { message },
         }
+    }
+
+    /// 后台壁纸落地后的收尾：按新图重算派生配色并通知各组件。
+    fn on_wall_loaded(&mut self, outcome: Outcome) {
+        if let Some(style) = outcome.style {
+            eprintln!(
+                "yld: 已生成内置「{}」壁纸（{}×{}）",
+                style.label(),
+                outcome.size.0,
+                outcome.size.1
+            );
+        }
+        if let Err(message) = self.render_configs() {
+            eprintln!("yld: {message}");
+            return;
+        }
+        yl_ipc::broadcast_reload();
     }
 
     /// 把当前壁纸写回 `config.toml`，让轮播进度在重启后不丢。
@@ -696,10 +766,10 @@ impl Daemon {
         self.set_builtin(next)
     }
 
-/// 切到指定的内置风格：生成、写回配置、重渲染派生配置并通知组件。
-///
-/// 面板的壁纸菜单直接点名某一种风格，不能借用「下一张」的顺序，
-/// 否则点「沙丘」可能落到别的风格上。
+    /// 切到指定的内置风格：生成、写回配置、重渲染派生配置并通知组件。
+    ///
+    /// 面板的壁纸菜单直接点名某一种风格，不能借用「下一张」的顺序，
+    /// 否则点「沙丘」可能落到别的风格上。
     fn set_builtin(&mut self, style: wallgen::Style) -> Response {
         let base = self.wall_base_color();
         match self.wall.set_generated(
@@ -708,12 +778,9 @@ impl Daemon {
             wallgen::DEFAULT_SEED,
             base,
         ) {
-            Ok(_) => {
+            Ok(()) => {
                 self.persist_builtin(style);
-                if let Err(message) = self.render_configs() {
-                    eprintln!("yld: {message}");
-                }
-                yl_ipc::broadcast_reload();
+                // 生成同样在后台进行，派生配置等落地那一帧再重算。
                 Response::Ok {
                     message: format!("已切换到内置「{}」壁纸", style.label()),
                 }

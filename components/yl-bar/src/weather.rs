@@ -78,9 +78,9 @@ pub struct Weather {
 }
 
 impl Weather {
-/// 起一个后台线程并立即拉取第一次。
-///
-/// 线程启动时读一次城市：换城市走「停旧线程、起新线程」这条路径，线程内的城市在启动时即固定。
+    /// 起一个后台线程并立即拉取第一次。
+    ///
+    /// 线程启动时读一次城市：换城市走「停旧线程、起新线程」这条路径，线程内的城市在启动时即固定。
     pub fn spawn(city: &str) -> Self {
         let (report_tx, reports) = mpsc::channel();
         let (stop, stop_rx) = mpsc::channel();

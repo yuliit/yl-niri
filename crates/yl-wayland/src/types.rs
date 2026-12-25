@@ -187,17 +187,17 @@ impl Default for LayerOptions {
 }
 
 impl LayerOptions {
-/// 覆盖键盘交互级别。
-///
-/// 同一个浮层会切换视图：需要打字的视图独占键盘，只靠鼠标操作的视图用 `OnDemand`。
+    /// 覆盖键盘交互级别。
+    ///
+    /// 同一个浮层会切换视图：需要打字的视图独占键盘，只靠鼠标操作的视图用 `OnDemand`。
     pub fn with_keyboard(mut self, keyboard: Keyboard) -> Self {
         self.keyboard = keyboard;
         self
     }
 
-/// 覆盖预留的工作区高度。
-///
-/// 默认预留的即整个表面，但表面可以比可见内容大——多出来的透明区域不该占工作区。
+    /// 覆盖预留的工作区高度。
+    ///
+    /// 默认预留的即整个表面，但表面可以比可见内容大——多出来的透明区域不该占工作区。
     pub fn with_reserved(mut self, reserved: u32) -> Self {
         self.reserved = reserved;
         self
@@ -477,9 +477,9 @@ pub struct WorkspaceInfo {
     /// 排序位置的第二轴（网格的 y）。niri 的工作区是竖排的，只比 x 会把
     /// 上下两行判成同一个位置，于是胶囊按对象号乱序。
     pub position_y: i32,
-/// 本次连接内的稳定标识，取自 wayland 对象号。
-///
-/// 不能依赖协议里的 `id` 事件：合成器只在较高版本才下发它，niri 在低版本下不会下发。
+    /// 本次连接内的稳定标识，取自 wayland 对象号。
+    ///
+    /// 不能依赖协议里的 `id` 事件：合成器只在较高版本才下发它，niri 在低版本下不会下发。
     pub serial: u32,
 }
 

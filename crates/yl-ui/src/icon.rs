@@ -571,6 +571,15 @@ pub fn minus(canvas: &mut Canvas, rect: Rect, color: Color) {
     canvas.stroke_line(g.at(6.0, 12.0), g.at(18.0, 12.0), g.w(), color);
 }
 
+/// 三条横杠：窗口的功能菜单入口。
+pub fn menu(canvas: &mut Canvas, rect: Rect, color: Color) {
+    let g = Grid::new(rect);
+    let w = g.w();
+    for y in [7.0, 12.0, 17.0] {
+        canvas.stroke_line(g.at(5.0, y), g.at(19.0, y), w, color);
+    }
+}
+
 /// 竖排三点：搜索框右端的选项入口。
 pub fn more_vertical(canvas: &mut Canvas, rect: Rect, color: Color) {
     let g = Grid::new(rect);
@@ -779,12 +788,52 @@ pub fn grid_view(canvas: &mut Canvas, rect: Rect, color: Color) {
     }
 }
 
-pub fn pencil(canvas: &mut Canvas, rect: Rect, color: Color) {
+/// 左侧装订的笔记本，页面上斜放一支钢笔：笔尖落在内页，笔尾探出右缘。
+pub fn note(canvas: &mut Canvas, rect: Rect, color: Color) {
     let g = Grid::new(rect);
     let w = g.w();
-    canvas.stroke_line(g.at(4.0, 20.0), g.at(17.5, 6.5), w, color);
-    canvas.stroke_line(g.at(4.0, 20.0), g.at(7.5, 19.3), g.thin(), color);
-    canvas.stroke_line(g.at(4.0, 20.0), g.at(4.7, 16.5), g.thin(), color);
+
+    // 装订带的外沿对齐页框描边的外沿，两者的顶底才拼成同一条圆角轮廓。
+    canvas.fill_rounded_rect(
+        g.rect(2.2, 3.0, 2.4, 18.0),
+        [g.len(2.0), 0.0, 0.0, g.len(2.0)],
+        color,
+    );
+    // 页框顶底各内缩一格，横向从 4.6 铺到 18.8：整幅图标比竖版更宽。
+    canvas.stroke_rounded_rect(
+        g.rect(4.6, 4.0, 14.2, 16.0),
+        [0.0, g.len(2.0), g.len(2.0), 0.0],
+        w,
+        color,
+    );
+
+    // 笔轴约 35°，压得比 45° 更平，笔尾才有空间探出页面右缘。
+    let tip = (8.2, 18.2);
+    let axis = (0.819, -0.574);
+    let across = (0.574, 0.819);
+    let pen = |along: f32, side: f32| {
+        g.at(
+            tip.0 + axis.0 * along + across.0 * side,
+            tip.1 + axis.1 * along + across.1 * side,
+        )
+    };
+
+    // 笔尖用实心三角收锋，18px 下才分得清笔尖与笔身。
+    fill_triangle(canvas, pen(0.0, 0.0), pen(3.0, 1.5), pen(3.0, -1.5), color);
+    // 笔杆按主笔线宽穿过页面边框，交叉处只留一道细口，不糊成黑块。
+    canvas.stroke_line(
+        pen(3.0, 0.0),
+        pen(10.8, 0.0),
+        g.len(2.2).clamp(1.2, 2.8),
+        color,
+    );
+    // 笔帽比笔杆粗一档，落在页面外侧，露出的尾巴才看得出是笔。
+    canvas.stroke_line(
+        pen(10.8, 0.0),
+        pen(15.4, 0.0),
+        g.len(3.4).clamp(1.7, 4.2),
+        color,
+    );
 }
 
 pub fn copy(canvas: &mut Canvas, rect: Rect, color: Color) {
@@ -1198,7 +1247,7 @@ pub fn builtin(
     match name {
         "terminal" => terminal(canvas, rect, color),
         "files" => folder(canvas, rect, color),
-        "note" => pencil(canvas, rect, color),
+        "note" => note(canvas, rect, color),
         "pic" => image(canvas, rect, color),
         "music" => music(canvas, rect, color),
         "video" => video(canvas, rect, color),
@@ -1262,6 +1311,7 @@ mod tests {
             ("chevron", |c, r, col| chevron_dir(c, r, (0.0, 1.0), col)),
             ("search", search),
             ("plus", plus),
+            ("menu", menu),
             ("close", close),
             ("check", check),
             ("back", back),
@@ -1275,7 +1325,7 @@ mod tests {
             ("clipboard", clipboard),
             ("list_view", list_view),
             ("grid_view", grid_view),
-            ("pencil", pencil),
+            ("note", note),
             ("copy", copy),
             ("eye", eye),
             ("moon", moon),

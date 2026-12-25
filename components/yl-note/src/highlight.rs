@@ -53,6 +53,15 @@ pub fn language_for(path: Option<&Path>) -> Language {
 }
 
 impl Language {
+    pub const ALL: [Self; 6] = [
+        Self::Rust,
+        Self::Toml,
+        Self::Shell,
+        Self::Python,
+        Self::Markdown,
+        Self::Plain,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Language::Rust => "Rust",

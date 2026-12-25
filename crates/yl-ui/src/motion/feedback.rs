@@ -151,10 +151,10 @@ impl ValueSet {
         self.values.copy_from_slice(&self.targets);
     }
 
-/// 用一批当前值重新播种，并把时间基准清零。
-///
-/// 动效配置变化后进度集要按新曲线重建，但「当前滑到哪了」这个状态仍然要保留，
-/// 否则改一次配置画面会闪一下。
+    /// 用一批当前值重新播种，并把时间基准清零。
+    ///
+    /// 动效配置变化后进度集要按新曲线重建，但「当前滑到哪了」这个状态仍然要保留，
+    /// 否则改一次配置画面会闪一下。
     pub fn seed(&mut self, values: &[f32]) {
         self.values.clear();
         self.values.extend_from_slice(values);
@@ -252,9 +252,9 @@ impl SpringSet {
         self.values.extend_from_slice(&self.targets);
     }
 
-/// 用一批当前值重新播种，并把时间基准清零。
-///
-/// 与 [`ValueSet::seed`] 同一用途：动效配置变了要按新曲线重建，但当前进度要保留。
+    /// 用一批当前值重新播种，并把时间基准清零。
+    ///
+    /// 与 [`ValueSet::seed`] 同一用途：动效配置变了要按新曲线重建，但当前进度要保留。
     pub fn seed(&mut self, values: &[f32]) {
         self.springs.clear();
         let token = spatial_token(self.spec.scheme, Speed::Default);

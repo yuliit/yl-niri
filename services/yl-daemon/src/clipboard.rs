@@ -73,9 +73,9 @@ impl Store {
         Ok(format!("已放回剪贴板：{}", clipboard::preview(&entry.text)))
     }
 
-/// 按内存里的历史重建目录。
-///
-/// 每次抓取都整目录重写：条目可能因为去重合并或超出上限而整体错位，增量改会留下旧文件。
+    /// 按内存里的历史重建目录。
+    ///
+    /// 每次抓取都整目录重写：条目可能因为去重合并或超出上限而整体错位，增量改会留下旧文件。
     fn persist(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         if let Ok(entries) = std::fs::read_dir(&self.dir) {

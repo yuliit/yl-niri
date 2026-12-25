@@ -122,10 +122,10 @@ impl BarFile {
         self.position == "right"
     }
 
-/// layer-shell 的 exclusive zone 能表达的整数预留高度。
-///
-/// 边距收小数（1.5px），而预留只能报整数，因此向上取整：宁可让工作区多缩 1px，
-/// 也不能让窗口压到表面。
+    /// layer-shell 的 exclusive zone 能表达的整数预留高度。
+    ///
+    /// 边距收小数（1.5px），而预留只能报整数，因此向上取整：宁可让工作区多缩 1px，
+    /// 也不能让窗口压到表面。
     pub fn reserved_height(&self) -> u32 {
         self.height + self.margin_top.ceil() as u32
     }
@@ -145,9 +145,9 @@ impl BarFile {
         self.surface_thickness() as i32 + self.layer_margin() * 2
     }
 
-/// 表面厚度：可见厚度加上为小数边距让出的那 1px。
-///
-/// layer-shell 的边距只收整数，1.5px 只能拆成「整数边距 + 表面内部补足」两部分。
+    /// 表面厚度：可见厚度加上为小数边距让出的那 1px。
+    ///
+    /// layer-shell 的边距只收整数，1.5px 只能拆成「整数边距 + 表面内部补足」两部分。
     pub fn surface_thickness(&self) -> u32 {
         self.height + u32::from(self.margin_top.fract() > 0.0)
     }

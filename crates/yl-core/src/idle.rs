@@ -141,9 +141,9 @@ impl Scheduler {
         self.applied
     }
 
-/// 按当前空闲时长推进状态，只在**升级**时返回新阶段。
-///
-/// 降级不在这里返回：空闲时长只会因用户操作归零，那条路径走 [`Self::reset`]。
+    /// 按当前空闲时长推进状态，只在**升级**时返回新阶段。
+    ///
+    /// 降级不在这里返回：空闲时长只会因用户操作归零，那条路径走 [`Self::reset`]。
     pub fn update(&mut self, idle_secs: u32) -> Option<Action> {
         let target = self.policy.action(idle_secs)?;
         let stricter = match self.applied {

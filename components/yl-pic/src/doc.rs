@@ -151,10 +151,10 @@ impl Document {
         self.rebuild();
     }
 
-/// 提交一次调整，撤销点记成拖动开始前的 `origin`。
-///
-/// 必须用拖动开始前的值入栈：拖动中每次移动都提交的话，要么重复压栈，
-/// 要么因为「值没变」而一步都不记。
+    /// 提交一次调整，撤销点记成拖动开始前的 `origin`。
+    ///
+    /// 必须用拖动开始前的值入栈：拖动中每次移动都提交的话，要么重复压栈，
+    /// 要么因为「值没变」而一步都不记。
     pub fn commit_adjust(&mut self, adjust: Adjust, origin: Adjust) {
         let adjust = adjust.clamped();
         if adjust == origin {

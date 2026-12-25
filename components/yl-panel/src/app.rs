@@ -96,9 +96,9 @@ struct PanelApp {
     tile_targets: Vec<f32>,
     /// 磁贴动作的结果，短暂显示在快捷视图的说明行上。
     notice: Option<(String, Instant)>,
-/// 面板进退场的抽屉进度：整块内容沿垂直方向滑进滑出。
-///
-/// 收起时不立刻销毁表面，等这一路退场跑完再拆，否则抽屉会在半路被截断。
+    /// 面板进退场的抽屉进度：整块内容沿垂直方向滑进滑出。
+    ///
+    /// 收起时不立刻销毁表面，等这一路退场跑完再拆，否则抽屉会在半路被截断。
     drawer: DrawerTransition,
     /// 浮层贴靠点；`None` 表示交给合成器居中。
     anchor: Option<Anchor>,
@@ -326,9 +326,9 @@ impl PanelApp {
         }
     }
 
-/// 收起面板：启动退场动画，表面等这一路跑完再销毁。
-///
-/// `visible` 立刻置 `false`（后续输入与焦点判定都按「已收起」走），但表面仍保留到动画结束。
+    /// 收起面板：启动退场动画，表面等这一路跑完再销毁。
+    ///
+    /// `visible` 立刻置 `false`（后续输入与焦点判定都按「已收起」走），但表面仍保留到动画结束。
     #[track_caller]
     fn hide(&mut self) {
         if self.visible {
@@ -361,16 +361,16 @@ impl PanelApp {
         self.hover_row.take().is_some() | self.hover_tile.take().is_some()
     }
 
-/// 把屏幕上的指针坐标换回面板的逻辑坐标。
-///
-/// 抽屉滑动的整段过程里整块内容是平移下去的，命中换算必须扣掉这段位移。
+    /// 把屏幕上的指针坐标换回面板的逻辑坐标。
+    ///
+    /// 抽屉滑动的整段过程里整块内容是平移下去的，命中换算必须扣掉这段位移。
     fn local_point(&self, x: f32, y: f32) -> (f32, f32) {
         self.drawer.local_point(x, y, self.drawer_travel())
     }
 
-/// 抽屉的行程：整个表面高度。
-///
-/// 与绘制层取同一个量（[`layout::height`]），否则命中换算与画出来的位置会对不上。
+    /// 抽屉的行程：整个表面高度。
+    ///
+    /// 与绘制层取同一个量（[`layout::height`]），否则命中换算与画出来的位置会对不上。
     fn drawer_travel(&self) -> f32 {
         layout::height(&self.panel) as f32
     }
@@ -723,9 +723,9 @@ impl PanelApp {
         true
     }
 
-/// 起一个后台线程读音量状态。
-///
-/// `wpctl` 正常只要几毫秒，但音频服务卡住时会一直等 socket，不能放在主循环里。
+    /// 起一个后台线程读音量状态。
+    ///
+    /// `wpctl` 正常只要几毫秒，但音频服务卡住时会一直等 socket，不能放在主循环里。
     fn refresh_audio(&mut self) {
         self.spawn_audio_read(true);
     }
@@ -857,9 +857,9 @@ impl PanelApp {
         true
     }
 
-/// 滚轮：音量视图调音量，列表视图滚列表。
-///
-/// 列表类视图原先不吃滚轮，悬停滚两圈毫无反应，只能靠方向键或拖动滚动条。
+    /// 滚轮：音量视图调音量，列表视图滚列表。
+    ///
+    /// 列表类视图原先不吃滚轮，悬停滚两圈毫无反应，只能靠方向键或拖动滚动条。
     fn on_axis(&mut self, value: f64) -> bool {
         if value == 0.0 {
             return false;

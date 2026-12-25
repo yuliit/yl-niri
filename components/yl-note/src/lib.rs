@@ -4,8 +4,10 @@
 //! 选区与光标行为可以完全脱离图形环境单测。
 
 pub mod buffer;
+pub mod clipboard;
 pub mod highlight;
 pub mod layout;
 pub mod paint;
+pub mod slots;
 
 pub mod app;

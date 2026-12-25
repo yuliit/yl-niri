@@ -165,9 +165,9 @@ impl Conn {
         }
     }
 
-/// 发送一条消息。
-///
-/// 每条外发消息都必须带一个非零且递增的序列号；序列号在这里统一分配，调用方不必自己填。
+    /// 发送一条消息。
+    ///
+    /// 每条外发消息都必须带一个非零且递增的序列号；序列号在这里统一分配，调用方不必自己填。
     pub fn send(&mut self, message: &mut Message) -> Result<(), String> {
         if message.serial == 0 {
             message.serial = self.next_serial();

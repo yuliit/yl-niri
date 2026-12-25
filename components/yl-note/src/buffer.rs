@@ -25,6 +25,206 @@ struct Snapshot {
     anchor: Option<Pos>,
 }
 
+/// 换行符约定：决定写盘时行与行之间用什么拼接。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineEnding {
+    Lf,
+    CrLf,
+    Cr,
+}
+
+impl LineEnding {
+    pub const ALL: [Self; 3] = [Self::Lf, Self::CrLf, Self::Cr];
+
+    /// 技术简称：状态栏与提示里用。
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Lf => "LF",
+            Self::CrLf => "CRLF",
+            Self::Cr => "CR",
+        }
+    }
+
+    /// 系统名：菜单选项里用，与用户对平台的称呼一致。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Lf => "Linux",
+            Self::CrLf => "Windows",
+            Self::Cr => "macOS",
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Lf => "\n",
+            Self::CrLf => "\r\n",
+            Self::Cr => "\r",
+        }
+    }
+
+    /// 按内容推断换行符：先看 CRLF，再看单独的 CR，都没有就是 LF。
+    fn detect(text: &str) -> Self {
+        if text.contains("\r\n") {
+            Self::CrLf
+        } else if text.contains('\r') {
+            Self::Cr
+        } else {
+            Self::Lf
+        }
+    }
+}
+
+/// 文本编码：菜单可选的读写格式。读盘按 BOM 与内容判定，写盘按所选编码输出。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Encoding {
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+    Utf16Be,
+    Gbk,
+    Big5,
+    ShiftJis,
+    EucJp,
+    EucKr,
+    Latin1,
+    Windows1252,
+}
+
+impl Encoding {
+    pub const ALL: [Self; 11] = [
+        Self::Utf8,
+        Self::Utf8Bom,
+        Self::Utf16Le,
+        Self::Utf16Be,
+        Self::Gbk,
+        Self::Big5,
+        Self::ShiftJis,
+        Self::EucJp,
+        Self::EucKr,
+        Self::Latin1,
+        Self::Windows1252,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Utf8 => "UTF-8",
+            Self::Utf8Bom => "UTF-8 BOM",
+            Self::Utf16Le => "UTF-16 LE",
+            Self::Utf16Be => "UTF-16 BE",
+            Self::Gbk => "GBK",
+            Self::Big5 => "Big5",
+            Self::ShiftJis => "Shift-JIS",
+            Self::EucJp => "EUC-JP",
+            Self::EucKr => "EUC-KR",
+            Self::Latin1 => "ISO-8859-1",
+            Self::Windows1252 => "Windows-1252",
+        }
+    }
+
+    /// 转码表；ISO-8859-1 按字节直接映射，不需要查表。
+    fn codec(self) -> Option<&'static encoding_rs::Encoding> {
+        match self {
+            Self::Utf8 | Self::Utf8Bom => Some(encoding_rs::UTF_8),
+            Self::Utf16Le => Some(encoding_rs::UTF_16LE),
+            Self::Utf16Be => Some(encoding_rs::UTF_16BE),
+            Self::Gbk => Some(encoding_rs::GBK),
+            Self::Big5 => Some(encoding_rs::BIG5),
+            Self::ShiftJis => Some(encoding_rs::SHIFT_JIS),
+            Self::EucJp => Some(encoding_rs::EUC_JP),
+            Self::EucKr => Some(encoding_rs::EUC_KR),
+            Self::Latin1 => None,
+            Self::Windows1252 => Some(encoding_rs::WINDOWS_1252),
+        }
+    }
+
+    /// 解码字节；内容不符合该编码时返回 `None`。
+    fn decode(self, bytes: &[u8]) -> Option<String> {
+        match self.codec() {
+            None => Some(bytes.iter().map(|byte| char::from(*byte)).collect()),
+            Some(codec) => {
+                let (text, had_errors) =
+                    codec.decode_without_bom_handling(bytes);
+                (!had_errors).then(|| text.into_owned())
+            }
+        }
+    }
+
+    /// 编码文本；含该编码无法表示的字符时返回错误，避免静默写出乱码。
+    fn encode(self, text: &str) -> Result<Vec<u8>, std::io::Error> {
+        // encoding_rs 只提供 UTF-16 的解码，写盘按码元自行排布字节序。
+        if matches!(self, Self::Utf16Le | Self::Utf16Be) {
+            let mut bytes = Vec::with_capacity(text.len() * 2);
+            for unit in text.encode_utf16() {
+                let pair = match self {
+                    Self::Utf16Le => unit.to_le_bytes(),
+                    _ => unit.to_be_bytes(),
+                };
+                bytes.extend_from_slice(&pair);
+            }
+            return Ok(bytes);
+        }
+        match self.codec() {
+            None => text
+                .chars()
+                .map(|c| match u8::try_from(c as u32) {
+                    Ok(byte) => Ok(byte),
+                    Err(_) => Err(std::io::Error::other(format!(
+                        "{} 无法表示字符「{c}」",
+                        self.name()
+                    ))),
+                })
+                .collect(),
+            Some(codec) => {
+                let (bytes, _, unmappable) = codec.encode(text);
+                match unmappable {
+                    true => Err(std::io::Error::other(format!(
+                        "{} 无法表示文本中的部分字符",
+                        self.name()
+                    ))),
+                    false => Ok(bytes.into_owned()),
+                }
+            }
+        }
+    }
+
+    /// 判定编码：先看 BOM，再试 UTF-8，其次按中文环境常用的 GBK 兜底。
+    fn detect(bytes: &[u8]) -> (Self, &[u8]) {
+        if let Some(rest) = bytes.strip_prefix(BOM) {
+            return (Self::Utf8Bom, rest);
+        }
+        if let Some(rest) = bytes.strip_prefix(BOM_UTF16_LE) {
+            return (Self::Utf16Le, rest);
+        }
+        if let Some(rest) = bytes.strip_prefix(BOM_UTF16_BE) {
+            return (Self::Utf16Be, rest);
+        }
+        if std::str::from_utf8(bytes).is_ok() {
+            return (Self::Utf8, bytes);
+        }
+        match Self::Gbk.decode(bytes) {
+            Some(_) => (Self::Gbk, bytes),
+            None => (Self::Windows1252, bytes),
+        }
+    }
+
+    /// 写盘时要前置的字节序标记；无标记的编码返回空切片。
+    fn bom(self) -> &'static [u8] {
+        match self {
+            Self::Utf8Bom => BOM,
+            Self::Utf16Le => BOM_UTF16_LE,
+            Self::Utf16Be => BOM_UTF16_BE,
+            _ => &[],
+        }
+    }
+}
+
+/// UTF-8 的字节序标记。
+const BOM: &[u8] = b"\xef\xbb\xbf";
+
+const BOM_UTF16_LE: &[u8] = b"\xff\xfe";
+
+const BOM_UTF16_BE: &[u8] = b"\xfe\xff";
+
 /// 撤销栈上限：超过后丢弃最旧的一步，避免大文件下内存无界增长。
 const UNDO_LIMIT: usize = 256;
 
@@ -37,6 +237,10 @@ pub struct Buffer {
     pub scroll_line: usize,
     pub path: Option<PathBuf>,
     pub dirty: bool,
+    /// 写盘时使用的换行符。
+    pub eol: LineEnding,
+    /// 写盘时使用的编码。
+    pub encoding: Encoding,
     /// 上下移动时记住的目标列，避免经过短行后光标列被永久改小。
     preferred_col: Option<usize>,
     undo: Vec<Snapshot>,
@@ -52,6 +256,8 @@ impl Buffer {
             scroll_line: 0,
             path: None,
             dirty: false,
+            eol: LineEnding::Lf,
+            encoding: Encoding::Utf8,
             preferred_col: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -78,11 +284,20 @@ impl Buffer {
         buffer
     }
 
+    /// 读盘：按 BOM 与内容判定编码，按内容判定换行符，行内统一存 `\n` 分隔。
     pub fn load(path: &Path) -> std::io::Result<Self> {
-        let text = std::fs::read_to_string(path)?;
-        let mut buffer = Self::from_text(&text);
+        let bytes = std::fs::read(path)?;
+        let (encoding, body) = Encoding::detect(&bytes);
+        let text = encoding
+            .decode(body)
+            .ok_or_else(|| std::io::Error::other("文件编码无法识别"))?;
+        let eol = LineEnding::detect(&text);
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let mut buffer = Self::from_text(&normalized);
         buffer.path = Some(path.to_path_buf());
         buffer.dirty = false;
+        buffer.eol = eol;
+        buffer.encoding = encoding;
         Ok(buffer)
     }
 
@@ -93,14 +308,19 @@ impl Buffer {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(&path, self.text())?;
+        let body = self.encoding.encode(&self.text())?;
+        let mut bytes = Vec::with_capacity(body.len() + 3);
+        bytes.extend_from_slice(self.encoding.bom());
+        bytes.extend_from_slice(&body);
+        std::fs::write(&path, bytes)?;
         self.dirty = false;
         Ok(())
     }
 
     pub fn text(&self) -> String {
-        let mut text = self.lines.join("\n");
-        text.push('\n');
+        let sep = self.eol.as_str();
+        let mut text = self.lines.join(sep);
+        text.push_str(sep);
         text
     }
 
@@ -137,6 +357,141 @@ impl Buffer {
             Pos::new(self.lines.len() - 1, self.line_len(self.lines.len() - 1));
         self.anchor = Some(Pos::new(0, 0));
         self.cursor = end;
+    }
+
+    /// 选区文本；没有选区时返回 `None`。跨行区间用 `\n` 拼接。
+    pub fn selected_text(&self) -> Option<String> {
+        let (start, end) = self.selection()?;
+        if start.line == end.line {
+            let line = self.line(start.line);
+            return Some(
+                line.chars()
+                    .skip(start.col)
+                    .take(end.col - start.col)
+                    .collect(),
+            );
+        }
+        let mut out: String =
+            self.line(start.line).chars().skip(start.col).collect();
+        for line in start.line + 1..end.line {
+            out.push('\n');
+            out.push_str(self.line(line));
+        }
+        out.push('\n');
+        out.push_str(
+            &self
+                .line(end.line)
+                .chars()
+                .take(end.col)
+                .collect::<String>(),
+        );
+        Some(out)
+    }
+
+    /// 剪切选区：返回被移走的文本，没有选区时不动正文。
+    pub fn cut(&mut self) -> Option<String> {
+        let text = self.selected_text()?;
+        self.begin_edit();
+        self.delete_selection();
+        Some(text)
+    }
+
+    /// 从 `from` 起找 `needle`，`forward` 决定方向。
+    ///
+    /// 不跨行、不绕回：绕回由调用方决定，否则「从当前位置再找一次」会无限重复。
+    pub fn find(
+        &self,
+        needle: &str,
+        from: Pos,
+        forward: bool,
+    ) -> Option<(Pos, Pos)> {
+        let len = needle.chars().count();
+        if len == 0 {
+            return None;
+        }
+        if forward {
+            for line in from.line..self.lines.len() {
+                let chars: Vec<char> = self.line(line).chars().collect();
+                let start = if line == from.line { from.col } else { 0 };
+                if chars.len() < len || start > chars.len() - len {
+                    continue;
+                }
+                for col in start..=chars.len() - len {
+                    if slice_eq(&chars, col, needle) {
+                        return Some((
+                            Pos::new(line, col),
+                            Pos::new(line, col + len),
+                        ));
+                    }
+                }
+            }
+            None
+        } else {
+            let last_line = from.line.min(self.lines.len().saturating_sub(1));
+            for line in (0..=last_line).rev() {
+                let chars: Vec<char> = self.line(line).chars().collect();
+                if chars.len() < len {
+                    continue;
+                }
+                let limit = match line == from.line {
+                    true => from.col.min(chars.len()),
+                    false => chars.len(),
+                };
+                let max_start = chars.len() - len;
+                let highest =
+                    (max_start + 1).min(limit.saturating_sub(len) + 1);
+                for col in (0..highest).rev() {
+                    if slice_eq(&chars, col, needle) {
+                        return Some((
+                            Pos::new(line, col),
+                            Pos::new(line, col + len),
+                        ));
+                    }
+                }
+            }
+            None
+        }
+    }
+
+    /// 把 `[start, end)` 换成 `with`，光标落在替换文本之后。
+    pub fn replace_range(&mut self, start: Pos, end: Pos, with: &str) {
+        if start >= end {
+            return;
+        }
+        self.anchor = Some(start);
+        self.cursor = end;
+        self.begin_edit();
+        self.delete_selection();
+        if with.is_empty() {
+            return;
+        }
+        if with.contains('\n') {
+            self.insert_str(with);
+            return;
+        }
+        let line = &mut self.lines[self.cursor.line];
+        let at = byte_at(line, self.cursor.col);
+        line.insert_str(at, with);
+        self.cursor.col += with.chars().count();
+    }
+
+    /// 全文替换，返回替换处数。
+    pub fn replace_all(&mut self, needle: &str, with: &str) -> usize {
+        if needle.is_empty() {
+            return 0;
+        }
+        let step = with.chars().count();
+        let mut count = 0;
+        let mut from = Pos::new(0, 0);
+        while let Some((start, end)) = self.find(needle, from, true) {
+            self.replace_range(start, end, with);
+            count += 1;
+            from = Pos::new(start.line, start.col + step);
+            if count >= 10_000 {
+                break;
+            }
+        }
+        count
     }
 
     pub fn set_cursor(&mut self, pos: Pos, extend: bool) {
@@ -305,9 +660,9 @@ impl Buffer {
         }
     }
 
-/// 删掉光标前 / 后各多少**字节**的文本，用于输入法的改写请求。
-///
-/// 必须先在当前行内把字节量折算成字符数再删：直接把字节数当字符数会删掉半个汉字。
+    /// 删掉光标前 / 后各多少**字节**的文本，用于输入法的改写请求。
+    ///
+    /// 必须先在当前行内把字节量折算成字符数再删：直接把字节数当字符数会删掉半个汉字。
     pub fn delete_surrounding(&mut self, before: u32, after: u32) {
         if self.selection().is_some() {
             self.begin_edit();
@@ -456,6 +811,13 @@ pub fn byte_at(text: &str, col: usize) -> usize {
         .unwrap_or(text.len())
 }
 
+/// `chars` 从 `col` 起是否与 `needle` 逐字符相同。
+fn slice_eq(chars: &[char], col: usize, needle: &str) -> bool {
+    let len = needle.chars().count();
+    chars.len() >= col + len
+        && chars[col..col + len].iter().copied().eq(needle.chars())
+}
+
 /// 光标处 `bytes` 个字节最多覆盖多少个字符，不越过 `col` / 行尾。
 ///
 /// `backward` 为真时往光标左边数，否则往右数；字节边界落在字符中间时按整个字符计。
@@ -490,6 +852,93 @@ mod tests {
         let buffer = Buffer::from_text("a\nb\n");
         assert_eq!(buffer.line_count(), 2);
         assert_eq!(buffer.text(), "a\nb\n");
+    }
+
+    #[test]
+    fn crlf_file_round_trips_with_its_eol() {
+        let path = std::env::temp_dir()
+            .join(format!("yl-note-crlf-{}", std::process::id()));
+        std::fs::write(&path, "a\r\nb\r\n").unwrap();
+        let mut buffer = Buffer::load(&path).unwrap();
+        assert_eq!(buffer.eol, LineEnding::CrLf);
+        assert_eq!(buffer.lines, vec!["a", "b"]);
+        buffer.dirty = true;
+        buffer.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\r\nb\r\n");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn bom_file_round_trips_with_bom() {
+        let path = std::env::temp_dir()
+            .join(format!("yl-note-bom-{}", std::process::id()));
+        std::fs::write(&path, b"\xef\xbb\xbfhi\n").unwrap();
+        let mut buffer = Buffer::load(&path).unwrap();
+        assert_eq!(buffer.encoding, Encoding::Utf8Bom);
+        assert_eq!(buffer.line(0), "hi");
+        buffer.dirty = true;
+        buffer.save().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"\xef\xbb\xbfhi\n".to_vec());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn gbk_file_detects_and_round_trips() {
+        let path = std::env::temp_dir()
+            .join(format!("yl-note-gbk-{}", std::process::id()));
+        std::fs::write(&path, b"\xd6\xd0\xce\xc4\n").unwrap();
+        let mut buffer = Buffer::load(&path).unwrap();
+        assert_eq!(buffer.encoding, Encoding::Gbk);
+        assert_eq!(buffer.line(0), "中文");
+        buffer.dirty = true;
+        buffer.save().unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"\xd6\xd0\xce\xc4\n".to_vec()
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn utf16_file_detects_by_bom_and_round_trips() {
+        let path = std::env::temp_dir()
+            .join(format!("yl-note-utf16-{}", std::process::id()));
+        let body = Encoding::Utf16Le.encode("hi\n").unwrap();
+        let mut bytes = b"\xff\xfe".to_vec();
+        bytes.extend_from_slice(&body);
+        std::fs::write(&path, &bytes).unwrap();
+        let mut buffer = Buffer::load(&path).unwrap();
+        assert_eq!(buffer.encoding, Encoding::Utf16Le);
+        assert_eq!(buffer.line(0), "hi");
+        buffer.dirty = true;
+        buffer.save().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn single_byte_encoding_round_trips() {
+        let path = std::env::temp_dir()
+            .join(format!("yl-note-latin1-{}", std::process::id()));
+        std::fs::write(&path, b"caf\xe9\n").unwrap();
+        let mut buffer = Buffer::load(&path).unwrap();
+        assert_eq!(buffer.line(0), "café");
+        buffer.encoding = Encoding::Latin1;
+        buffer.dirty = true;
+        buffer.save().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"caf\xe9\n".to_vec());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn unrepresentable_text_fails_to_save() {
+        let path = std::env::temp_dir()
+            .join(format!("yl-note-unmappable-{}", std::process::id()));
+        let mut buffer = Buffer::from_text("汉字\n");
+        buffer.path = Some(path.clone());
+        buffer.encoding = Encoding::Latin1;
+        assert!(buffer.save().is_err());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

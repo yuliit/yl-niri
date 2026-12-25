@@ -48,9 +48,9 @@ pub struct BarState {
     pub flyout_at: Option<f32>,
     /// 面板的挂点：收起动画跑完才清空。
     panel_at: Option<f32>,
-/// 面板是否挂在这一层上（弹簧的目标值）。
-///
-/// 面板是独立进程，进退场只能由 IPC 消息驱动，因此该进度需单独保存，无法从面板侧状态推导。
+    /// 面板是否挂在这一层上（弹簧的目标值）。
+    ///
+    /// 面板是独立进程，进退场只能由 IPC 消息驱动，因此该进度需单独保存，无法从面板侧状态推导。
     panel_attached: bool,
     /// 面板的附着进度：与浮层的进度一起喂给 [`Self::attached`]。
     panel_attach: ValueSet,
@@ -156,9 +156,9 @@ impl BarState {
         change::set_if_changed(&mut self.window_icons, icons)
     }
 
-/// 替换工作区列表；返回是否真的变了。
-///
-/// 列表变短时旧的悬停下标可能越界，必须清掉，否则反馈集合会残留指向已消失工作区的项。
+    /// 替换工作区列表；返回是否真的变了。
+    ///
+    /// 列表变短时旧的悬停下标可能越界，必须清掉，否则反馈集合会残留指向已消失工作区的项。
     pub fn set_workspaces(&mut self, workspaces: Vec<WorkspaceInfo>) -> bool {
         if self.workspaces == workspaces {
             return false;

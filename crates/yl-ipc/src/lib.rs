@@ -131,6 +131,8 @@ pub enum Request {
     SetNight { enabled: bool },
     /// 在深色 / 浅色之间切换主题，并重渲染派生配置。
     ToggleTheme,
+    /// 把主题模式设为指定值，并重渲染派生配置。
+    SetTheme { mode: yl_core::config::ThemeMode },
     /// 设置色温开尔文值。
     SetNightTemp { kelvin: u32 },
     /// 强制刷新剪贴板历史索引。

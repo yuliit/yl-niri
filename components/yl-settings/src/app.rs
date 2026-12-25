@@ -318,10 +318,10 @@ impl SettingsApp {
         self.nav_scroll = self.nav_scroll.clamp(0.0, max);
     }
 
-/// 行里记的展开进度是否已经和抽屉对不上。
-///
-/// 弹簧停稳的那一帧会把进度直接吸到目标，而 `sync` 此时返回的仍是未收敛的值，
-/// 两者会短暂不一致，需要再同步一次。
+    /// 行里记的展开进度是否已经和抽屉对不上。
+    ///
+    /// 弹簧停稳的那一帧会把进度直接吸到目标，而 `sync` 此时返回的仍是未收敛的值，
+    /// 两者会短暂不一致，需要再同步一次。
     fn nav_reveal_stale(&self) -> bool {
         self.nav.iter().any(|entry| {
             if entry.page.is_none() {

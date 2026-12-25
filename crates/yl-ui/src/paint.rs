@@ -1012,10 +1012,10 @@ impl Canvas {
         }
     }
 
-/// 垂直缩放贴图：源与目标的水平范围必须 1:1（整行一一对应）。
-///
-/// 源必须是不透明的整块画面（翻页切片里已经烘好了卡片底），
-/// 否则缩放后透明像素会把下层内容透出来。
+    /// 垂直缩放贴图：源与目标的水平范围必须 1:1（整行一一对应）。
+    ///
+    /// 源必须是不透明的整块画面（翻页切片里已经烘好了卡片底），
+    /// 否则缩放后透明像素会把下层内容透出来。
     pub fn scaled_rows_from(
         &mut self,
         source: &Canvas,
@@ -1124,9 +1124,9 @@ impl Canvas {
         self.add_damage(area);
     }
 
-/// 用另一块同尺寸画布整块覆盖本画布（替换，不是叠加）。
-///
-/// 必须是替换：每帧都往同一块画布上重画，若按 alpha 叠加，底图就会逐帧累积变暗。
+    /// 用另一块同尺寸画布整块覆盖本画布（替换，不是叠加）。
+    ///
+    /// 必须是替换：每帧都往同一块画布上重画，若按 alpha 叠加，底图就会逐帧累积变暗。
     pub fn copy_from(&mut self, source: &Canvas) {
         if source.width != self.width || source.height != self.height {
             return;
@@ -1265,7 +1265,7 @@ impl FrameUpload {
         Self::default()
     }
 
-/// 找出这一帧变了的行，返回需要提交的区域；没有变化时返回 `None`。
+    /// 找出这一帧变了的行，返回需要提交的区域；没有变化时返回 `None`。
     pub fn dirty(&mut self, canvas: &Canvas) -> Option<Rect> {
         let width = canvas.width();
         let height = canvas.height();

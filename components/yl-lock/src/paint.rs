@@ -334,9 +334,9 @@ struct Tile {
 const BLANK: u8 = 0xFF;
 
 impl Scene {
-/// 生成壁纸并准备好两层画布。
-///
-/// `style` / `seed` / `base` 必须与桌面壁纸完全一致，否则抽屉抽走时底色会和桌面错位。
+    /// 生成壁纸并准备好两层画布。
+    ///
+    /// `style` / `seed` / `base` 必须与桌面壁纸完全一致，否则抽屉抽走时底色会和桌面错位。
     pub fn new(
         width: u32,
         height: u32,
@@ -357,9 +357,9 @@ impl Scene {
         )
     }
 
-/// 用一张已裁好的像素做壁纸（桌面用图片文件时走这条路径）。
-///
-/// `pixels` 必须是 [`yl_core::raster::cover`] 的输出：预乘 ARGB8888，尺寸与画布一致。
+    /// 用一张已裁好的像素做壁纸（桌面用图片文件时走这条路径）。
+    ///
+    /// `pixels` 必须是 [`yl_core::raster::cover`] 的输出：预乘 ARGB8888，尺寸与画布一致。
     pub fn from_cover(width: u32, height: u32, pixels: &[u8]) -> Self {
         let width = width.max(1);
         let height = height.max(1);
@@ -1743,9 +1743,9 @@ mod tests {
         }
     }
 
-/// 抽屉抽走后合回来时，屏幕上必须整屏回到抽屉层，登录层不能有残留。
-///
-/// 脏区由行指纹算出，未必是整屏一块；只要逐像素对得上，就说明增量上传没有漏行。
+    /// 抽屉抽走后合回来时，屏幕上必须整屏回到抽屉层，登录层不能有残留。
+    ///
+    /// 脏区由行指纹算出，未必是整屏一块；只要逐像素对得上，就说明增量上传没有漏行。
     #[test]
     fn cover_comes_back_without_login_leftovers() {
         let (width, height) = (640, 480);

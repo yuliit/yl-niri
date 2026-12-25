@@ -170,10 +170,10 @@ impl ShmSlot {
         self.file.write_all(slice).map_err(io_err)
     }
 
-/// 只把 `area` 覆盖的行写进共享内存，返回这一帧落在哪个 buffer 上。
-///
-/// 两个 buffer 都必须更新：合成器可能还拿着上一个 buffer 没释放，
-/// 轮到它显示时内容必须是对的。
+    /// 只把 `area` 覆盖的行写进共享内存，返回这一帧落在哪个 buffer 上。
+    ///
+    /// 两个 buffer 都必须更新：合成器可能还拿着上一个 buffer 没释放，
+    /// 轮到它显示时内容必须是对的。
     fn write_damage(
         &mut self,
         pixels: &[u8],
@@ -322,10 +322,10 @@ struct SurfaceEntry {
     width: u32,
     height: u32,
     shm: Option<ShmSlot>,
-/// 已登记、尚未触发的 frame 回调。
-///
-/// 合成器在把上一帧显示出去之后才会触发它，因此这一格在「已提交但还没上屏」
-/// 期间保持非空，用来抑制重复提交。
+    /// 已登记、尚未触发的 frame 回调。
+    ///
+    /// 合成器在把上一帧显示出去之后才会触发它，因此这一格在「已提交但还没上屏」
+    /// 期间保持非空，用来抑制重复提交。
     frame: Option<wl_callback::WlCallback>,
 }
 
@@ -527,10 +527,10 @@ impl State {
         });
     }
 
-/// 键盘焦点换到新表面。
-///
-/// 焦点一换，上一个表面的重复序列就再没人能把键抬起来，必须立刻清掉，
-/// 否则那个键会永远处于按下状态。
+    /// 键盘焦点换到新表面。
+    ///
+    /// 焦点一换，上一个表面的重复序列就再没人能把键抬起来，必须立刻清掉，
+    /// 否则那个键会永远处于按下状态。
     fn focus_keyboard(&mut self, id: Option<SurfaceId>) {
         if self.keyboard_focus != id {
             self.repeat = None;
@@ -777,10 +777,10 @@ impl App {
         }
     }
 
-/// 这个合成器能不能接输入法（有没有 `zwp_text_input_manager_v3`）。
-///
-/// 不能时组件不必改变任何行为：键盘事件仍直接到 [`InputEvent::Key`]，
-/// 预编辑相关的事件则永远不会出现。
+    /// 这个合成器能不能接输入法（有没有 `zwp_text_input_manager_v3`）。
+    ///
+    /// 不能时组件不必改变任何行为：键盘事件仍直接到 [`InputEvent::Key`]，
+    /// 预编辑相关的事件则永远不会出现。
     pub fn supports_text_input(&self) -> bool {
         self.state.text_input.is_some()
     }
@@ -843,10 +843,10 @@ impl App {
         let _ = self.queue.flush();
     }
 
-/// 让合成器接管一次窗口拖动（按住标题栏拖动窗口）。
-///
-/// `xdg_toplevel.move` 的 serial 必须是发起这次交互的指针按下事件的 serial，
-/// 用错会被合成器拒绝。
+    /// 让合成器接管一次窗口拖动（按住标题栏拖动窗口）。
+    ///
+    /// `xdg_toplevel.move` 的 serial 必须是发起这次交互的指针按下事件的 serial，
+    /// 用错会被合成器拒绝。
     pub fn start_move(&mut self, id: SurfaceId) -> Result<(), Error> {
         let (seat, toplevel, serial) = self.interaction(id)?;
         toplevel._move(&seat, serial);
@@ -854,10 +854,10 @@ impl App {
         Ok(())
     }
 
-/// 让合成器接管窗口边缘缩放。
-///
-/// 与 [`App::start_move`] 同源，serial 必须是发起这次交互的指针按下事件的 serial，
-/// 用错会被合成器拒绝。
+    /// 让合成器接管窗口边缘缩放。
+    ///
+    /// 与 [`App::start_move`] 同源，serial 必须是发起这次交互的指针按下事件的 serial，
+    /// 用错会被合成器拒绝。
     pub fn start_resize(
         &mut self,
         id: SurfaceId,
@@ -1150,9 +1150,9 @@ impl App {
             .commit_frame_incremental(&qh, id, pixels, width, height, area)
     }
 
-/// 直接在共享内存里画这一帧，调用方不必再准备整帧像素镜像。
-///
-/// `area` 覆盖的行需要重画；`full` 为真时整屏重画，忽略 `area`。
+    /// 直接在共享内存里画这一帧，调用方不必再准备整帧像素镜像。
+    ///
+    /// `area` 覆盖的行需要重画；`full` 为真时整屏重画，忽略 `area`。
     pub fn commit_frame_direct(
         &mut self,
         id: SurfaceId,
@@ -1255,10 +1255,10 @@ impl App {
         Ok(self.state.take_events())
     }
 
-/// 长按重复还有多少毫秒到点；没有待重复的按键时返回 `None`。
-///
-/// 组件把 PTY 等额外 fd 并进自己的一次 `poll` 时用它压短超时，
-/// 否则长按的重复节奏会被拉长。
+    /// 长按重复还有多少毫秒到点；没有待重复的按键时返回 `None`。
+    ///
+    /// 组件把 PTY 等额外 fd 并进自己的一次 `poll` 时用它压短超时，
+    /// 否则长按的重复节奏会被拉长。
     pub fn repeat_wait_ms(&self) -> Option<u32> {
         self.state.repeat_wait_ms(Instant::now())
     }
@@ -1338,9 +1338,9 @@ fn wayland_err(error: WaylandError) -> Error {
 }
 
 impl State {
-/// 重建空闲订阅。
-///
-/// 通知对象的超时在创建时就固定了，所以改阈值只能整体重建，不能就地改。
+    /// 重建空闲订阅。
+    ///
+    /// 通知对象的超时在创建时就固定了，所以改阈值只能整体重建，不能就地改。
     fn set_idle_timeouts(
         &mut self,
         qh: &QueueHandle<State>,

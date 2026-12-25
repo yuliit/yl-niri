@@ -132,6 +132,9 @@ pub struct Window {
     inhibited: bool,
     /// 与合成器的文本输入绑定状态：谁在编辑、光标在哪，都由它跟着输入框走。
     text: TextBinding,
+    /// 本表面是否持有键盘焦点。输入法只在聚焦时才绑定：
+    /// 未聚焦就 `enable` 的请求会被合成器记下却不激活输入法。
+    focused: bool,
     closing: bool,
 }
 
@@ -151,6 +154,7 @@ impl Window {
             upload: FrameUpload::new(),
             inhibited: false,
             text: TextBinding::default(),
+            focused: false,
             closing: false,
         })
     }
@@ -198,7 +202,12 @@ impl Window {
         let Some(id) = self.surface else {
             return;
         };
-        self.text.bind(&mut self.app, id, state.text_cursor());
+        let cursor = if self.focused {
+            state.text_cursor()
+        } else {
+            None
+        };
+        self.text.bind(&mut self.app, id, cursor);
     }
 
     /// 尺寸变化后重建帧与文字引擎，旧缓冲能复用就复用。
@@ -317,6 +326,14 @@ impl Window {
                     y,
                 } => self.press(*button, *pressed, *x, *y, state)?,
             },
+            Event::FocusGained { id } if mine(id) => {
+                self.focused = true;
+                false
+            }
+            Event::FocusLost { id } if mine(id) => {
+                self.focused = false;
+                false
+            }
             Event::TextInput { id, event } if mine(id) => {
                 state.on_text_input(event)
             }

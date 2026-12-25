@@ -65,8 +65,8 @@ struct MenuState {
 /// 一个窗格：一个 PTY 子进程 + 它自己的屏幕模型与视图。
 struct Pane {
     id: u64,
-/// 读端必须排在 `pty` 之前：结构体按声明顺序释放，读线程要先停下，
-/// 之后才能关掉主端 fd，否则线程可能还在 `poll` 一个已被关闭的 fd。
+    /// 读端必须排在 `pty` 之前：结构体按声明顺序释放，读线程要先停下，
+    /// 之后才能关掉主端 fd，否则线程可能还在 `poll` 一个已被关闭的 fd。
     reader: Reader,
     pty: Pty,
     parser: Parser,

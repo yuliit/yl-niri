@@ -211,5 +211,4 @@ mod tests {
         assert!(generated_dir().starts_with(&root));
         assert!(config_file().ends_with("config.toml"));
     }
-
 }

@@ -22,9 +22,9 @@ pub struct Icon {
 }
 
 impl Icon {
-/// 是否为输入法的托盘项。
-///
-/// fcitx / ibus 会各自注册一个 StatusNotifierItem，但只报名字、不报类别，因此只能按名字匹配。
+    /// 是否为输入法的托盘项。
+    ///
+    /// fcitx / ibus 会各自注册一个 StatusNotifierItem，但只报名字、不报类别，因此只能按名字匹配。
     pub fn is_input_method(&self) -> bool {
         let title = self.title.to_lowercase();
         ["input method", "fcitx", "ibus", "输入法"]

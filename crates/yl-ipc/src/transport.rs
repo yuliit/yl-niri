@@ -25,10 +25,10 @@ mod unix_impl {
     /// 写请求的上限：只是把一个 JSON 行塞进 socket，5 秒足够。
     const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// 等应答的上限。
-///
-/// 对端进程可能活着、但主循环卡在一条外部命令上（读剪贴板、等 `wpctl` 返回），
-/// 因此不能无限等待。
+    /// 等应答的上限。
+    ///
+    /// 对端进程可能活着、但主循环卡在一条外部命令上（读剪贴板、等 `wpctl` 返回），
+    /// 因此不能无限等待。
     const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
     /// 单行传输的客户端句柄。

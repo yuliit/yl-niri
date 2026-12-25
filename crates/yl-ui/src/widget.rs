@@ -1623,10 +1623,10 @@ mod tests {
         count
     }
 
-/// 断言圆角矩形的中间竖直段左右边缘都贴住矩形本身。
-///
-/// 圆角只占上下各 `radius` 行，中间那一段必须是笔直的一条边，
-/// 否则圆角与直线段的接缝会露出来。
+    /// 断言圆角矩形的中间竖直段左右边缘都贴住矩形本身。
+    ///
+    /// 圆角只占上下各 `radius` 行，中间那一段必须是笔直的一条边，
+    /// 否则圆角与直线段的接缝会露出来。
     fn assert_straight_side_edges(canvas: &Canvas, rect: Rect, radius: f32) {
         let first = (rect.y + radius) as u32;
         let last = (rect.bottom() - radius) as u32;

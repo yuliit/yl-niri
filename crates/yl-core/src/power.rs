@@ -23,9 +23,9 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
-/// 探测结果按能力推断机型：有电池或盖子即视为笔记本。
-///
-/// 不看 DMI 型号名：「一体机 / NUC / 带 UPS 的台式」这些边界情况靠名字判断只会误判。
+    /// 探测结果按能力推断机型：有电池或盖子即视为笔记本。
+    ///
+    /// 不看 DMI 型号名：「一体机 / NUC / 带 UPS 的台式」这些边界情况靠名字判断只会误判。
     pub fn form_factor(&self) -> PowerProfile {
         if self.battery || self.lid {
             PowerProfile::Laptop
@@ -319,9 +319,9 @@ pub mod sysfs {
         pub status: ChargeStatus,
     }
 
-/// 从 `capacity` 与 `status` 两个文件的内容解析一块电池。
-///
-/// `capacity` 不可解析时返回 `None`：宁愿当没有这块电池，也不要显示一个错的电量。
+    /// 从 `capacity` 与 `status` 两个文件的内容解析一块电池。
+    ///
+    /// `capacity` 不可解析时返回 `None`：宁愿当没有这块电池，也不要显示一个错的电量。
     pub fn parse_battery(
         name: &str,
         capacity: &str,

@@ -622,12 +622,7 @@ fn draw_tray(
                     .on_surface
                     .lerp(tokens.primary, 0.55 * feedback.hover);
                 draw_bold_centered(
-                    text,
-                    canvas,
-                    label,
-                    *rect,
-                    IME_LABEL,
-                    ink_color,
+                    text, canvas, label, *rect, IME_LABEL, ink_color,
                 );
             }
             // 面板入口画成拨动开关：面板里全是一排开关磁贴，开关最直白。
@@ -1338,7 +1333,8 @@ mod tests {
     fn ime_label_matches_icon_ink_height() {
         let bar = load_bar();
         let tokens = Tokens::from_bar(&bar.colors);
-        let mut frame = Frame::new(64, 64, tokens, TextEngine::new("mono", "mono"));
+        let mut frame =
+            Frame::new(64, 64, tokens, TextEngine::new("mono", "mono"));
         let mut text = yl_ui::text_engine_for(&bar.font);
         // 没有真实字体时占位字体的墨迹与汉字无关，测不出结论。
         if !text.has_font() {

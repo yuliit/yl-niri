@@ -21,7 +21,7 @@ pub struct Tokens {
     pub on_surface: Color,
     pub on_surface_variant: Color,
     pub primary: Color,
-/// 主色的「填充版」：RGB 与 [`Self::primary`] 相同，只有 alpha 随表面不透明度变化。
+    /// 主色的「填充版」：RGB 与 [`Self::primary`] 相同，只有 alpha 随表面不透明度变化。
     pub primary_fill: Color,
     pub on_primary: Color,
     pub primary_container: Color,
@@ -291,10 +291,10 @@ impl Tokens {
         self.feedback_layer(self.on_surface, hover, press)
     }
 
-/// 以指定颜色为基的反馈覆盖色。
-///
-/// 主色实心控件（磁贴、填充按钮）需要白色系的状态层，否则覆盖层会把底色压暗、
-/// 看起来像被禁用。
+    /// 以指定颜色为基的反馈覆盖色。
+    ///
+    /// 主色实心控件（磁贴、填充按钮）需要白色系的状态层，否则覆盖层会把底色压暗、
+    /// 看起来像被禁用。
     pub fn feedback_layer(&self, base: Color, hover: f32, press: f32) -> Color {
         let hover = hover.clamp(0.0, 1.0) as f64;
         let press = press.clamp(0.0, 1.0) as f64;
@@ -305,9 +305,9 @@ impl Tokens {
         base.with_alpha(layer * hover + extra * press)
     }
 
-/// 字母头像的「底色 + 前景色」。
-///
-/// 没有应用图标时用首字母代替，但不能给每个条目随机上色——那会让列表变成一块杂色拼盘。
+    /// 字母头像的「底色 + 前景色」。
+    ///
+    /// 没有应用图标时用首字母代替，但不能给每个条目随机上色——那会让列表变成一块杂色拼盘。
     pub fn avatar_colors(&self, seed: usize, selected: bool) -> (Color, Color) {
         if selected {
             return (self.primary_fill, self.on_primary);
@@ -551,9 +551,9 @@ impl Durations {
         }
     }
 
-/// 把 `config.toml` 的 `motion.durations` 三档映射成实际时长。
-///
-/// 三档必须真正影响动效：配置改了就换一套时长，否则设置项等于摆设。
+    /// 把 `config.toml` 的 `motion.durations` 三档映射成实际时长。
+    ///
+    /// 三档必须真正影响动效：配置改了就换一套时长，否则设置项等于摆设。
     pub fn for_mode(mode: MotionDurations) -> Self {
         match mode {
             MotionDurations::Snappy => Self::standard().scaled(0.7),

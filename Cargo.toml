@@ -20,6 +20,8 @@ thiserror = "1"
 clap = { version = "4", features = ["derive"] }
 notify = "6"
 anyhow = "1"
+# 文本编码的转码表：GBK、Big5、Shift-JIS 等没有现成的标准库实现。
+encoding_rs = "0.8"
 # niri 的 IPC 类型定义。版本号跟随 niri 本体而不是 Rust semver：补丁版本就
 # 可能加字段或加枚举分支，因此这里锁死具体版本，升级时必须跟着 niri 一起动。
 niri-ipc = "=26.4.0"
