@@ -1124,6 +1124,16 @@ mod tests {
         TypeScale::from_base(yl_ui::load_bar().font_size)
     }
 
+    /// 翻转起点的墙钟；推进也按它加毫秒，进度才与帧率无关。
+    fn base() -> std::time::Instant {
+        std::time::Instant::now()
+    }
+
+    /// 从 `start` 起走过 `ms` 毫秒后的时刻。
+    fn at(start: std::time::Instant, ms: f32) -> std::time::Instant {
+        start + std::time::Duration::from_secs_f32(ms / 1000.0)
+    }
+
     #[test]
     fn card_stays_inside_bounds() {
         for (width, height) in
@@ -1376,7 +1386,7 @@ mod tests {
 
         // 秒变了：那一位必须重画，但抽屉层不必整块重烘
         let next = Clock::from_epoch_seconds(1);
-        clock.set_time(next);
+        clock.set_time(next, base());
         draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
         assert!(!scene.cover_stale);
         assert!(!scene.date_stale);
@@ -1432,9 +1442,10 @@ mod tests {
         let mut flip = frame(width, height);
         let mut scene_flip = scene(width, height);
         let mut clock_flip = FlipClock::new(Clock::from_epoch_seconds(0));
-        clock_flip.set_time(Clock::from_epoch_seconds(1));
+        let start = base();
+        clock_flip.set_time(Clock::from_epoch_seconds(1), start);
         // 翻到正中间：时长取翻转令牌的一半，换档后依然正好停在折页中点。
-        clock_flip.advance(crate::flip::FLIP_MS as f32 / 2.0);
+        clock_flip.advance(at(start, crate::flip::FLIP_MS as f32 / 2.0));
         let (_, _, progress) = clock_flip.digit(5);
         assert!(progress.is_some(), "秒位应该正在翻");
         draw(
@@ -1565,13 +1576,14 @@ mod tests {
         draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
         scene.cover().to_argb8888_premultiplied_into(&mut pixels);
 
-        clock.set_time(Clock::from_epoch_seconds(1));
+        let flip_start = base();
+        clock.set_time(Clock::from_epoch_seconds(1), flip_start);
         let mut worst = 0.0f64;
         let mut paint_ms = 0.0f64;
         let mut conv_ms = 0.0f64;
         let mut area = Rect::new(0.0, 0.0, 0.0, 0.0);
         let start = std::time::Instant::now();
-        for _ in 0..20 {
+        for frame_index in 0..20 {
             let tick = std::time::Instant::now();
             draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
             paint_ms += tick.elapsed().as_secs_f64();
@@ -1582,7 +1594,7 @@ mod tests {
             }
             conv_ms += tick.elapsed().as_secs_f64();
             worst = worst.max(start.elapsed().as_secs_f64());
-            clock.advance(16.0);
+            clock.advance(at(flip_start, 16.0 * (frame_index + 1) as f32));
         }
         let avg = start.elapsed().as_secs_f64() / 20.0;
         println!(
@@ -1674,7 +1686,7 @@ mod tests {
         );
 
         // 让所有翻页动画跑完，再画一帧把收尾的静止画面补上。
-        clock.advance(1000.0);
+        clock.advance(at(base(), 1000.0));
         let composited =
             draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
         commit_area(&frame, &scene, composited, &mut upload);
@@ -1705,8 +1717,9 @@ mod tests {
             draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
         commit_area(&frame, &scene, composited, &mut upload);
 
-        clock.set_time(Clock::from_epoch_seconds(1));
-        clock.advance(96.0);
+        let start = base();
+        clock.set_time(Clock::from_epoch_seconds(1), start);
+        clock.advance(at(start, 96.0));
         let composited =
             draw(&mut frame, &bar, &mut scene, &view(&clock, &prompt, 0.0));
         let area = commit_area(&frame, &scene, composited, &mut upload)

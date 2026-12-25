@@ -23,6 +23,12 @@ use yl_wayland::{App, Event, InputEvent, SurfaceId};
 
 /// 动画期间的唤醒间隔：约 60 Hz，软件光栅化在这个节奏下够用。
 const TICK_ANIM_MS: u32 = 16;
+/// 等帧回调的兜底上限：略大于 60 Hz 的帧间隔，正常情况下回调先到，
+/// 只有合成器不回报时才退化成这个节奏的定时刷新。
+const FRAME_FALLBACK_MS: u32 = 20;
+/// 提交后仍按上屏节拍走的时长：超过这个时间还没等到帧回调，就当合成器
+/// 不回报，退回定时刷新，避免一直空转。
+const FRAME_PACE_WINDOW: Duration = Duration::from_millis(250);
 /// 等认证结果时的唤醒间隔。
 const TICK_CHECKING_MS: u32 = 100;
 /// 登录层空闲时的唤醒间隔。
@@ -104,6 +110,10 @@ struct LockApp {
     /// 光标相位的计时起点。唤醒与「删空密码」时重置，
     /// 保证光标总是在看得见的那一刻从「亮」开始。
     caret_anchor: Instant,
+    /// 上一轮推进的时刻，补间的帧间隔从这里算。
+    step_anchor: Instant,
+    /// 上一轮的帧间隔（毫秒），调试行据此判断掉帧。
+    step_ms: f32,
 }
 
 impl LockApp {
@@ -126,6 +136,8 @@ impl LockApp {
             motion,
             caret_on: true,
             caret_anchor: Instant::now(),
+            step_anchor: Instant::now(),
+            step_ms: 0.0,
         }
     }
 
@@ -352,12 +364,15 @@ impl LockApp {
     }
 
     /// 时间走字，返回是否变了（变了就要重烘抽屉层）。
-    fn set_clock(&mut self, time: Clock) -> bool {
+    ///
+    /// `now` 是翻转的起点：等整秒的那段时间不能算进新翻转，否则第一帧就
+    /// 吃掉好几帧的进度，看起来忽快忽慢。
+    fn set_clock(&mut self, time: Clock, now: Instant) -> bool {
         if *self.clock.time() == time {
             return false;
         }
         if self.covered() {
-            self.clock.set_time(time);
+            self.clock.set_time(time, now);
         } else {
             self.clock.jump_to(time);
         }
@@ -370,10 +385,21 @@ impl LockApp {
     }
 
     /// 推进所有动画，返回这一帧是否需要重绘。
-    /// 也得画出来，否则画面会停在倒数第二帧。
-    fn advance(&mut self, dt_ms: f32) -> bool {
+    ///
+    /// 补间按 `now` 与上一轮的间隔推进，翻页按 `now` 与翻转起点的距离取值：
+    /// 帧率只决定采样密度，一轮被拖长也不会让动画跟着变慢。
+    fn advance(&mut self, now: Instant) -> bool {
         let was = self.is_animating();
         let reveal_was_moving = !self.reveal.done();
+        // 亚毫秒精度：`as_millis` 会把不到 1ms 的一轮截断成 0，补间于是永远
+        // 走不动，而「走不动」又让画面不再变脏、循环跑得更快 —— 一旦踩进
+        // 这个自锁，翻页时钟就会一直空转吃满一个核。
+        let dt_ms = now
+            .saturating_duration_since(self.step_anchor)
+            .as_secs_f32()
+            * 1000.0;
+        self.step_anchor = now;
+        self.step_ms = dt_ms;
         // 抽屉一旦开始动就让它动到底：认证恰好在动画中途通过时也不能停在
         // 半路，否则淡出的会是「抽屉卡在半空」的画面。
         if self.stage != Stage::Cover {
@@ -397,7 +423,7 @@ impl LockApp {
         // 抽屉还在屏幕上就得继续推翻页：唤醒正好撞上一次翻转时，
         // 数字会停在半折状态跟着抽屉一起往上走。
         if self.covered() {
-            self.clock.advance(dt_ms);
+            self.clock.advance(now);
         }
         was
     }
@@ -615,7 +641,7 @@ pub fn run() -> Result<(), String> {
     trace(format!("锁屏启动，用户 {user}，PAM 服务 {PAM_SERVICE}"));
     let source = WallSource::from_config(&config);
     let motion = MotionSpec::from_config(&config.motion);
-    let (now, within) = local_now();
+    let (now, _) = local_now();
     let mut state = LockApp::new(Auth::spawn(user.clone()), now, motion);
     let ids = app.lock_session().map_err(|error| error.to_string())?;
     trace(format!("锁表面：{ids:?}"));
@@ -626,8 +652,6 @@ pub fn run() -> Result<(), String> {
     let mut surfaces: HashMap<SurfaceId, Surface> = HashMap::new();
     let mut engine: Option<TextEngine> = Some(text_engine_for(&bar.font));
     let mut dirty = true;
-    let mut within = within;
-    let mut last = Instant::now();
     // 上一次画出来的日期：只有跨天时才需要重烘抽屉层。
     let mut shown_date: Option<String> = None;
 
@@ -637,6 +661,8 @@ pub fn run() -> Result<(), String> {
     let mut dbg_loops = 0u32;
     let mut dbg_frames = 0u32;
     let mut dbg_stat = Instant::now();
+    // 上一次提交帧的时刻：等上屏的节拍只在提交后的一小段时间内生效。
+    let mut committed_at: Option<Instant> = None;
     loop {
         dbg_loops += 1;
         if INTERRUPTED.load(Ordering::SeqCst) {
@@ -662,7 +688,26 @@ pub fn run() -> Result<(), String> {
             );
         }
 
-        let timeout = state.timeout_ms(within, Instant::now()).min(TICK_MAX_MS);
+        // 唤醒时刻按「现在」重算：上一轮采样到本轮绘制之间还有一段绘制
+        // 耗时，用上一轮采到的秒内偏移算，整秒的唤醒会一轮比一轮晚。
+        let wait_now = Instant::now();
+        let (_, within) = local_now();
+        let mut timeout = state.timeout_ms(within, wait_now).min(TICK_MAX_MS);
+        // 有活要干、而上一帧还没上屏：等合成器回报再画，节拍由刷新率决定。
+        // 连续提交会堆积成「跳过中间帧」，翻页看起来就是卡住之后跳一格。
+        // 回调迟迟不来（合成器不回报帧事件）就退回定时刷新，免得空转。
+        let pacing = (dirty || state.is_animating())
+            && !surfaces.is_empty()
+            && committed_at.is_some_and(|at| {
+                wait_now.saturating_duration_since(at) < FRAME_PACE_WINDOW
+            });
+        if pacing {
+            let ready = surfaces.keys().all(|id| !app.awaiting_frame(*id));
+            timeout = match ready {
+                true => 0,
+                false => FRAME_FALLBACK_MS,
+            };
+        }
         let dbg_timeout = timeout;
         let events = match app.pump(timeout) {
             Ok(events) => events,
@@ -793,9 +838,11 @@ pub fn run() -> Result<(), String> {
             dbg_cause |= 8;
         }
 
-        let (time, offset) = local_now();
-        within = offset;
-        if state.set_clock(time) {
+        // 一轮一个时刻：时间更新、翻页、光标相位都以它为基准，免得同一轮
+        // 里翻页的起点和推进的时刻各取各的。
+        let now = Instant::now();
+        let (time, _) = local_now();
+        if state.set_clock(time, now) {
             // 秒变了就要重画一帧；具体哪几位数字翻页由场景自己按脏区判断，
             // 不必整块重烘 —— 每秒重烘整屏正是之前卡顿的来源。
             //
@@ -815,16 +862,11 @@ pub fn run() -> Result<(), String> {
             }
         }
 
-        // 亚毫秒精度：`as_millis` 会把不到 1ms 的一轮截断成 0，动画补间
-        // 于是永远走不动，而「走不动」又让画面不再变脏、循环跑得更快 ——
-        // 一旦踩进这个自锁，翻页时钟就会一直空转吃满一个核。
-        let dt = last.elapsed().as_secs_f32() * 1000.0;
-        last = Instant::now();
-        if state.advance(dt.min(64.0)) {
+        if state.advance(now) {
             dirty = true;
             dbg_cause |= 32;
         }
-        if state.sync_caret(Instant::now()) {
+        if state.sync_caret(now) {
             dirty = true;
             dbg_cause |= 64;
         }
@@ -839,7 +881,15 @@ pub fn run() -> Result<(), String> {
                 fade: state.fade(),
                 caret_on: state.caret_on,
             };
+            // 还有表面在等上一帧上屏、这一轮没画成：脏标记要留着。
+            let mut pending = false;
             for (id, surface) in surfaces.iter_mut() {
+                // 上一帧还没上屏就先让位：对每条输入事件都提交新帧，buffer
+                // 交换会排起队来，合成器只显示最后一帧，翻页就丢中间帧。
+                if !app.ready_to_draw(Some(*id)) {
+                    pending = true;
+                    continue;
+                }
                 let Surface {
                     frame,
                     scene,
@@ -887,14 +937,19 @@ pub fn run() -> Result<(), String> {
                 }
                 committed = true;
             }
-            dirty = false;
+            // 有表面在等上屏时保留脏标记：这一轮没画成，下一轮接着画。
+            dirty = pending;
+            if committed {
+                committed_at = Some(now);
+            }
             dbg_frames += 1;
         }
         if std::env::var_os("YL_LOCK_DEBUG").is_some()
             && dbg_stat.elapsed().as_millis() >= 1_000
         {
             eprintln!(
-                "yl-lock: 1 秒内 {dbg_loops} 轮循环、{dbg_frames} 帧，最后一次 timeout={dbg_timeout}ms，原因 {dbg_cause:?}，dt={dt} reveal={} covered={} anim={} 翻页 {:?} 事件 {dbg_kinds:?}",
+                "yl-lock: 1 秒内 {dbg_loops} 轮循环、{dbg_frames} 帧，最后一次 timeout={dbg_timeout}ms，原因 {dbg_cause:?}，dt={} reveal={} covered={} anim={} 翻页 {:?} 事件 {dbg_kinds:?}",
+                state.step_ms,
                 state.reveal.value(),
                 state.covered(),
                 state.is_animating(),
@@ -909,8 +964,9 @@ pub fn run() -> Result<(), String> {
 
         // 没有事件、也没有真的画出像素，说明这一轮是 `poll` 被无意义地
         // 叫醒（合成器那边没有任何数据可读）。不睡这一下就会原地空转，
-        // 一秒钟几千轮、空吃掉一整个核。
-        if events.is_empty() && !committed {
+        // 一秒钟几千轮、空吃掉一整个核。等上屏的那一轮例外：下一轮会阻塞
+        // 在帧回调上，多睡这一下只会白等。
+        if events.is_empty() && !committed && !pacing {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
 
@@ -939,6 +995,25 @@ mod tests {
     use super::*;
     use yl_lock::prompt::Status;
     use yl_ui::motion::CARET_BLINK_MS;
+
+    /// 测试用的墙钟：`advance` 按两次调用之间的间隔推进补间，测试得自己拨表。
+    struct Wall(Instant);
+
+    impl Wall {
+        fn new() -> Self {
+            Self(Instant::now())
+        }
+
+        fn now(&self) -> Instant {
+            self.0
+        }
+
+        /// 把表拨 `ms` 毫秒，再推进一轮。
+        fn step(&mut self, app: &mut LockApp, ms: f32) -> bool {
+            self.0 += Duration::from_secs_f32(ms / 1000.0);
+            app.advance(self.0)
+        }
+    }
 
     /// 造一个不启动认证线程的 `LockApp`：结果通道的发送端当场丢弃，
     /// 等价于「认证线程已经没了」。
@@ -1036,7 +1111,8 @@ mod tests {
     #[test]
     fn escape_returns_to_clock_and_clears_prompt() {
         let (mut app, _task) = login_app();
-        app.advance(1000.0);
+        let mut wall = Wall::new();
+        wall.step(&mut app, 1000.0);
         app.on_key(30, true);
         app.prompt.push('x');
         assert_eq!(app.prompt.len(), 2);
@@ -1046,7 +1122,7 @@ mod tests {
         assert!(matches!(app.prompt.status(), Status::Idle));
         // 落回过程中不再收输入，抽屉一路落到底才回到 Cover
         assert!(!app.on_key(30, true));
-        assert!(app.advance(1000.0));
+        assert!(wall.step(&mut app, 1000.0));
         assert_eq!(app.reveal(), 0.0);
         assert_eq!(app.stage(), Stage::Cover);
         assert!(!app.is_animating(), "落到底必须停帧");
@@ -1056,13 +1132,14 @@ mod tests {
     #[test]
     fn dragging_down_returns_to_clock() {
         let (mut app, _task) = login_app();
-        app.advance(1000.0);
+        let mut wall = Wall::new();
+        wall.step(&mut app, 1000.0);
         assert!(!app.on_pointer_button(true, 400.0, 300.0));
         assert!(!app.on_pointer_motion(400.0, 340.0), "拖 40px 还不够");
         assert!(app.on_pointer_motion(400.0, 380.0), "拖 80px 必须收起");
         assert_eq!(app.stage(), Stage::Closing);
         assert!(!app.on_pointer_button(false, 400.0, 380.0));
-        assert!(app.advance(1000.0));
+        assert!(wall.step(&mut app, 1000.0));
         assert_eq!(app.stage(), Stage::Cover);
     }
 
@@ -1070,7 +1147,8 @@ mod tests {
     #[test]
     fn dragging_up_keeps_the_drawer_open() {
         let (mut app, _task) = login_app();
-        app.advance(1000.0);
+        let mut wall = Wall::new();
+        wall.step(&mut app, 1000.0);
         app.on_pointer_button(true, 400.0, 500.0);
         assert!(!app.on_pointer_motion(400.0, 380.0));
         assert_eq!(app.stage(), Stage::Login);
@@ -1089,10 +1167,11 @@ mod tests {
     #[test]
     fn reveal_animation_settles() {
         let (mut app, _task) = login_app();
+        let mut wall = Wall::new();
         assert!(app.is_animating());
-        assert!(app.advance(100.0));
+        assert!(wall.step(&mut app, 100.0));
         assert!(app.reveal() > 0.0 && app.reveal() < 1.0);
-        assert!(app.advance(600.0));
+        assert!(wall.step(&mut app, 600.0));
         assert_eq!(app.reveal(), 1.0);
         assert!(!app.is_animating(), "抽屉到位后必须停帧");
     }
@@ -1102,12 +1181,13 @@ mod tests {
     #[test]
     fn clock_updates_without_drawer_leave_no_half_flips() {
         let (mut app, _task) = login_app();
-        assert!(app.advance(1000.0));
+        let mut wall = Wall::new();
+        assert!(wall.step(&mut app, 1000.0));
         assert_eq!(app.reveal(), 1.0);
         let mut time = *app.clock.time();
         for second in 1..4 {
             time.second = second;
-            assert!(app.set_clock(time));
+            assert!(app.set_clock(time, wall.now()));
             assert!(
                 app.clock.debug_progress().iter().all(Option::is_none),
                 "抽屉不在屏幕上时不该起翻页"
@@ -1119,13 +1199,14 @@ mod tests {
     #[test]
     fn flip_settles_with_sub_millisecond_ticks() {
         let (mut app, _task) = idle_app();
+        let mut wall = Wall::new();
         let mut time = *app.clock.time();
         for second in 1..5 {
             time.second = second;
-            assert!(app.set_clock(time));
+            assert!(app.set_clock(time, wall.now()));
             // 0.2ms 一轮、共 1000ms，翻页必须在这段里收敛
             for _ in 0..5_000 {
-                app.advance(0.2);
+                wall.step(&mut app, 0.2);
             }
             assert!(!app.is_animating(), "第 {second} 秒的翻页没有收敛");
             assert!(app.clock.debug_progress().iter().all(Option::is_none));
@@ -1211,9 +1292,10 @@ mod tests {
         );
         assert!(app.is_animating());
         assert!(!app.fade_done());
-        assert!(app.advance(100.0));
+        let mut wall = Wall::new();
+        assert!(wall.step(&mut app, 100.0));
         assert!(app.fade() > 0.0);
-        app.advance(400.0);
+        wall.step(&mut app, 400.0);
         assert!(app.fade_done(), "淡出结束后才允许解锁");
         // 淡出期间不再收输入
         assert!(!app.on_key(30, true));
@@ -1228,7 +1310,8 @@ mod tests {
         assert_eq!(app.timeout_ms(999, now), 1);
         let (mut app, _task) = login_app();
         assert_eq!(app.timeout_ms(0, now), TICK_ANIM_MS, "抽屉在动要按帧刷");
-        app.advance(700.0);
+        let mut wall = Wall::new();
+        wall.step(&mut app, 700.0);
         // 抽屉停下后密码框是空的，光标要闪：等待间隔被压到下一个半周期，
         // 不再是一分钟才醒一次的长间隔。
         let wait = app.timeout_ms(0, Instant::now());
